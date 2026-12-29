@@ -590,3 +590,45 @@ fun ShotImageSettings.applyComfyOverrides(base: ImageModelConfig): ImageModelCon
         )
     )
 }
+/**
+ * 韩漫条漫气泡停靠区：用于局部特写/亲密构图避开面部、嘴唇、锁骨与交叠手部。
+ */
+@Serializable
+enum class WebtoonBubblePlacement(
+    val label: String,
+    val shortBadge: String
+) {
+    BOTTOM("底部停靠", "底停"),
+    TOP("顶部避脸", "顶避"),
+    EDGE_SPLIT("上下错落(避中心)", "避中")
+}
+
+/**
+ * 推进一阶仪态凌乱度（到达最高阶后保持不变）。
+ */
+fun WardrobeDishevelment.advanceOneStep(): WardrobeDishevelment {
+    val all = WardrobeDishevelment.entries
+    val nextIdx = (all.indexOf(this) + 1).coerceAtMost(all.lastIndex)
+    return all[nextIdx]
+}
+
+/**
+ * 一键继承上一镜的导演参数、画幅比例覆写、ControlNet 骨架与 LoRA 权重（保留本镜提示词、对白气泡、参考图与历史成图）。
+ */
+fun ShotImageSettings.inheritDirectionAndLoraFrom(
+    previous: ShotImageSettings,
+    advanceWardrobe: Boolean = false
+): ShotImageSettings = copy(
+    cameraAngle = previous.cameraAngle,
+    panelRhythm = previous.panelRhythm,
+    lightingPreset = previous.lightingPreset,
+    twoShotStaging = previous.twoShotStaging,
+    wardrobeState = if (advanceWardrobe) previous.wardrobeState.advanceOneStep() else previous.wardrobeState,
+    bubbleStyle = previous.bubbleStyle,
+    bubblePlacement = previous.bubblePlacement,
+    denoiseStrength = previous.denoiseStrength,
+    aspectRatioOverride = previous.aspectRatioOverride,
+    seed = previous.seed,
+    loraOverrides = previous.loraOverrides,
+    controlNetOverride = previous.controlNetOverride
+)

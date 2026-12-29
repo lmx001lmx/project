@@ -37,7 +37,9 @@ import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
 import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.TwoShotStaging
 import com.huangguo.drama.data.WardrobeDishevelment
+import com.huangguo.drama.data.WebtoonBubblePlacement
 import com.huangguo.drama.data.WebtoonBubbleStyle
+import com.huangguo.drama.data.inheritDirectionAndLoraFrom
 import com.huangguo.drama.data.WebtoonExtraBubble
 import com.huangguo.drama.data.WebtoonPanelRhythm
 import java.util.Locale
@@ -55,6 +57,7 @@ internal fun ShotImageEditorDialog(
     previousShotIndex: Int? = null,
     previousShotKeyframePath: String? = null,
     previousShotSeed: Long? = null,
+    previousShotSettings: ShotImageSettings? = null,
     onRestoreVersion: (suspend (historyPath: String) -> Result<Unit>)? = null,
     onSave: (suspend (CompiledPromptPreview, ShotImageSettings) -> Result<Unit>)?,
     chapter: ChapterPromptTarget,
@@ -342,6 +345,22 @@ internal fun ShotImageEditorDialog(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
+                        if (previousShotSettings != null && previousShotIndex != null) {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ChipButton("继承上一镜(#$previousShotIndex)导演/LoRA", false, enabled) {
+                                    draft = draft.inheritDirectionAndLoraFrom(previousShotSettings, advanceWardrobe = false)
+                                    error = null
+                                }
+                                ChipButton("继承并推进仪态", false, enabled) {
+                                    draft = draft.inheritDirectionAndLoraFrom(previousShotSettings, advanceWardrobe = true)
+                                    error = null
+                                }
+                            }
+                        }
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -416,6 +435,19 @@ internal fun ShotImageEditorDialog(
                             WebtoonBubbleStyle.entries.forEach { style ->
                                 ChipButton(style.shortBadge, draft.bubbleStyle == style, enabled) {
                                     draft = draft.copy(bubbleStyle = style)
+                                    error = null
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("停靠", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            WebtoonBubblePlacement.entries.forEach { placement ->
+                                ChipButton(placement.label, draft.bubblePlacement == placement, enabled) {
+                                    draft = draft.copy(bubblePlacement = placement)
                                     error = null
                                 }
                             }

@@ -312,4 +312,42 @@ class ShotImageSettingsTest {
         val packed = autoLong.copy(keyframeHistory = deduped)
         assertEquals(packed, Json.decodeFromString<ShotImageSettings>(Json.encodeToString(packed)))
     }
+
+    @Test fun bubblePlacementAndInheritDirectionFromPreviousShotWorkCleanly() {
+        val defaultJson = Json.encodeToString(ShotImageSettings(prompt = "雨", includeAutomatic = false))
+        assertEquals("""{"prompt":"雨","includeAutomatic":false}""", defaultJson)
+
+        val prev = ShotImageSettings(
+            cameraAngle = ShotCameraAngle.LOW_ANGLE,
+            panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
+            lightingPreset = WebtoonLightingPreset.DARK_ROOM_RIM,
+            twoShotStaging = TwoShotStaging.OVER_DOMINANT,
+            wardrobeState = WardrobeDishevelment.NEAT,
+            bubbleStyle = WebtoonBubbleStyle.WHISPER_FLOATING,
+            bubblePlacement = WebtoonBubblePlacement.EDGE_SPLIT,
+            denoiseStrength = 0.50f,
+            aspectRatioOverride = "9:16",
+            seed = 777L,
+            loraOverrides = listOf(ShotLoraOverride("heroine_face.safetensors", 1.1f, 1.1f)),
+            controlNetOverride = ShotControlNetOverride("/tmp/pose.png", ComfyUiControlNetPreprocessor.OPENPOSE, 0.75f)
+        )
+        val current = ShotImageSettings(
+            prompt = "当前镜独有提示词",
+            sfxText = "扑通…",
+            keyframeHistory = listOf("/tmp/old.png")
+        )
+        val inherited = current.inheritDirectionAndLoraFrom(prev, advanceWardrobe = true)
+        assertEquals("当前镜独有提示词", inherited.prompt)
+        assertEquals("扑通…", inherited.sfxText)
+        assertEquals(listOf("/tmp/old.png"), inherited.keyframeHistory)
+        assertEquals(ShotCameraAngle.LOW_ANGLE, inherited.cameraAngle)
+        assertEquals(WebtoonLightingPreset.DARK_ROOM_RIM, inherited.lightingPreset)
+        assertEquals(WebtoonBubblePlacement.EDGE_SPLIT, inherited.bubblePlacement)
+        assertEquals(WardrobeDishevelment.SLIGHTLY_LOOSE, inherited.wardrobeState)
+        assertEquals(777L, inherited.seed)
+        assertEquals("9:16", inherited.aspectRatioOverride)
+        assertEquals(prev.loraOverrides, inherited.loraOverrides)
+        assertEquals(prev.controlNetOverride, inherited.controlNetOverride)
+        assertEquals(inherited, Json.decodeFromString<ShotImageSettings>(Json.encodeToString(inherited)))
+    }
 }

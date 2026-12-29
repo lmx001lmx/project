@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotImageMode
+import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -335,14 +336,15 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 candidate.takeIf { File(it).isFile }
             }
         }
-        var previousShotSeed by remember(shot.id, previousShot?.id) {
-            mutableStateOf<Long?>(null)
+        var previousShotSettings by remember(shot.id, previousShot?.id) {
+            mutableStateOf<ShotImageSettings?>(null)
         }
         LaunchedEffect(shot.id, previousShot?.id) {
-            previousShotSeed = if (previousShot != null) {
-                wave8Actions.shotModels?.loadSummary?.invoke(previousShot)?.getOrNull()?.seed
+            previousShotSettings = if (previousShot != null) {
+                wave8Actions.shotModels?.loadChapterDirections?.invoke(selectedEpisodeId)?.getOrNull()?.get(previousShot.id)
             } else null
         }
+        val previousShotSeed = previousShotSettings?.seed
         if (!promptPreviewBusy && compiled != null) {
             val ids = shots.filter { it.episodeId == selectedEpisodeId }.mapTo(linkedSetOf()) { it.id }
             ShotImageEditorDialog(
@@ -352,6 +354,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 previousShotIndex = previousShot?.shotIndex,
                 previousShotKeyframePath = previousKeyframePath,
                 previousShotSeed = previousShotSeed,
+                previousShotSettings = previousShotSettings,
                 onRestoreVersion = wave8Actions.onRestoreKeyframeVersion?.let { restore ->
                     { historyPath ->
                         restore(shot.id, historyPath).onSuccess {

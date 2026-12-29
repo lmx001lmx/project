@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.huangguo.drama.data.ShotCameraAngle
 import com.huangguo.drama.data.ShotImageSummary
+import com.huangguo.drama.data.WebtoonBubblePlacement
 import com.huangguo.drama.data.WebtoonBubbleStyle
 import com.huangguo.drama.data.WebtoonExtraBubble
 import com.huangguo.drama.data.WebtoonPanelRhythm
@@ -575,6 +576,7 @@ internal fun StoryboardWebtoonPreviewPanel(
     val rhythm = summary?.panelRhythm ?: WebtoonPanelRhythm.STANDARD
     val angle = summary?.cameraAngle ?: ShotCameraAngle.EYE_LEVEL
     val bubbleStyle = summary?.bubbleStyle ?: WebtoonBubbleStyle.STANDARD
+    val bubblePlacement = summary?.bubblePlacement ?: WebtoonBubblePlacement.BOTTOM
     val sfxText = summary?.sfxText.orEmpty().trim()
     val hasKeyframe = shot.keyframeLocalPath.isNotBlank() && File(shot.keyframeLocalPath).exists()
     val horizontalPad = if (rhythm.fullBleed) 0.dp else 6.dp
@@ -687,60 +689,122 @@ internal fun StoryboardWebtoonPreviewPanel(
                 }
             }
 
-            // Bottom dialogue / narration / staggered extra bubbles overlay
+            // Dialogue / narration / extra bubbles overlay honoring WebtoonBubblePlacement
             val hasDialogue = shot.dialogue.isNotBlank()
             val hasNarration = shot.narration.isNotBlank()
             val extraBubbles = summary?.extraBubbles.orEmpty().filter { it.text.isNotBlank() }
             if (hasDialogue || hasNarration || extraBubbles.isNotEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    if (hasNarration) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.92f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(
-                                            Color.Black.copy(alpha = 0.08f),
-                                            Color(0xCC18151D),
-                                            Color.Black.copy(alpha = 0.08f)
+                val topNarration = hasNarration && bubblePlacement != WebtoonBubblePlacement.BOTTOM
+                val topDialogue = hasDialogue && bubblePlacement != WebtoonBubblePlacement.BOTTOM
+                val topExtras = if (bubblePlacement == WebtoonBubblePlacement.TOP) extraBubbles else emptyList()
+                if (topNarration || topDialogue || topExtras.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 36.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (topNarration) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.92f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                Color.Black.copy(alpha = 0.08f),
+                                                Color(0xCC18151D),
+                                                Color.Black.copy(alpha = 0.08f)
+                                            )
                                         )
                                     )
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = shot.narration,
+                                    color = Color.White.copy(alpha = 0.94f),
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = shot.narration,
-                                color = Color.White.copy(alpha = 0.94f),
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            }
+                        }
+                        if (topDialogue) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = if (extraBubbles.isNotEmpty()) Arrangement.Start else Arrangement.Center
+                            ) {
+                                WebtoonPreviewBubblePill(text = shot.dialogue, style = bubbleStyle)
+                            }
+                        }
+                        topExtras.forEachIndexed { idx, extra: WebtoonExtraBubble ->
+                            val label = extra.speaker.trim().takeIf { it.isNotEmpty() }?.let { "$it：${extra.text.trim()}" } ?: extra.text.trim()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = if (idx % 2 == 0) Arrangement.End else Arrangement.Start
+                            ) {
+                                WebtoonPreviewBubblePill(text = label, style = extra.style)
+                            }
                         }
                     }
-                    if (hasDialogue) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = if (extraBubbles.isNotEmpty()) Arrangement.Start else Arrangement.Center
-                        ) {
-                            WebtoonPreviewBubblePill(text = shot.dialogue, style = bubbleStyle)
+                }
+                val bottomNarration = hasNarration && bubblePlacement == WebtoonBubblePlacement.BOTTOM
+                val bottomDialogue = hasDialogue && bubblePlacement == WebtoonBubblePlacement.BOTTOM
+                val bottomExtras = if (bubblePlacement == WebtoonBubblePlacement.TOP) emptyList() else extraBubbles
+                if (bottomNarration || bottomDialogue || bottomExtras.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (bottomNarration) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.92f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                Color.Black.copy(alpha = 0.08f),
+                                                Color(0xCC18151D),
+                                                Color.Black.copy(alpha = 0.08f)
+                                            )
+                                        )
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = shot.narration,
+                                    color = Color.White.copy(alpha = 0.94f),
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                    }
-                    extraBubbles.forEachIndexed { idx, extra: WebtoonExtraBubble ->
-                        val label = extra.speaker.trim().takeIf { it.isNotEmpty() }?.let { "$it：${extra.text.trim()}" } ?: extra.text.trim()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = if (idx % 2 == 0) Arrangement.End else Arrangement.Start
-                        ) {
-                            WebtoonPreviewBubblePill(text = label, style = extra.style)
+                        if (bottomDialogue) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = if (extraBubbles.isNotEmpty()) Arrangement.Start else Arrangement.Center
+                            ) {
+                                WebtoonPreviewBubblePill(text = shot.dialogue, style = bubbleStyle)
+                            }
+                        }
+                        bottomExtras.forEachIndexed { idx, extra: WebtoonExtraBubble ->
+                            val label = extra.speaker.trim().takeIf { it.isNotEmpty() }?.let { "$it：${extra.text.trim()}" } ?: extra.text.trim()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = if (idx % 2 == 0) Arrangement.End else Arrangement.Start
+                            ) {
+                                WebtoonPreviewBubblePill(text = label, style = extra.style)
+                            }
                         }
                     }
                 }
