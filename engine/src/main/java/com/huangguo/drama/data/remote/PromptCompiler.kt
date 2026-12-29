@@ -4,7 +4,11 @@ import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.data.ShotCameraAngle
 import com.huangguo.drama.data.TwoShotStaging
 import com.huangguo.drama.data.ShotPovMode
+import com.huangguo.drama.data.DetailInsertFocus
 import com.huangguo.drama.data.ToptoonNegativePreset
+import com.huangguo.drama.data.TriadSceneLayering
+import com.huangguo.drama.data.TwoShotHeightContrast
+import com.huangguo.drama.data.WebtoonMicroExpression
 import com.huangguo.drama.data.TwoShotSpatialAnchor
 import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonLightingPreset
@@ -57,11 +61,13 @@ object PromptCompiler {
         characterNegativeAnchors: List<String> = emptyList(),
         worldForbiddenTokens: String = "",
         lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO,
-        negativePreset: ToptoonNegativePreset = ToptoonNegativePreset.NONE
+        negativePreset: ToptoonNegativePreset = ToptoonNegativePreset.NONE,
+        detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE
     ): String {
         val base = "畸变手指, 多余肢体, 串脸, 画面模糊, 水印, 字幕, 文字, Logo"
         val extras = buildList {
             if (negativePreset.negativeTerms.isNotBlank()) add(negativePreset.negativeTerms)
+            if (detailInsertFocus.negativeDirective.isNotBlank()) add(detailInsertFocus.negativeDirective)
             if (lightingPreset.antiDriftNegativeTokens.isNotBlank()) add(lightingPreset.antiDriftNegativeTokens)
             if (customNegativePrompt.isNotBlank()) add(customNegativePrompt)
             if (worldForbiddenTokens.isNotBlank()) add(worldForbiddenTokens)
@@ -97,7 +103,11 @@ object PromptCompiler {
         spatialAnchor: TwoShotSpatialAnchor = TwoShotSpatialAnchor.AUTO,
         negativePreset: ToptoonNegativePreset = ToptoonNegativePreset.NONE,
         povMode: ShotPovMode = ShotPovMode.NONE,
-        innerMonologue: String = ""
+        innerMonologue: String = "",
+        microExpression: WebtoonMicroExpression = WebtoonMicroExpression.NONE,
+        heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
+        detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
+        triadLayering: TriadSceneLayering = TriadSceneLayering.NONE
     ): CompiledShotPrompt {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val prompt = compileChineseDirectorPrompt(
@@ -122,7 +132,11 @@ object PromptCompiler {
             dominantCharacterId = dominantCharacterId,
             spatialAnchor = spatialAnchor,
             povMode = povMode,
-            innerMonologue = innerMonologue
+            innerMonologue = innerMonologue,
+            microExpression = microExpression,
+            heightContrast = heightContrast,
+            detailInsertFocus = detailInsertFocus,
+            triadLayering = triadLayering
         )
         val charNegatives = collectCharacterNegativeAnchors(activeCharacters, characterProfiles)
         val negativePrompt = compileNegativePrompt(
@@ -131,7 +145,8 @@ object PromptCompiler {
             characterNegativeAnchors = charNegatives,
             worldForbiddenTokens = visualStandards?.worldForbiddenTokens.orEmpty(),
             lightingPreset = lightingPreset,
-            negativePreset = negativePreset
+            negativePreset = negativePreset,
+            detailInsertFocus = detailInsertFocus
         )
         return CompiledShotPrompt(
             prompt = prompt,
@@ -405,7 +420,11 @@ object PromptCompiler {
         spatialAnchor: TwoShotSpatialAnchor = TwoShotSpatialAnchor.AUTO,
         negativePreset: ToptoonNegativePreset = ToptoonNegativePreset.NONE,
         povMode: ShotPovMode = ShotPovMode.NONE,
-        innerMonologue: String = ""
+        innerMonologue: String = "",
+        microExpression: WebtoonMicroExpression = WebtoonMicroExpression.NONE,
+        heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
+        detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
+        triadLayering: TriadSceneLayering = TriadSceneLayering.NONE
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val primaryCharacters = activeCharacters.filter { it.roleTier != CharacterRoleTier.MINOR }
@@ -422,6 +441,10 @@ object PromptCompiler {
             if (povMode.promptDirective.isNotBlank()) add(povMode.promptDirective)
             if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
             if (twoShotStaging.promptDirective.isNotBlank()) add(twoShotStaging.promptDirective)
+            if (heightContrast.promptDirective.isNotBlank() && primaryCharacters.size >= 2) add(heightContrast.promptDirective)
+            if (microExpression.promptDirective.isNotBlank()) add(microExpression.promptDirective)
+            if (detailInsertFocus.promptDirective.isNotBlank()) add(detailInsertFocus.promptDirective)
+            if (triadLayering.promptDirective.isNotBlank()) add(triadLayering.promptDirective)
             if (!hasPerCharWardrobe && wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
         }
         if (directionNotes.isNotEmpty()) {
@@ -556,6 +579,7 @@ object PromptCompiler {
         val charNegatives = collectCharacterNegativeAnchors(primaryCharacters, characterProfiles)
         val combinedNegativeExtras = buildList {
             if (negativePreset.negativeTerms.isNotBlank()) add(negativePreset.negativeTerms)
+            if (detailInsertFocus.negativeDirective.isNotBlank()) add(detailInsertFocus.negativeDirective)
             if (lightingPreset.antiDriftNegativeTokens.isNotBlank()) add(lightingPreset.antiDriftNegativeTokens)
             if (customNegativePrompt.isNotBlank()) add(customNegativePrompt)
             visualStandards?.worldForbiddenTokens?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -621,7 +645,11 @@ object PromptCompiler {
         dominantCharacterId: String = "",
         spatialAnchor: TwoShotSpatialAnchor = TwoShotSpatialAnchor.AUTO,
         povMode: ShotPovMode = ShotPovMode.NONE,
-        innerMonologue: String = ""
+        innerMonologue: String = "",
+        microExpression: WebtoonMicroExpression = WebtoonMicroExpression.NONE,
+        heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
+        detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
+        triadLayering: TriadSceneLayering = TriadSceneLayering.NONE
     ): String {
         val sections = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
@@ -747,6 +775,10 @@ object PromptCompiler {
             if (povMode.promptDirective.isNotBlank()) add(povMode.promptDirective)
             if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
             if (twoShotStaging.promptDirective.isNotBlank()) add(twoShotStaging.promptDirective)
+            if (heightContrast.promptDirective.isNotBlank() && primaryCharacters.size >= 2) add(heightContrast.promptDirective)
+            if (microExpression.promptDirective.isNotBlank()) add(microExpression.promptDirective)
+            if (detailInsertFocus.promptDirective.isNotBlank()) add(detailInsertFocus.promptDirective)
+            if (triadLayering.promptDirective.isNotBlank()) add(triadLayering.promptDirective)
             if (!hasPerCharWardrobe && wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
         }
         if (directionDirectives.isNotEmpty()) {

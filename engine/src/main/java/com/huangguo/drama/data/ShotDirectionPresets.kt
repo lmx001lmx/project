@@ -471,10 +471,174 @@ fun parseWebtoonSfxList(raw: String): List<String> =
         .filter { it.isNotEmpty() }
         .distinct()
 
+
+/**
+ * 顶通韩漫微表情与生理反应梯度预设：控制耳根潮红、眼神水光、微汗与咬唇克制等细节。
+ */
+@Serializable
+enum class WebtoonMicroExpression(
+    val label: String,
+    val shortBadge: String,
+    val promptDirective: String
+) {
+    NONE("默认", "", ""),
+    RESTRAINED_BLUSH(
+        label = "克制耳红",
+        shortBadge = "耳红",
+        promptDirective = "subtle warm blush on ear tips and cheeks, restrained composure, slightly parted lips, tense guarded gaze"
+    ),
+    WATERY_UNFOCUSED(
+        label = "迷离水光",
+        shortBadge = "水光",
+        promptDirective = "glossy watery eyes, slightly unfocused dreamy gaze, flushed rosy cheeks, soft parted lips with subtle warm breath"
+    ),
+    BITING_LIP_TENSE(
+        label = "咬唇隐忍",
+        shortBadge = "咬唇",
+        promptDirective = "gently biting lower lip, slightly furrowed brows in restrained tension, flushed cheekbones, trembling eyelashes"
+    ),
+    SWEAT_FLUSHED_BREATH(
+        label = "微汗潮红",
+        shortBadge = "微汗",
+        promptDirective = "warm flushed skin, delicate sheen of sweat along temples and collarbone, parted lips catching breath, intense glistening eyes"
+    ),
+    AFTERGLOW_SOFT(
+        label = "余韵慵懒",
+        shortBadge = "余韵",
+        promptDirective = "soft relaxed half-lidded eyes, lingering rosy flush on cheeks and neck, tousled hair strands sticking lightly to warm skin, quiet afterglow expression"
+    )
+}
+
+fun WebtoonMicroExpression.advanceOneStep(): WebtoonMicroExpression {
+    val all = WebtoonMicroExpression.entries
+    val nextIdx = (all.indexOf(this) + 1).coerceAtMost(all.lastIndex)
+    return all[nextIdx]
+}
+
+/**
+ * 双人同框身高/体型反差锁定：防止壁咚、俯身压制或背后环抱时画成身高相近削弱张力。
+ */
+@Serializable
+enum class TwoShotHeightContrast(
+    val label: String,
+    val shortBadge: String,
+    val promptDirective: String
+) {
+    AUTO("默认", "", ""),
+    TALL_DOMINANT_PETITE_RECEPTIVE(
+        label = "高大压迫/娇小仰视",
+        shortBadge = "强身高差",
+        promptDirective = "pronounced height and physique contrast: dominant character noticeably taller with broader shoulders towering slightly over a slimmer shorter partner looking upward"
+    ),
+    MODERATE_CONTRAST(
+        label = "自然身高差",
+        shortBadge = "身高差",
+        promptDirective = "clear natural height difference with the dominant character about one head taller than the partner"
+    ),
+    EQUAL_EYE_LEVEL(
+        label = "势均力敌/平齐",
+        shortBadge = "势均力敌",
+        promptDirective = "balanced similar stature and eye-level framing emphasizing mutual confrontation and tension"
+    )
+}
+
+/**
+ * 顶通高频无脸局部特写聚焦预设：注入严格裁剪构图与排脸负向词，防止模型硬塞半张崩坏的脸。
+ */
+@Serializable
+enum class DetailInsertFocus(
+    val label: String,
+    val shortBadge: String,
+    val promptDirective: String,
+    val negativeDirective: String
+) {
+    NONE("默认", "", "", ""),
+    HANDS_WRIST_GRIP(
+        label = "手部/扣腕/指尖",
+        shortBadge = "手部无脸",
+        promptDirective = "faceless extreme close-up cropped tightly on hands and fingers gripping wrist or collar, expressive knuckle and vein detail, head and face completely out of frame",
+        negativeDirective = "face, head, eyes, chin, half face, cut-off face, portrait"
+    ),
+    NECK_COLLARBONE(
+        label = "颈侧/锁骨/耳垂",
+        shortBadge = "颈锁无脸",
+        promptDirective = "faceless intimate macro crop on neck curve, collarbone, and earlobe, soft skin highlights and warm rim lighting, cropped below lips with no eyes or full face",
+        negativeDirective = "full face, eyes, forehead, eyebrows, distorted half face"
+    ),
+    WAIST_FABRIC_DRAPE(
+        label = "腰线/衣料/裙摆",
+        shortBadge = "衣料无脸",
+        promptDirective = "faceless close-up focused on waist silhouette, creased fabric, undone collar buttons or hem drape, tactile cloth folds and shadow depth, head and face completely outside frame",
+        negativeDirective = "face, head, eyes, floating face, portrait"
+    ),
+    SHOES_FLOOR_PROPS(
+        label = "高跟鞋/床单/道具",
+        shortBadge = "道具无脸",
+        promptDirective = "faceless atmospheric insert shot on fallen heels, rumpled bedsheets, or key prop on floor, shallow depth of field, moody Toptoon lighting, no faces or heads",
+        negativeDirective = "face, head, portrait, eyes"
+    )
+}
+
+/**
+ * 三人修罗场 / 暗度陈仓前后景分层预设。
+ */
+@Serializable
+enum class TriadSceneLayering(
+    val label: String,
+    val shortBadge: String,
+    val promptDirective: String
+) {
+    NONE("默认", "", ""),
+    FOREGROUND_INTIMATE_BG_OBLIVIOUS(
+        label = "前景暗涌/背景第三人无察觉",
+        shortBadge = "前景暗流",
+        promptDirective = "three-character depth staging: crisp foreground focus on the two leads in covert close proximity or hidden touch, while a third character sits softly out-of-focus in the background completely oblivious"
+    ),
+    DOORWAY_EAVESDROP(
+        label = "室内双人/门缝第三人窥视",
+        shortBadge = "门缝窥视",
+        promptDirective = "dramatic doorway depth framing: partial door frame in foreground with a third observer peeking silently from shadow, revealing the two leads locked in tense proximity inside"
+    ),
+    UNDER_TABLE_COVERT(
+        label = "桌下暗度陈仓/桌上表面镇定",
+        shortBadge = "桌下暗涌",
+        promptDirective = "vertical contrast composition: calm formal posture above the table in presence of a third person, juxtaposed with covert hand or leg contact hidden beneath the table shadow"
+    )
+}
+
+/**
+ * 整场戏张力阶梯编排预设：用于首次拆镜时控制「试探→接触→停顿→升温→余韵」节奏曲线。
+ */
+@Serializable
+enum class WebtoonTensionArcPreset(
+    val label: String,
+    val shortBadge: String,
+    val promptGuidance: String
+) {
+    AUTO("默认节奏", "默认", ""),
+    SLOW_BURN_PULL(
+        label = "慢热拉扯（试探→触碰→停顿→升温→余韵）",
+        shortBadge = "慢热拉扯",
+        promptGuidance = "整场戏严格遵循 5 阶段张力阶梯：①试探试压（中景平视，表面克制）→②意外肢体接触（手部/局部无脸特写）→③暧昧停顿（眼神定格+呼吸留白，极少台词）→④情绪与亲密升温（俯仰压迫+双人低语气泡+微红微汗）→⑤事后余韵留白（情绪长格+内心独白），严禁前两格一步到位。"
+    ),
+    SUDDEN_PRESSURE(
+        label = "强势压迫（壁咚→对峙→失控爆发）",
+        shortBadge = "强势压迫",
+        promptGuidance = "整场戏遵循强势压迫阶梯：①突发逼近/壁咚建立身高体型压迫→②近距对峙与口是心非短句交锋（表面台词与内心独白反差）→③微表情松动与局部特写（领口/下巴/呼吸）→④失控爆发满屏大格。"
+    ),
+    FORBIDDEN_SECRET(
+        label = "暗处偷情/三人修罗场",
+        shortBadge = "修罗场暗流",
+        promptGuidance = "整场戏遵循双线修罗场阶梯：①前景与背景建立三人空间关系（第三人在场或门外）→②前景暗处肢体试探（桌下/阴影局部特写，标 triadLayering）→③主角表面镇定应付第三人同时 innerMonologue 暴露慌乱→④第三人逼近制造险些撞破的屏息停顿。"
+    )
+}
+
 enum class WebtoonRhythmIssueKind(val label: String) {
     MONOTONOUS_STREAK("连续平视标准格"),
     CLOSEUP_OVERLOAD("连续特写缺空间交代"),
-    MISSING_BREATHING_CLIMAX("缺少情绪长格/大格留白")
+    MISSING_BREATHING_CLIMAX("缺少情绪长格/大格留白"),
+    AXIS_FLIP("双人越轴/左右站位跳变"),
+    WARDROBE_REGRESSION("同场着装状态倒退穿帮")
 }
 
 data class WebtoonRhythmIssue(
@@ -593,6 +757,57 @@ object WebtoonRhythmAuditor {
             }
         }
 
+        // 4. Detect 180-degree axis flips (left/right spatial anchor reversal between consecutive same-scene dual shots)
+        for (i in 0 until ordered.lastIndex) {
+            val prev = ordered[i]
+            val cur = ordered[i + 1]
+            val sameScene = prev.sceneId.isBlank() || cur.sceneId.isBlank() || prev.sceneId == cur.sceneId
+            if (!sameScene) continue
+            val prevS = settingsByShotId[prev.id] ?: ShotImageSettings()
+            val curS = settingsByShotId[cur.id] ?: ShotImageSettings()
+            val sharedChars = prev.characterIds.toSet().intersect(cur.characterIds.toSet())
+            if (sharedChars.size >= 2) {
+                val flipped = (prevS.spatialAnchor == TwoShotSpatialAnchor.LEFT_DOMINANT_RIGHT_RECEPTIVE &&
+                    curS.spatialAnchor == TwoShotSpatialAnchor.RIGHT_DOMINANT_LEFT_RECEPTIVE) ||
+                    (prevS.spatialAnchor == TwoShotSpatialAnchor.RIGHT_DOMINANT_LEFT_RECEPTIVE &&
+                        curS.spatialAnchor == TwoShotSpatialAnchor.LEFT_DOMINANT_RIGHT_RECEPTIVE)
+                if (flipped) {
+                    issues += WebtoonRhythmIssue(
+                        kind = WebtoonRhythmIssueKind.AXIS_FLIP,
+                        startShotIndex = prev.shotIndex,
+                        endShotIndex = cur.shotIndex,
+                        firstShotId = cur.id,
+                        summary = "镜 #${prev.shotIndex}→#${cur.shotIndex} 同场景双人左右站位突然对调（疑似越轴）",
+                        suggestion = "建议保持与镜 #${prev.shotIndex} 相同的左右空间锚定，或插入过肩/特写过渡"
+                    )
+                }
+            }
+            // 5. Detect within-scene wardrobe state regression (e.g., DISHEVELED_FLUSHED suddenly dropping back to NEAT)
+            val checkedIds = sharedChars.ifEmpty { cur.characterIds.toSet() }
+            if (checkedIds.isNotEmpty()) {
+                var regressed = false
+                for (cid in checkedIds) {
+                    val prevState = prevS.characterWardrobeStates[cid] ?: prevS.wardrobeState
+                    val curState = curS.characterWardrobeStates[cid] ?: curS.wardrobeState
+                    if (prevState.ordinal >= WardrobeDishevelment.DISHEVELED_FLUSHED.ordinal &&
+                        curState.ordinal < prevState.ordinal) {
+                        regressed = true
+                        break
+                    }
+                }
+                if (regressed) {
+                    issues += WebtoonRhythmIssue(
+                        kind = WebtoonRhythmIssueKind.WARDROBE_REGRESSION,
+                        startShotIndex = prev.shotIndex,
+                        endShotIndex = cur.shotIndex,
+                        firstShotId = cur.id,
+                        summary = "镜 #${prev.shotIndex}→#${cur.shotIndex} 同一场戏内着装凌乱度突然倒退（疑似穿帮）",
+                        suggestion = "建议在镜 #${cur.shotIndex} 承接上一镜仪态阶段，或显式注明整理衣领动作"
+                    )
+                }
+            }
+        }
+
         return WebtoonRhythmAuditReport(ordered.size, issues)
     }
 
@@ -648,6 +863,23 @@ object WebtoonRhythmAuditor {
                 val climax = ordered[(ordered.size * 2) / 3]
                 val cur = patches[climax.id] ?: settingsByShotId[climax.id] ?: ShotImageSettings()
                 patches[climax.id] = cur.copy(panelRhythm = WebtoonPanelRhythm.LONG_EMOTION)
+            }
+        }
+        for (i in 0 until ordered.lastIndex) {
+            val prev = ordered[i]
+            val cur = ordered[i + 1]
+            val sameScene = prev.sceneId.isBlank() || cur.sceneId.isBlank() || prev.sceneId == cur.sceneId
+            if (!sameScene) continue
+            val prevS = patches[prev.id] ?: settingsByShotId[prev.id] ?: ShotImageSettings()
+            val curS = patches[cur.id] ?: settingsByShotId[cur.id] ?: ShotImageSettings()
+            if (prev.characterIds.toSet().intersect(cur.characterIds.toSet()).size >= 2) {
+                val flipped = (prevS.spatialAnchor == TwoShotSpatialAnchor.LEFT_DOMINANT_RIGHT_RECEPTIVE &&
+                    curS.spatialAnchor == TwoShotSpatialAnchor.RIGHT_DOMINANT_LEFT_RECEPTIVE) ||
+                    (prevS.spatialAnchor == TwoShotSpatialAnchor.RIGHT_DOMINANT_LEFT_RECEPTIVE &&
+                        curS.spatialAnchor == TwoShotSpatialAnchor.LEFT_DOMINANT_RIGHT_RECEPTIVE)
+                if (flipped) {
+                    patches[cur.id] = curS.copy(spatialAnchor = prevS.spatialAnchor)
+                }
             }
         }
         return patches
@@ -774,6 +1006,10 @@ fun ShotImageSettings.inheritDirectionAndLoraFrom(
     },
     negativePreset = previous.negativePreset,
     povMode = previous.povMode,
+    microExpression = if (advanceWardrobe) previous.microExpression.advanceOneStep() else previous.microExpression,
+    heightContrast = previous.heightContrast,
+    detailInsertFocus = previous.detailInsertFocus,
+    triadLayering = previous.triadLayering,
     sfxStylePreset = previous.sfxStylePreset,
     bubbleStyle = previous.bubbleStyle,
     bubblePlacement = previous.bubblePlacement,

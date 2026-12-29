@@ -15,6 +15,7 @@ import com.huangguo.drama.data.remote.PreflightCheckItem
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
 import com.huangguo.drama.domain.NovelFidelityReport
 import com.huangguo.drama.domain.ProductionCostEstimate
+import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -61,7 +62,9 @@ internal fun ProjectStudioScriptTabHost(
     onImportStoryboardMarkdown: ((String) -> Unit)? = null,
     onMoveEpisode: ((fromIndex: Int, toIndex: Int) -> Unit)? = null,
     onOpenGlobalStyle: (() -> Unit)? = null,
-    onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> }
+    onUpdateProjectSettings: suspend (String, String, String) -> Unit = { _, _, _ -> },
+    characters: List<CharacterAsset> = emptyList(),
+    wave8Actions: StudioWave8Actions = StudioWave8Actions()
 ) {
     var cutRequest by remember(project.id, selectedEpisodeId) { mutableStateOf<ChapterCutRequired?>(null) }
     var musicRequest by remember(project.id, selectedEpisodeId) { mutableStateOf<ChapterMusicRequired?>(null) }
@@ -175,7 +178,15 @@ internal fun ProjectStudioScriptTabHost(
             }
         )
     }
-    ScriptAndAiSplitTab(
+    androidx.compose.foundation.layout.Column {
+        WebtoonScriptTensionAndRelationshipBar(
+            projectId = project.id,
+            characters = characters,
+            wave8Actions = wave8Actions,
+            scope = scope,
+            onStatus = { session.statusBanner = it }
+        )
+        ScriptAndAiSplitTab(
         project = project,
         episodes = episodes,
         selectedEpisodeId = selectedEpisodeId,
@@ -623,4 +634,5 @@ internal fun ProjectStudioScriptTabHost(
         onMoveEpisode = onMoveEpisode,
         onOpenGlobalStyle = onOpenGlobalStyle
     )
+    }
 }

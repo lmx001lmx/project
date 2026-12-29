@@ -277,7 +277,9 @@ fun ProjectStudioScreen(
                 onRepairMissingDialogues = onRepairMissingDialogues,
                 onImportStoryboardMarkdown = onImportStoryboardMarkdown,
                 onMoveEpisode = onMoveEpisode,
-                onOpenGlobalStyle = onOpenGlobalStyle
+                onOpenGlobalStyle = onOpenGlobalStyle,
+                characters = characters,
+                wave8Actions = wave8Actions
             )
             1 -> ProjectStudioAssetsTabHost(
                 project = project,

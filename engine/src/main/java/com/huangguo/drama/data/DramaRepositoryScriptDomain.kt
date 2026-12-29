@@ -550,6 +550,8 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
     val existingSummaries = dao.getEpisodeSummaries(projectId).sortedBy { it.episodeNumber }
     val recentEpisodes = existingSummaries.takeLast(5).mapNotNull { dao.getEpisode(it.id)?.toDomain() }
     val memorySummary = PromptCompiler.buildStoryMemorySummary(recentEpisodes)
+    val webtoonScriptState = getProjectWebtoonScriptState(projectId)
+    val relationshipBlock = formatRelationshipCardsForPrompt(webtoonScriptState.relationships)
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
     val rawResult = withScriptExecutionConfig {
         val llmCfg = resolveLlmConfigForProject(projectId)
@@ -567,6 +569,8 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
                 storyMemorySummary = memorySummary,
                 aspectRatio = project.aspectRatio,
                 visualStyle = project.visualStyle,
+                tensionArcPreset = webtoonScriptState.tensionArcPreset,
+                relationshipContext = relationshipBlock,
                 budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
             ) }
         }

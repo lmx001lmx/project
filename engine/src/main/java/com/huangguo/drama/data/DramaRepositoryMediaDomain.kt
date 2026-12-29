@@ -119,7 +119,11 @@ internal suspend fun DramaRepository.prepareShotImage(
         spatialAnchor = settings.spatialAnchor,
         negativePreset = settings.negativePreset,
         povMode = settings.povMode,
-        innerMonologue = settings.innerMonologue
+        innerMonologue = settings.innerMonologue,
+        microExpression = settings.microExpression,
+        heightContrast = settings.heightContrast,
+        detailInsertFocus = settings.detailInsertFocus,
+        triadLayering = settings.triadLayering
     )
     val sources = linkedSetOf<String>()
     fun include(raw: String?) {

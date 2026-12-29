@@ -37,7 +37,11 @@ import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
 import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.TwoShotStaging
 import com.huangguo.drama.data.ShotPovMode
+import com.huangguo.drama.data.DetailInsertFocus
 import com.huangguo.drama.data.ToptoonNegativePreset
+import com.huangguo.drama.data.TriadSceneLayering
+import com.huangguo.drama.data.TwoShotHeightContrast
+import com.huangguo.drama.data.WebtoonMicroExpression
 import com.huangguo.drama.data.TwoShotSpatialAnchor
 import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonBubbleTailDirection
@@ -434,6 +438,21 @@ internal fun ShotImageEditorDialog(
                                 }
                             }
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("身高差", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                                TwoShotHeightContrast.entries.forEach { hc ->
+                                    ChipButton(hc.shortBadge.ifBlank { hc.label }, draft.heightContrast == hc, enabled) {
+                                        draft = draft.copy(heightContrast = hc)
+                                        error = null
+                                    }
+                                }
+                            }
+                            Row(
                                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -510,6 +529,51 @@ internal fun ShotImageEditorDialog(
                             ToptoonNegativePreset.entries.forEach { negPreset ->
                                 ChipButton(negPreset.shortBadge, draft.negativePreset == negPreset, enabled) {
                                     draft = draft.copy(negativePreset = negPreset)
+                                    error = null
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("微表情", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            WebtoonMicroExpression.entries.forEach { expr ->
+                                ChipButton(expr.shortBadge.ifBlank { expr.label }, draft.microExpression == expr, enabled) {
+                                    draft = draft.copy(microExpression = expr)
+                                    error = null
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("无脸特写", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            DetailInsertFocus.entries.forEach { focus ->
+                                ChipButton(focus.shortBadge.ifBlank { focus.label }, draft.detailInsertFocus == focus, enabled) {
+                                    draft = draft.copy(detailInsertFocus = focus)
+                                    error = null
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("修罗场", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            TriadSceneLayering.entries.forEach { triad ->
+                                ChipButton(triad.shortBadge.ifBlank { triad.label }, draft.triadLayering == triad, enabled) {
+                                    draft = draft.copy(triadLayering = triad)
                                     error = null
                                 }
                             }

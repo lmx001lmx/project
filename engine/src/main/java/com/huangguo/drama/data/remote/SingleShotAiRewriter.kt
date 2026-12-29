@@ -67,6 +67,10 @@ enum class ShotRewritePreset(val label: String, val instruction: String) {
         label = "拆双人气音气泡",
         instruction = "将双人贴近互动拆为主对白（dialogue）+ 另一人的贴耳打断/低语追加气泡（extraBubbles，标注 speaker 与 style），并提取独立感官拟声词写入 sfxText。"
     ),
+    TSUNDERE_SUBTEXT_SPLIT(
+        label = "口是心非反差",
+        instruction = "打造顶通经典的表里反差：将表面台词（dialogue）压缩为强撑冷淡、欲言又止或带气音省略号停顿的短句，同时在 innerMonologue 写出截然相反的真实动摇、羞耻或渴望，并补充克制的眼神/咬唇微表情细节与轻声拟声词（sfxText）。"
+    ),
     CUSTOM(
         label = "自定义指令",
         instruction = "严格按照用户提供的自定义改写要求进行单镜润色与重构。"
@@ -84,7 +88,8 @@ data class ShotRewriteContext(
     val nextShot: StoryboardShot?,
     val characterNotes: String = "",
     val aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio,
-    val visualStyle: String = ""
+    val visualStyle: String = "",
+    val relationshipContext: String = ""
 )
 
 /**
@@ -460,9 +465,12 @@ class SingleShotAiRewriter(
                 formatShotBlock("下一镜（衔接去向）", shot)
             } ?: "下一镜：无（当前为本章收尾末格，需注意情绪落点或悬念留白）"
 
+            val relationshipSection = context.relationshipContext.trim().takeIf { it.isNotEmpty() }?.let {
+                "\n$it"
+            }.orEmpty()
             val characterSection = context.characterNotes.trim().takeIf { it.isNotEmpty() }?.let {
                 "\n角色设定与一致性备注：\n$it"
-            }.orEmpty()
+            }.orEmpty() + relationshipSection
 
             return """
                 作品：《${context.projectTitle.ifBlank { "未命名项目" }}》

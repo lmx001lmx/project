@@ -14,7 +14,10 @@ import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonBubbleStyle
 import com.huangguo.drama.data.WebtoonBubblePlacement
 import com.huangguo.drama.data.WebtoonPoseTemplate
+import com.huangguo.drama.data.ProjectWebtoonScriptState
 import com.huangguo.drama.data.WebtoonPanelRhythm
+import com.huangguo.drama.data.WebtoonRelationshipCard
+import com.huangguo.drama.data.WebtoonTensionArcPreset
 import com.huangguo.drama.data.local.ShotImageModel
 import com.huangguo.drama.domain.model.ArcBaselineCheckpoint
 import com.huangguo.drama.domain.model.ForeshadowingEntry
@@ -82,6 +85,10 @@ data class StudioWave8Actions(
     val onBatchRefineShotFaces: (suspend (shotIds: Collection<String>) -> Result<Pair<Int, Int>>)? = null,
     val onInsertEmotionBeatAfter: (suspend (afterShotId: String) -> Result<StoryboardShot>)? = null,
     val onExpandShotToSlowMotion: (suspend (shotId: String, beatCount: Int) -> Result<Int>)? = null,
+    val onLoadWebtoonScriptState: (suspend () -> Result<ProjectWebtoonScriptState>)? = null,
+    val onUpdateTensionArcPreset: (suspend (WebtoonTensionArcPreset) -> Result<ProjectWebtoonScriptState>)? = null,
+    val onUpsertRelationshipCard: (suspend (WebtoonRelationshipCard) -> Result<List<WebtoonRelationshipCard>>)? = null,
+    val onDeleteRelationshipCard: (suspend (cardId: String) -> Result<List<WebtoonRelationshipCard>>)? = null,
 ) {
 
     /**

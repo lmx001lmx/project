@@ -56,7 +56,11 @@ data class ShotImageSummary(
     val innerMonologue: String = "",
     val sfxStylePreset: WebtoonSfxStylePreset = WebtoonSfxStylePreset.AUTO,
     val primaryBubbleFontScale: Float = 1.0f,
-    val primaryBubbleTailDirection: WebtoonBubbleTailDirection = WebtoonBubbleTailDirection.AUTO
+    val primaryBubbleTailDirection: WebtoonBubbleTailDirection = WebtoonBubbleTailDirection.AUTO,
+    val microExpression: WebtoonMicroExpression = WebtoonMicroExpression.NONE,
+    val heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
+    val detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
+    val triadLayering: TriadSceneLayering = TriadSceneLayering.NONE
 )
 
 /**
@@ -105,7 +109,11 @@ data class ShotImageSettings(
     val sfxRotationOverride: Float? = null,
     val sfxFontScale: Float = 1.0f,
     val primaryBubbleFontScale: Float = 1.0f,
-    val primaryBubbleTailDirection: WebtoonBubbleTailDirection = WebtoonBubbleTailDirection.AUTO
+    val primaryBubbleTailDirection: WebtoonBubbleTailDirection = WebtoonBubbleTailDirection.AUTO,
+    val microExpression: WebtoonMicroExpression = WebtoonMicroExpression.NONE,
+    val heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
+    val detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
+    val triadLayering: TriadSceneLayering = TriadSceneLayering.NONE
 ) {
     /**
      * 计算本镜最终生图画幅比例：支持跟随项目、显式指定比例，或按条漫格高节奏自动切换。
@@ -375,7 +383,11 @@ suspend fun DramaRepository.shotImageSummary(shot: StoryboardShot): ShotImageSum
             innerMonologue = settings.innerMonologue,
             sfxStylePreset = settings.sfxStylePreset,
             primaryBubbleFontScale = settings.primaryBubbleFontScale,
-            primaryBubbleTailDirection = settings.primaryBubbleTailDirection
+            primaryBubbleTailDirection = settings.primaryBubbleTailDirection,
+            microExpression = settings.microExpression,
+            heightContrast = settings.heightContrast,
+            detailInsertFocus = settings.detailInsertFocus,
+            triadLayering = settings.triadLayering
         )
     }
 
@@ -506,6 +518,9 @@ internal suspend fun DramaRepository.autoPopulateShotDirectionSettings(
             spatialAnchor = hint?.spatialAnchor?.takeIf { it != TwoShotSpatialAnchor.AUTO } ?: inferred.spatialAnchor,
             negativePreset = hint?.negativePreset?.takeIf { it != ToptoonNegativePreset.NONE } ?: inferred.negativePreset,
             povMode = hint?.povMode?.takeIf { it != ShotPovMode.NONE } ?: inferred.povMode,
+            microExpression = hint?.microExpression?.takeIf { it != WebtoonMicroExpression.NONE } ?: inferred.microExpression,
+            detailInsertFocus = hint?.detailInsertFocus?.takeIf { it != DetailInsertFocus.NONE } ?: inferred.detailInsertFocus,
+            triadLayering = hint?.triadLayering?.takeIf { it != TriadSceneLayering.NONE } ?: inferred.triadLayering,
             innerMonologue = hint?.innerMonologue?.takeIf { it.isNotBlank() } ?: inferred.innerMonologue,
             bubbleStyle = hint?.bubbleStyle?.takeIf { it != WebtoonBubbleStyle.STANDARD } ?: inferred.bubbleStyle,
             sfxText = hint?.sfxText?.takeIf { it.isNotBlank() } ?: inferred.sfxText,
@@ -724,7 +739,8 @@ suspend fun DramaRepository.batchApplyShotDirection(
     denoiseStrength: Float? = null,
     applyWardrobeProgression: Boolean = false,
     negativePreset: ToptoonNegativePreset? = null,
-    wardrobeProgressionCharacterId: String? = null
+    wardrobeProgressionCharacterId: String? = null,
+    microExpression: WebtoonMicroExpression? = null
 ): Result<String> = runSuspendCatching {
     withContext(Dispatchers.IO) {
         val targetIdSet = shotIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -790,6 +806,9 @@ suspend fun DramaRepository.batchApplyShotDirection(
                     }
                     if (negativePreset != null) {
                         updated = updated.copy(negativePreset = negativePreset)
+                    }
+                    if (microExpression != null) {
+                        updated = updated.copy(microExpression = microExpression)
                     }
                     if (applyWardrobeProgression && idx < progression.size) {
                         val targetCharId = wardrobeProgressionCharacterId?.trim().orEmpty()

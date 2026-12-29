@@ -12,7 +12,12 @@ import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.applyChapterOpeningContinuityChoice
 import com.huangguo.drama.data.applyShotContinuityOverride
 import com.huangguo.drama.data.applySingleShotRewrite
+import com.huangguo.drama.data.deleteWebtoonRelationshipCard
 import com.huangguo.drama.data.expandShotToSlowMotionBeats
+import com.huangguo.drama.data.formatRelationshipCardsForPrompt
+import com.huangguo.drama.data.getProjectWebtoonScriptState
+import com.huangguo.drama.data.updateProjectTensionArcPreset
+import com.huangguo.drama.data.upsertWebtoonRelationshipCard
 import com.huangguo.drama.data.batchDeleteShots
 import com.huangguo.drama.data.batchSetShotsLocked
 import com.huangguo.drama.data.chapterImageModes
@@ -233,6 +238,18 @@ fun buildStudioWave8Actions(
     onExpandShotToSlowMotion = { shotId, beatCount ->
         withContext(Dispatchers.IO) { repo.expandShotToSlowMotionBeats(shotId, beatCount) }
     },
+    onLoadWebtoonScriptState = {
+        runCatchingCancellable { repo.getProjectWebtoonScriptState(projectId) }
+    },
+    onUpdateTensionArcPreset = { preset ->
+        runCatchingCancellable { repo.updateProjectTensionArcPreset(projectId, preset) }
+    },
+    onUpsertRelationshipCard = { card ->
+        runCatchingCancellable { repo.upsertWebtoonRelationshipCard(projectId, card) }
+    },
+    onDeleteRelationshipCard = { cardId ->
+        runCatchingCancellable { repo.deleteWebtoonRelationshipCard(projectId, cardId) }
+    },
 )
 
 /**
@@ -316,6 +333,12 @@ fun Wave8StudioModalHost(
         val ep = episodes.firstOrNull { it.id == targetShot.episodeId }
         val epShots = allShots.filter { it.episodeId == targetShot.episodeId }.sortedBy { it.shotIndex }
         val idx = epShots.indexOfFirst { it.id == targetShot.id }
+        val relationshipContextState = remember(project.id, targetShot.id) { mutableStateOf("") }
+        LaunchedEffect(project.id, targetShot.id) {
+            relationshipContextState.value = runCatching {
+                formatRelationshipCardsForPrompt(repo.getProjectWebtoonScriptState(project.id).relationships)
+            }.getOrDefault("")
+        }
         val rewriteContext = ShotRewriteContext(
             projectTitle = project.title,
             aspectRatio = project.aspectRatio,
@@ -324,7 +347,8 @@ fun Wave8StudioModalHost(
             previousShot = epShots.getOrNull(idx - 1),
             currentShot = targetShot,
             nextShot = epShots.getOrNull(idx + 1),
-            characterNotes = characters.filter { it.id in targetShot.characterIds }.joinToString("；") { "${it.name}：${it.appearancePrompt}" }
+            characterNotes = characters.filter { it.id in targetShot.characterIds }.joinToString("；") { "${it.name}：${it.appearancePrompt}" },
+            relationshipContext = relationshipContextState.value
         )
         // Dispose the proposal and its generation scope when any source changes.
         androidx.compose.runtime.key(rewriteContext, llmConfig) {
