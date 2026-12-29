@@ -530,8 +530,11 @@ class ComicGenerationPipeline(
                     } else llmBackend.completeWithTools(llmProfile, apiKey, messages, emptyList())
                     turn.incompleteReason()?.let { throw IllegalArgumentException("漫画分格未完成：$it") }
                     require(turn.toolCalls.isEmpty()) { "漫画分格返回了未执行的工具请求" }
-                    ComicScriptAdapter.parseComicChapterFromLlmJson(turn.content, projectId, chapterId,
-                        chapterTitle, format, artStyle, chapterNumber, readingDirection)
+                    ComicScriptAdapter.parseComicChapterFromLlmJson(
+                        turn.content, projectId, chapterId,
+                        chapterTitle, format, artStyle, chapterNumber, readingDirection,
+                        strictMaxPanels = ComicScriptAdapter.MAX_LLM_PANELS
+                    )
                 }
                 val part = modelPart ?: offline()
                 val offset = chunkRange?.start ?: 0

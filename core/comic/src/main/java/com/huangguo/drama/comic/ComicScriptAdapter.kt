@@ -84,7 +84,7 @@ object ComicScriptAdapter {
     private const val MAX_CHAPTER_CHUNKS = 4
     private const val MAX_TOTAL_CHUNKED_CHARS = DEFAULT_CHUNK_MAX_CHARS * MAX_CHAPTER_CHUNKS
     private const val MIN_TARGET_PANELS = 4
-    private const val MAX_LLM_PANELS = 36
+    const val MAX_LLM_PANELS = 36
     private const val MAX_PARSED_LLM_PANELS = 64
     private const val MAX_LLM_BUBBLES_PER_PANEL = 4
     private const val MAX_NARRATION_CHARS = 42
@@ -294,7 +294,8 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
         format: ComicFormat = ComicFormat.WEBTOON_STRIP,
         artStyle: ComicArtStyle = ComicArtStyle.MANHWA_PAINTED,
         chapterNumber: Int = 1,
-        readingDirection: ComicReadingDirection = ComicReadingDirection.LTR
+        readingDirection: ComicReadingDirection = ComicReadingDirection.LTR,
+        strictMaxPanels: Int? = null
     ): ComicChapter {
         val jsonPayload = extractFirstJsonObject(rawText)
             ?: throw IllegalArgumentException("无法从模型输出中提取有效 JSON 对象")
@@ -312,6 +313,9 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
         val panelsArray = (root["panels"] ?: root["frames"] ?: root["storyboard"]) as? JsonArray
             ?: throw IllegalArgumentException("漫画分镜 JSON 缺少 panels 数组")
 
+        if (strictMaxPanels != null && panelsArray.size > strictMaxPanels) {
+            throw IllegalArgumentException("模型返回 ${panelsArray.size} 格，超过单次改编上限 $strictMaxPanels 格，请缩小范围或启用自动分话重试")
+        }
         val effectivePanelElems = if (panelsArray.size > MAX_PARSED_LLM_PANELS) {
             java.util.logging.Logger.getLogger("ComicScriptAdapter")
                 .warning("模型返回 ${panelsArray.size} 格，超过解析上限 $MAX_PARSED_LLM_PANELS 格，已温和截断保留前 $MAX_PARSED_LLM_PANELS 格")

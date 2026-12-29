@@ -3,7 +3,7 @@ package com.huangguo.drama.comic
 import java.io.File
 
 /** All file references in an editable chapter, including earlier revisions and published pages. */
-internal fun ComicChapter.mapArchiveMedia(resolve: (String, String) -> String): ComicChapter {
+fun ComicChapter.mapArchiveMedia(resolve: (String, String) -> String): ComicChapter {
     fun media(path: String) = if (path.isBlank()) "" else resolve(path, "media")
     fun font(path: String) = if (path.isBlank()) "" else resolve(path, "fonts")
     fun output(path: String) = if (path.isBlank()) "" else resolve(path, "exports/restored")

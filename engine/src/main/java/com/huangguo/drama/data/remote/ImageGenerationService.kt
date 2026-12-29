@@ -1026,7 +1026,7 @@ class ImageGenerationService(
 
         val styleSnap = panelCtx?.styleSnapshot
         val (strippedPositive, strippedNegative) = PromptCompiler.splitInlineNegativeForComfy(prompt, negativePrompt)
-        val (effectivePositive, effectiveNegative) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
+        val (compiledPositive, effectiveNegative) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
             modelName = config.modelName,
             cleanPositive = strippedPositive,
             cleanNegative = strippedNegative,
@@ -1035,6 +1035,20 @@ class ImageGenerationService(
             includeLightCensoring = config.comfyUi.includeLightCensoringTags,
             characterNames = panelCtx?.characterNames.orEmpty()
         )
+        // 保留上游参考图槽位绑定说明（如「第1张图用于角色「甲」」），避免被纯中文场景词剥离逻辑误删，且严格去重只出现 1 次。
+        val refBindings = Regex("""第\d+张图用于[^；。\n]+""")
+            .findAll(strippedPositive)
+            .map { it.value.trim() }
+            .distinct()
+            .filterNot { compiledPositive.contains(it) }
+            .toList()
+        val effectivePositive = if (refBindings.isEmpty()) {
+            compiledPositive
+        } else {
+            listOf(compiledPositive, refBindings.joinToString("；"))
+                .filter { it.isNotBlank() }
+                .joinToString(", ")
+        }
         val compiled = ComfyUiWorkflowBuilder.compile(
             ComfyUiPromptRequest(
                 config = config.comfyUi,
