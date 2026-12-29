@@ -3,9 +3,13 @@ package com.huangguo.drama.data.remote
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.serialization.json.JsonPrimitive
 
-/** Batch jobs, imports and agents always use LOCKED. Other modes require a single-chapter choice. */
+/** Batch jobs, imports and agents default to LOCKED. Single-chapter runs can pick TOPTOON_VISUAL, FAITHFUL, CREATIVE or LOCAL. */
 enum class ChapterScriptMode(val label: String) {
-    LOCKED("原著锁定"), FAITHFUL("忠实改编"), CREATIVE("创意改编"), LOCAL("本地无损草稿")
+    LOCKED("原著锁定"),
+    FAITHFUL("忠实改编"),
+    CREATIVE("创意改编"),
+    LOCAL("本地无损草稿"),
+    TOPTOON_VISUAL("顶通节奏改编")
 }
 
 /** UTF-16 offsets in the saved chapter. Quotes and whitespace are part of the source. */
@@ -89,12 +93,13 @@ internal class NovelSourcePlan(
     private val needsCreativeText: Boolean
 ) {
     val startPosition get() = position(0)
-    val creative = mode == ChapterScriptMode.CREATIVE
+    val creative = mode == ChapterScriptMode.CREATIVE || mode == ChapterScriptMode.TOPTOON_VISUAL
     private fun position(index: Int) = "第${chapterNumber}章第${baseOffset + (passages.getOrNull(index)?.start ?: source.length) + 1}字符"
     private val passages = NovelSourcePassage.segments(source)
     private fun id(index: Int) = "S" + (index + 1).toString().padStart(3, '0')
     val prompt = passages.mapIndexed { i, part -> "[${id(i)}] ${JsonPrimitive(part.text)}" }.joinToString("\n")
     val instructions = when (mode) {
+        ChapterScriptMode.TOPTOON_VISUAL -> "顶通商业节奏改编：按顺序覆盖全部关键剧情节点（sourceIds 不漏段），允许去文学化压缩书面过渡与冗余心理描写，将情绪视觉化进 visualPrompt；每镜另给出精炼口语化 dialogue 和必要 narration 字符串（鼓励在升温前与反应处留出连续 2～3 格零台词静音呼吸格，无对白或可画面表达时留空），并强化话末钩子。"
         ChapterScriptMode.CREATIVE -> "允许创意改编。每镜另给出 dialogue 和 narration 字符串，无则留空。"
         ChapterScriptMode.FAITHFUL -> "严禁魔改。必须保留对白，可用 omitNarration:true 省去已画出的旁白。不要输出对白、旁白。"
         else -> "严禁魔改。程序逐字提取对白和旁白，不要输出 dialogue 或 narration。"
@@ -118,7 +123,7 @@ internal class NovelSourcePlan(
             val start = passages[first].start
             val end = passages[next - 1].endExclusive
             val part = NovelSourcePassage(start, end, source.substring(start, end))
-            if (mode == ChapterScriptMode.CREATIVE) shot else shot.copy(
+            if (creative) shot else shot.copy(
                 dialogue = part.dialogue,
                 narration = if (mode == ChapterScriptMode.FAITHFUL && shot.omitNarration) "" else part.narration
             )

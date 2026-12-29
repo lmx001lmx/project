@@ -39,7 +39,9 @@ class ComfyUiPanelContext(
     val regionalSubjectBPrompt: String = "",
     val regionalModeOverride: com.huangguo.drama.domain.model.ComfyUiRegionalMode? = null,
     val regionalCharacterAImagePath: String? = null,
-    val regionalCharacterBImagePath: String? = null
+    val regionalCharacterBImagePath: String? = null,
+    val structuredDirectorTags: List<String> = emptyList(),
+    val structuredDirectorNegatives: List<String> = emptyList()
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ComfyUiPanelContext>
 }

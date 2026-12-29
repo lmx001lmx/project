@@ -1029,7 +1029,9 @@ class ImageGenerationService(
         val (effectivePositive, effectiveNegative) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
             modelName = config.modelName,
             cleanPositive = strippedPositive,
-            cleanNegative = strippedNegative
+            cleanNegative = strippedNegative,
+            structuredPositiveTags = panelCtx?.structuredDirectorTags.orEmpty(),
+            structuredNegativeTags = panelCtx?.structuredDirectorNegatives.orEmpty()
         )
         val compiled = ComfyUiWorkflowBuilder.compile(
             ComfyUiPromptRequest(

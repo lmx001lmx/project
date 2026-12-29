@@ -107,12 +107,17 @@ object ComfyDanbooruTagCompiler {
     fun enhanceForModelFamily(
         modelName: String,
         cleanPositive: String,
-        cleanNegative: String
+        cleanNegative: String,
+        structuredPositiveTags: List<String> = emptyList(),
+        structuredNegativeTags: List<String> = emptyList()
     ): Pair<String, String> {
         val family = detectModelFamily(modelName)
         if (family == ModelFamily.GENERAL) return cleanPositive to cleanNegative
 
         val matchedPosTags = linkedSetOf<String>()
+        for (raw in structuredPositiveTags) {
+            raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach(matchedPosTags::add)
+        }
         for ((regex, tags) in POSITIVE_TAG_RULES) {
             if (regex.containsMatchIn(cleanPositive)) {
                 tags.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach(matchedPosTags::add)
@@ -127,6 +132,9 @@ object ComfyDanbooruTagCompiler {
         }.joinToString(", ")
 
         val matchedNegTags = linkedSetOf<String>()
+        for (raw in structuredNegativeTags) {
+            raw.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }.forEach(matchedNegTags::add)
+        }
         for ((regex, tags) in NEGATIVE_CN_TO_EN) {
             if (regex.containsMatchIn(cleanNegative)) {
                 tags.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach(matchedNegTags::add)

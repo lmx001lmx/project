@@ -95,6 +95,7 @@ data class StudioWave8Actions(
     val onExpandShotToSlowMotion: (suspend (shotId: String, beatCount: Int) -> Result<Int>)? = null,
     val onLoadWebtoonScriptState: (suspend (projectId: String) -> Result<ProjectWebtoonScriptState>)? = null,
     val onUpdateTensionArcPreset: (suspend (projectId: String, WebtoonTensionArcPreset) -> Result<ProjectWebtoonScriptState>)? = null,
+    val onUpdateAutoLockRelationships: (suspend (projectId: String, Boolean) -> Result<ProjectWebtoonScriptState>)? = null,
     val onUpsertRelationshipCard: (suspend (projectId: String, WebtoonRelationshipCard) -> Result<List<WebtoonRelationshipCard>>)? = null,
     val onDeleteRelationshipCard: (suspend (projectId: String, cardId: String) -> Result<List<WebtoonRelationshipCard>>)? = null,
     val onAcceptRelationshipProposal: (suspend (projectId: String, proposalId: String) -> Result<ProjectWebtoonScriptState>)? = null,

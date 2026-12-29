@@ -7,6 +7,8 @@ import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.remote.BudgetReservation
+import com.huangguo.drama.data.remote.ComfyUiPanelContext
+import com.huangguo.drama.data.remote.ImageGenerationResult
 import com.huangguo.drama.data.remote.ModelSubmission
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.ProductionCostEstimator
@@ -241,21 +243,38 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
         val controlNetPath = preview.settings.controlNetOverride?.referenceImagePath?.trim()?.takeIf(String::isNotEmpty)
         val effectiveSeed = preview.settings.seed ?: prepared.seed
         val effectiveAspectRatio = preview.settings.effectiveAspectRatio(project.aspectRatio)
-        val result = svc.generateKeyframe(
-            config = effectiveImgCfg,
-            prompt = preview.positivePrompt,
-            shotLabel = "镜#${shot.shotIndex} · ${shot.scale.label}",
-            outputName = "kf_${shot.id}_${System.currentTimeMillis()}",
-            accentColor = project.coverColorStart,
-            secondaryColor = project.coverColorEnd,
-            referenceImageUrls = refUrls,
-            aspectRatio = effectiveAspectRatio,
-            seed = effectiveSeed,
-            negativePrompt = preview.negativePrompt,
-            strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE,
-            denoise = preview.settings.denoiseStrength?.toDouble(),
-            controlNetImagePath = controlNetPath
-        )
+        val requestKeyframe: suspend () -> ImageGenerationResult = {
+            svc.generateKeyframe(
+                config = effectiveImgCfg,
+                prompt = preview.positivePrompt,
+                shotLabel = "镜#${shot.shotIndex} · ${shot.scale.label}",
+                outputName = "kf_${shot.id}_${System.currentTimeMillis()}",
+                accentColor = project.coverColorStart,
+                secondaryColor = project.coverColorEnd,
+                referenceImageUrls = refUrls,
+                aspectRatio = effectiveAspectRatio,
+                seed = effectiveSeed,
+                negativePrompt = preview.negativePrompt,
+                strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE,
+                denoise = preview.settings.denoiseStrength?.toDouble(),
+                controlNetImagePath = controlNetPath
+            )
+        }
+        val result = if (effectiveImgCfg.providerType == ImageProviderType.COMFYUI) {
+            val (structuredPos, structuredNeg) = preview.settings.extractComfyStructuredTags(
+                shotCharacterCount = shot.characterIds.size.coerceAtLeast(1)
+            )
+            withContext(
+                ComfyUiPanelContext(
+                    panelIndex = (shot.shotIndex - 1).coerceAtLeast(0),
+                    filenamePrefix = "huangguo_shot",
+                    structuredDirectorTags = structuredPos,
+                    structuredDirectorNegatives = structuredNeg
+                )
+            ) { requestKeyframe() }
+        } else {
+            requestKeyframe()
+        }
         if (result.usedRemote && estImageCost > 0.0) {
             charge(
                 ActualCostLedgerEntry(

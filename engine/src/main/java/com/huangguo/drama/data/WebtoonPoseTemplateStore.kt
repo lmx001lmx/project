@@ -42,7 +42,7 @@ private fun DramaRepository.poseTemplateRootDir(): File =
 private fun DramaRepository.poseTemplateImagesDir(): File =
     File(poseTemplateRootDir(), "images").apply { mkdirs() }
 
-private fun DramaRepository.poseTemplateManifestFile(): File =
+internal fun DramaRepository.poseTemplateManifestFile(): File =
     File(poseTemplateRootDir(), POSE_TEMPLATE_MANIFEST)
 
 internal fun readPoseTemplateList(manifestFile: File): List<WebtoonPoseTemplate> {
@@ -51,6 +51,28 @@ internal fun readPoseTemplateList(manifestFile: File): List<WebtoonPoseTemplate>
         poseTemplateJson.decodeFromString<List<WebtoonPoseTemplate>>(manifestFile.readText(Charsets.UTF_8))
     }.getOrDefault(emptyList())
         .filter { it.id.isNotBlank() && it.imagePath.isNotBlank() && File(it.imagePath).exists() }
+}
+
+/**
+ * 按分镜的 `poseTemplateTag` 或双人互动构图 `twoShotStaging` 自动匹配最贴合的已收藏姿势模板。
+ */
+internal fun findMatchingPoseTemplate(
+    settings: ShotImageSettings,
+    templates: List<WebtoonPoseTemplate>
+): WebtoonPoseTemplate? {
+    if (templates.isEmpty()) return null
+    val tag = settings.poseTemplateTag.trim()
+    if (tag.isNotEmpty()) {
+        templates.firstOrNull {
+            it.name.contains(tag, ignoreCase = true) ||
+                it.categoryTag.contains(tag, ignoreCase = true) ||
+                tag.contains(it.name, ignoreCase = true)
+        }?.let { return it }
+    }
+    if (settings.twoShotStaging != TwoShotStaging.NONE) {
+        templates.firstOrNull { it.twoShotStaging == settings.twoShotStaging }?.let { return it }
+    }
+    return null
 }
 
 internal fun writePoseTemplateList(manifestFile: File, items: List<WebtoonPoseTemplate>) {

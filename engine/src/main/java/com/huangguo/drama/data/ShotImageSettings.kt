@@ -7,8 +7,11 @@ import com.huangguo.drama.copyBounded
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.IMAGE_LIMIT
+import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.WebtoonActionBeat
 import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonEyeLine
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
@@ -68,7 +71,10 @@ data class ShotImageSummary(
     val compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
     val insetFocusPrompt: String = "",
     val secondaryImagePath: String = "",
-    val sceneAnchorOverride: String = ""
+    val sceneAnchorOverride: String = "",
+    val actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE,
+    val eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
+    val poseTemplateTag: String = ""
 )
 
 /**
@@ -127,7 +133,10 @@ data class ShotImageSettings(
     val compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
     val insetFocusPrompt: String = "",
     val secondaryImagePath: String = "",
-    val sceneAnchorOverride: String = ""
+    val sceneAnchorOverride: String = "",
+    val actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE,
+    val eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
+    val poseTemplateTag: String = ""
 ) {
     /**
      * 计算本镜最终生图画幅比例：支持跟随项目、显式指定比例，或按条漫格高节奏自动切换。
@@ -407,7 +416,10 @@ suspend fun DramaRepository.shotImageSummary(shot: StoryboardShot): ShotImageSum
             compositeLayout = settings.compositeLayout,
             insetFocusPrompt = settings.insetFocusPrompt,
             secondaryImagePath = settings.secondaryImagePath,
-            sceneAnchorOverride = settings.sceneAnchorOverride
+            sceneAnchorOverride = settings.sceneAnchorOverride,
+            actionBeat = settings.actionBeat,
+            eyeLine = settings.eyeLine,
+            poseTemplateTag = settings.poseTemplateTag
         )
     }
 
@@ -572,7 +584,9 @@ internal suspend fun DramaRepository.autoPopulateShotDirectionSettings(
         val merged = inferred.copy(
             cameraAngle = hint?.cameraAngle?.takeIf { it != ShotCameraAngle.EYE_LEVEL } ?: inferred.cameraAngle,
             panelRhythm = hint?.panelRhythm?.takeIf { it != WebtoonPanelRhythm.STANDARD } ?: inferred.panelRhythm,
+            lightingPreset = hint?.lightingPreset?.takeIf { it != WebtoonLightingPreset.AUTO } ?: inferred.lightingPreset,
             twoShotStaging = hint?.twoShotStaging?.takeIf { it != TwoShotStaging.NONE } ?: inferred.twoShotStaging,
+            heightContrast = hint?.heightContrast?.takeIf { it != TwoShotHeightContrast.AUTO } ?: inferred.heightContrast,
             wardrobeState = stickyWardrobe,
             characterWardrobeStates = stickyCharWardrobes,
             dominantCharacterId = hint?.dominantCharacterId?.takeIf { it.isNotBlank() } ?: inferred.dominantCharacterId,
@@ -586,18 +600,38 @@ internal suspend fun DramaRepository.autoPopulateShotDirectionSettings(
             gutterHeightMultiplier = hint?.gutterHeightMultiplier?.takeIf { kotlin.math.abs(it - 1.0f) > 0.01f } ?: inferred.gutterHeightMultiplier,
             compositeLayout = hint?.compositeLayout?.takeIf { it != WebtoonCompositeLayout.NONE } ?: inferred.compositeLayout,
             insetFocusPrompt = hint?.insetFocusPrompt?.takeIf { it.isNotBlank() } ?: inferred.insetFocusPrompt,
+            actionBeat = hint?.actionBeat?.takeIf { it != WebtoonActionBeat.NONE } ?: inferred.actionBeat,
+            eyeLine = hint?.eyeLine?.takeIf { it != WebtoonEyeLine.NONE } ?: inferred.eyeLine,
+            poseTemplateTag = hint?.poseTemplateTag?.takeIf { it.isNotBlank() } ?: inferred.poseTemplateTag,
             innerMonologue = hint?.innerMonologue?.takeIf { it.isNotBlank() } ?: inferred.innerMonologue,
             bubbleStyle = hint?.bubbleStyle?.takeIf { it != WebtoonBubbleStyle.STANDARD } ?: inferred.bubbleStyle,
             sfxText = hint?.sfxText?.takeIf { it.isNotBlank() } ?: inferred.sfxText,
             extraBubbles = if (extraBubbles.isNotEmpty()) extraBubbles else inferred.extraBubbles
         )
-        if (merged != defaultSettings) {
-            runCatching { writeShotImageSettings(shot, merged) }
+        val withMatchedPose = if (merged.controlNetOverride == null &&
+            (merged.poseTemplateTag.isNotBlank() || merged.twoShotStaging != TwoShotStaging.NONE)
+        ) {
+            val templates = runCatching { readPoseTemplateList(poseTemplateManifestFile()) }.getOrDefault(emptyList())
+            val matched = findMatchingPoseTemplate(merged, templates)
+            if (matched != null) {
+                merged.copy(
+                    poseTemplateTag = merged.poseTemplateTag.ifBlank { matched.name },
+                    controlNetOverride = ShotControlNetOverride(
+                        referenceImagePath = matched.imagePath,
+                        preprocessor = ComfyUiControlNetPreprocessor.OPENPOSE,
+                        strength = 0.68f,
+                        endPercent = 0.85f
+                    )
+                )
+            } else merged
+        } else merged
+        if (withMatchedPose != defaultSettings) {
+            runCatching { writeShotImageSettings(shot, withMatchedPose) }
         }
         prevSceneId = shot.sceneId
         prevCharIds = shot.characterIds.toSet()
-        prevWardrobe = merged.wardrobeState
-        prevCharWardrobes = merged.characterWardrobeStates
+        prevWardrobe = withMatchedPose.wardrobeState
+        prevCharWardrobes = withMatchedPose.characterWardrobeStates
     }
 }
 
@@ -839,6 +873,8 @@ internal suspend fun DramaRepository.readDirectorOverlayForComicPanel(
         if (settings.microExpression.promptDirective.isNotBlank()) add(settings.microExpression.promptDirective)
         if (settings.detailInsertFocus.promptDirective.isNotBlank()) add(settings.detailInsertFocus.promptDirective)
         if (settings.triadLayering.promptDirective.isNotBlank()) add(settings.triadLayering.promptDirective)
+        if (settings.actionBeat.promptDirective.isNotBlank()) add(settings.actionBeat.promptDirective)
+        if (settings.eyeLine.promptDirective.isNotBlank()) add(settings.eyeLine.promptDirective)
         if (settings.wardrobeState.promptDirective.isNotBlank()) {
             val lockTag = if (settings.wardrobeState.suppressesBaseWardrobe) "（已清空基础服饰锚点，严禁画回原衣物）" else ""
             add("${settings.wardrobeState.promptDirective}$lockTag")
@@ -869,6 +905,132 @@ internal suspend fun DramaRepository.readDirectorOverlayForComicPanel(
     }.filter { it.isNotBlank() }
     if (positives.isEmpty() && negatives.isEmpty()) return@withContext null
     positives.joinToString("；") to negatives.joinToString(", ")
+}
+
+/**
+ * 将 `ShotImageSettings` 的结构化导演枚举直接转译为 ComfyUI（Illustrious/NoobAI/Pony/SDXL）
+ * 可高保真识别的英文 Danbooru 正向/负向 Tag 列表，补齐中文长句正则提取的语义损耗。
+ */
+fun ShotImageSettings.extractComfyStructuredTags(shotCharacterCount: Int = 1): Pair<List<String>, List<String>> {
+    val pos = linkedSetOf<String>()
+    val neg = linkedSetOf<String>()
+    fun addPos(raw: String) {
+        raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach(pos::add)
+    }
+    fun addNeg(raw: String) {
+        raw.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }.forEach(neg::add)
+    }
+    when (cameraAngle) {
+        ShotCameraAngle.LOW_ANGLE -> addPos("(from below:1.15), low angle")
+        ShotCameraAngle.HIGH_ANGLE -> addPos("(from above:1.15), high angle")
+        ShotCameraAngle.POV -> addPos("(pov:1.2), looking at viewer, eye contact")
+        ShotCameraAngle.DETAIL_INSERT -> addPos("(extreme close-up:1.2), shallow depth of field, detail focus")
+        ShotCameraAngle.EYE_LEVEL -> Unit
+    }
+    when (povMode) {
+        ShotPovMode.FIRST_PERSON_SUBJECTIVE -> addPos("(pov:1.2), first person view, looking at viewer")
+        ShotPovMode.OVER_SHOULDER_INTIMATE -> addPos("over-the-shoulder, blurred foreground shoulder, intimate close-up")
+        ShotPovMode.THIRD_PERSON_OBSERVER -> addPos("voyeurism framing, doorway foreground frame, cinematic depth")
+        ShotPovMode.NONE -> Unit
+    }
+    when (lightingPreset) {
+        WebtoonLightingPreset.TOPTOON_SOFT_GLOW -> addPos("soft diffused lighting, airbrush shading, translucent luminous skin, delicate dark brown lineart")
+        WebtoonLightingPreset.DARK_ROOM_RIM -> addPos("dim room, cool ambient light, (warm rim lighting:1.15), glowing hair edges, subsurface scattering")
+        WebtoonLightingPreset.CURTAIN_BACKLIGHT -> addPos("sheer curtains, warm backlighting, dappled sunlight, dust motes, soft bokeh")
+        WebtoonLightingPreset.FLUSHED_CLOSEUP -> addPos("(shallow depth of field:1.15), glossy eyes, soft glow, flushed skin, glistening collarbone")
+        WebtoonLightingPreset.AUTO -> Unit
+    }
+    when (twoShotStaging) {
+        TwoShotStaging.OVER_DOMINANT -> addPos("2people, leaning over, pinning down, dominant posture")
+        TwoShotStaging.WALL_PIN -> addPos("2people, kabedon, against wall, close distance")
+        TwoShotStaging.BACK_HUG -> addPos("2people, hug from behind, arms around waist, whispering near ear")
+        TwoShotStaging.FACE_TO_FACE_CLOSE -> addPos("2people, face to face, close faces, noses almost touching")
+        TwoShotStaging.NONE -> Unit
+    }
+    if (shotCharacterCount >= 2) {
+        when (spatialAnchor) {
+            TwoShotSpatialAnchor.DOMINANT_TOP_RECEPTIVE_BOTTOM -> addPos("vertical composition, person above leaning down, person below looking up")
+            TwoShotSpatialAnchor.DOMINANT_LEFT_RECEPTIVE_RIGHT -> addPos("dominant character on left facing right, receptive character on right facing left")
+            TwoShotSpatialAnchor.DOMINANT_RIGHT_RECEPTIVE_LEFT -> addPos("dominant character on right facing left, receptive character on left facing right")
+            TwoShotSpatialAnchor.DOMINANT_BACK_RECEPTIVE_FRONT -> addPos("character behind embracing, character in front leaning back")
+            TwoShotSpatialAnchor.AUTO -> Unit
+        }
+        when (heightContrast) {
+            TwoShotHeightContrast.TALL_DOMINANT_PETITE_RECEPTIVE -> addPos("(size difference:1.2), (height difference:1.2), broad shoulders, petite partner")
+            TwoShotHeightContrast.MODERATE_CONTRAST -> addPos("height difference, taller partner")
+            TwoShotHeightContrast.EQUAL_EYE_LEVEL -> addPos("similar height, eye-level confrontation")
+            TwoShotHeightContrast.AUTO -> Unit
+        }
+    }
+    when (triadLayering) {
+        TriadSceneLayering.FOREGROUND_INTIMATE_BG_OBLIVIOUS -> addPos("3people, depth of field, intimate couple in foreground, oblivious person in blurred background")
+        TriadSceneLayering.DOORWAY_EAVESDROP -> addPos("3people, peeking through doorway, dark foreground frame, couple inside room")
+        TriadSceneLayering.UNDER_TABLE_COVERT -> addPos("3people, under table, secret hand holding, split focus")
+        TriadSceneLayering.NONE -> Unit
+    }
+    when (detailInsertFocus) {
+        DetailInsertFocus.HANDS_WRIST_GRIP -> {
+            addPos("(faceless:1.25), focus on hands, gripping wrist, detailed fingers, veins")
+            addNeg("face, head, eyes, chin, half face, portrait")
+        }
+        DetailInsertFocus.NECK_COLLARBONE -> {
+            addPos("(faceless:1.25), neck, collarbone, earlobe, soft skin highlights, warm rim light")
+            addNeg("full face, eyes, forehead, eyebrows, portrait")
+        }
+        DetailInsertFocus.WAIST_FABRIC_DRAPE -> {
+            addPos("(faceless:1.25), waist focus, creased fabric, undone buttons, cloth folds")
+            addNeg("face, head, eyes, portrait")
+        }
+        DetailInsertFocus.SHOES_FLOOR_PROPS -> {
+            addPos("no humans, focus on high heels, rumpled bedsheets, shallow depth of field")
+            addNeg("face, head, eyes, portrait")
+        }
+        DetailInsertFocus.NONE -> Unit
+    }
+    when (microExpression) {
+        WebtoonMicroExpression.RESTRAINED_BLUSH -> addPos("(subtle blush:1.1), red ears, restrained expression, parted lips")
+        WebtoonMicroExpression.WATERY_UNFOCUSED -> addPos("(watery eyes:1.2), glossy pupils, unfocused dreamy gaze, rosy cheeks")
+        WebtoonMicroExpression.BITING_LIP_TENSE -> addPos("(biting lip:1.2), furrowed brows, flushed cheekbones, trembling eyelashes")
+        WebtoonMicroExpression.SWEAT_FLUSHED_BREATH -> addPos("(sweat:1.15), glistening skin, heavy breathing, flushed face, parted lips")
+        WebtoonMicroExpression.AFTERGLOW_SOFT -> addPos("half-closed eyes, lingering blush, tousled damp hair, calm afterglow")
+        WebtoonMicroExpression.NONE -> Unit
+    }
+    fun addWardrobeTags(st: WardrobeDishevelment) {
+        when (st) {
+            WardrobeDishevelment.NEAT -> Unit
+            WardrobeDishevelment.SLIGHTLY_LOOSE -> addPos("open collar, slightly disheveled clothes, loose tie")
+            WardrobeDishevelment.DISHEVELED_FLUSHED -> addPos("disheveled clothes, wrinkled shirt, messy hair, flushed")
+            WardrobeDishevelment.HEAVY_TENSION -> addPos("messy damp hair, parted lips, heavy breathing, taut fabric folds")
+            WardrobeDishevelment.OUTERWEAR_REMOVED -> addPos("(jacket removed:1.2), unbuttoned collar, inner shirt only, loosened tie")
+            WardrobeDishevelment.INNERWEAR_HALF_OFF -> addPos("(partially undressed:1.2), off shoulder, strap slip, bare shoulders, collarbone")
+            WardrobeDishevelment.FULLY_UNDRESSED_DRAPED -> addPos("(undressed:1.25), (covered by blanket:1.25), bedsheet drape, bare shoulders, steam")
+        }
+    }
+    if (characterWardrobeStates.isNotEmpty()) {
+        val hasClothedPartner = characterWardrobeStates.values.any { !it.suppressesBaseWardrobe }
+        val hasUndressedChar = characterWardrobeStates.values.any { it.suppressesBaseWardrobe }
+        if (hasClothedPartner && hasUndressedChar) {
+            addPos("clothed and undressed contrast")
+        }
+        characterWardrobeStates.values.forEach(::addWardrobeTags)
+        if (!hasClothedPartner && hasUndressedChar) {
+            val highest = characterWardrobeStates.values.maxByOrNull { it.ordinal }
+            if (highest != null && highest.suppressesBaseWardrobe) addNeg(highest.antiReclothingNegativeTokens)
+        }
+    } else {
+        addWardrobeTags(wardrobeState)
+        if (wardrobeState.suppressesBaseWardrobe) addNeg(wardrobeState.antiReclothingNegativeTokens)
+    }
+    when (compositeLayout) {
+        WebtoonCompositeLayout.INSET_BOTTOM_RIGHT -> addPos("inset panel, picture-in-picture, white border inset closeup")
+        WebtoonCompositeLayout.INSET_BOTTOM_LEFT -> addPos("inset panel, picture-in-picture, bottom left closeup inset")
+        WebtoonCompositeLayout.SPLIT_VERTICAL_LR -> addPos("split screen, vertical border, two panels side by side")
+        WebtoonCompositeLayout.DIAGONAL_SPLIT_LR -> addPos("diagonal split panel, comic panel border, dual reaction closeup")
+        WebtoonCompositeLayout.NONE -> Unit
+    }
+    if (actionBeat.danbooruTags.isNotBlank()) addPos(actionBeat.danbooruTags)
+    if (eyeLine.danbooruTags.isNotBlank()) addPos(eyeLine.danbooruTags)
+    return pos.toList() to neg.toList()
 }
 
 

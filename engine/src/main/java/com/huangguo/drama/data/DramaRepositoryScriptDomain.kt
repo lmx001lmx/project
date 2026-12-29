@@ -672,6 +672,15 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
         dao.getEpisodeShots(lastEp.id).map { it.toDomain() }
     }
     val previousLastShot = previousShots?.maxByOrNull { it.shotIndex }
+    val webtoonScriptState = runCatching { getProjectWebtoonScriptState(project.id) }
+        .getOrDefault(ProjectWebtoonScriptState(projectId = project.id))
+    val relationshipBlock = formatRelationshipCardsForPrompt(webtoonScriptState.relationships)
+    val characterVoiceBlock = runCatching {
+        if (continuityV2Store.hasSnapshot(project.id)) {
+            val profiles = continuityV2Store.loadSnapshot(project.id).characterProfiles.associateBy { it.characterId }
+            DialogueProofreader.formatCharacterVoiceFingerprintsForPrompt(characters, profiles)
+        } else ""
+    }.getOrDefault("")
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
     val continuation = withScriptExecutionConfig {
         val llmCfg = resolveLlmConfigForProject(projectId)
@@ -683,7 +692,10 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
                 characters = characters,
                 scenes = scenes,
                 previousLastShot = previousLastShot,
-                budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
+                budgetGate = { est, label -> assertWithinBudget(projectId, est, label) },
+                tensionArcPreset = webtoonScriptState.tensionArcPreset,
+                relationshipContext = relationshipBlock,
+                characterVoiceContext = characterVoiceBlock
             ) }
         }
     }
@@ -1051,11 +1063,33 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                     .sortedBy { it.episodeNumber }
                     .filter { it.episodeNumber in (episode.episodeNumber - 2)..(episode.episodeNumber + 5) }
                     .take(20)
-                val plan = ArcTreatmentPlanner.buildLocalBaselinePlan(
-                    projectId = project.id,
-                    chapters = windowSummaries.map { ArcChapterDigest(it.episodeNumber, it.title, it.synopsis) },
-                    defaultTargetShotCount = targetShotCount
-                )
+                val digests = windowSummaries.map { ArcChapterDigest(it.episodeNumber, it.title, it.synopsis) }
+                val cacheKey = "${project.id}|${windowSummaries.firstOrNull()?.episodeNumber}-${windowSummaries.lastOrNull()?.episodeNumber}|$targetShotCount"
+                val plan = arcTreatmentPlanCache[cacheKey] ?: run {
+                    val requestedMode = expectedInput?.mode ?: ChapterScriptMode.LOCKED
+                    val resolved = if (requestedMode != ChapterScriptMode.LOCAL && digests.size >= 3) {
+                        try {
+                            withScriptExecutionConfig {
+                                val llmCfg = resolveLlmConfigForProject(project.id)
+                                scriptGenerator.planArcTreatment(
+                                    config = llmCfg,
+                                    project = project,
+                                    chapters = digests,
+                                    defaultTargetShotCount = targetShotCount,
+                                    budgetGate = { est, label -> assertWithinBudget(project.id, est, label) }
+                                )
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            ArcTreatmentPlanner.buildLocalBaselinePlan(project.id, digests, targetShotCount)
+                        }
+                    } else {
+                        ArcTreatmentPlanner.buildLocalBaselinePlan(project.id, digests, targetShotCount)
+                    }
+                    arcTreatmentPlanCache[cacheKey] = resolved
+                    resolved
+                }
                 ArcTreatmentPlanner.formatChapterHint(plan, episode.episodeNumber)
             }.getOrDefault("")
             listOf(arcTreatmentHint, spoilerSafeBlock).filter { it.isNotBlank() }.joinToString("\n")
@@ -1409,7 +1443,11 @@ private suspend fun DramaRepository.adaptClaimedChapter(
             characterNameById = committedCharacters.associate { it.id to it.name }
         )
         if (proposals.isNotEmpty()) {
-            appendRelationshipUpdateProposals(project.id, proposals)
+            if (webtoonScriptState.autoLockProposals) {
+                autoApplyHighConfidenceProposals(project.id, proposals)
+            } else {
+                appendRelationshipUpdateProposals(project.id, proposals)
+            }
         }
     } catch (ce: CancellationException) {
         throw ce
@@ -1420,6 +1458,8 @@ private suspend fun DramaRepository.adaptClaimedChapter(
 }
 
 const val MAX_BATCH_ADAPT_CONCURRENCY = 16
+
+private val arcTreatmentPlanCache = java.util.concurrent.ConcurrentHashMap<String, com.huangguo.drama.data.remote.ArcTreatmentPlan>()
 
 internal suspend fun DramaRepository.batchAdaptChaptersFaithfullyImpl(
     projectId: String,

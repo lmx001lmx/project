@@ -349,6 +349,7 @@ internal fun NovelImportAndSettingsCard(
             Text(when (mode) {
                 ChapterScriptMode.LOCKED -> "模型只规划画面。对白和旁白逐字取自原文，漏段时停止保存。"
                 ChapterScriptMode.FAITHFUL -> "保留原文对白，允许省略画面已表达的旁白。"
+                ChapterScriptMode.TOPTOON_VISUAL -> "保留剧情顺序并压缩书面过渡，允许口语化对白与静音呼吸格，强化话末钩子。"
                 ChapterScriptMode.CREATIVE -> "允许模型改写本章对白和旁白。导入的原文仍保留。"
                 ChapterScriptMode.LOCAL -> "不调用模型，按原文生成分镜草稿。请核对画面和说话人。"
             }, color = HuangguoColors.TextSecondary, fontSize = 11.sp)

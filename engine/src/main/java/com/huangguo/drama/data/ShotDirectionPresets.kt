@@ -7,6 +7,9 @@ import com.huangguo.drama.domain.model.ComfyUiLoraEntry
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.WebtoonActionBeat
+import com.huangguo.drama.domain.model.WebtoonEyeLine
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import kotlinx.serialization.Serializable
 
 /**
@@ -671,6 +674,21 @@ enum class WebtoonTensionArcPreset(
         label = "暗处偷情/三人修罗场",
         shortBadge = "修罗场暗流",
         promptGuidance = "整场戏遵循双线修罗场阶梯：①前景与背景建立三人空间关系（第三人在场或门外）→②前景暗处肢体试探（桌下/阴影局部特写，标 triadLayering）→③主角表面镇定应付第三人同时 innerMonologue 暴露慌乱→④第三人逼近制造险些撞破的屏息停顿。"
+    ),
+    COMEDY_TO_HEAT(
+        label = "反差误会→突然升温",
+        shortBadge = "反差升温",
+        promptGuidance = "整场戏遵循轻松反差到突然失控的急转阶梯：①轻松拌嘴或意外误会（COMPACT_BEAT 快切+明快光影）→②物理失衡/意外贴近触发静音停顿（1~2 格零台词）→③对方气场骤变、低角度俯压或锁死对视→④心跳拟声+微红微汗升温大格。"
+    ),
+    LEVERAGE_EXCHANGE(
+        label = "把柄/条件交换型压迫",
+        shortBadge = "把柄交换",
+        promptGuidance = "整场戏遵循权力筹码谈判阶梯：①冷调中景亮出筹码/把柄道具（手机/协议/照片）→②上位者缓慢逼近缩减距离（身高差+低语）→③下位者屈辱隐忍与咬唇特写（表面妥协，innerMonologue 剧烈挣扎）→④签署/让步后的越界触碰与话末悬念钩子。"
+    ),
+    MULTI_LINE_SHURABA(
+        label = "双线/多角修罗场切线",
+        shortBadge = "多角修罗场",
+        promptGuidance = "整场戏遵循双线并行交叉剪辑：①使用斜切对峙或左右对切分格（DIAGONAL_SPLIT_LR/SPLIT_VERTICAL_LR）并置两条线索或两名竞争者→②电话/门锁/脚步声触发时空交错与视线引导（eyeLine 左右呼应）→③秘密接近曝光的连串短格快切→④话末撞破或门把手转动定格大格。"
     )
 }
 
@@ -681,7 +699,12 @@ enum class WebtoonRhythmIssueKind(val label: String) {
     AXIS_FLIP("双人越轴/左右站位跳变"),
     WARDROBE_REGRESSION("同场着装状态倒退穿帮"),
     MISSING_SILENT_BREATHING("缺少无台词静音呼吸格"),
-    DIALOGUE_PACKED_STREAK("连续多格台词过密")
+    DIALOGUE_PACKED_STREAK("连续多格台词过密"),
+    DAILY_BUILDUP_TOO_LONG("日常铺垫偏长"),
+    MISSING_PRE_ESCALATION_PAUSE("升温前缺少静音/留白蓄力"),
+    WEAK_ENDING_HOOK("话末收尾缺少大格/钩子"),
+    FLAT_ACTION_BEAT_STREAK("连续同相位动作定格"),
+    EYELINE_JUMP("视线方向突跳")
 }
 
 data class SilentBreathingCandidate(
@@ -916,6 +939,161 @@ object WebtoonRhythmAuditor {
                 packedStart = packedEnd + 1
             } else {
                 packedStart++
+            }
+        }
+
+        // 7. Scroll-pacing waveform checks (daily buildup, pre-escalation pause, ending hook)
+        if (ordered.size >= SILENT_AUDIT_MIN_SHOTS) {
+            var dailyStart = 0
+            while (dailyStart < ordered.size) {
+                val cur = settingsByShotId[ordered[dailyStart].id] ?: ShotImageSettings()
+                val isDaily = cur.wardrobeState == WardrobeDishevelment.NEAT &&
+                    cur.cameraAngle == ShotCameraAngle.EYE_LEVEL &&
+                    cur.panelRhythm == WebtoonPanelRhythm.STANDARD &&
+                    cur.microExpression == WebtoonMicroExpression.NONE &&
+                    cur.twoShotStaging == TwoShotStaging.NONE &&
+                    cur.detailInsertFocus == DetailInsertFocus.NONE &&
+                    cur.actionBeat != WebtoonActionBeat.PEAK
+                if (isDaily) {
+                    var dailyEnd = dailyStart
+                    while (dailyEnd + 1 < ordered.size) {
+                        val ns = settingsByShotId[ordered[dailyEnd + 1].id] ?: ShotImageSettings()
+                        val nextDaily = ns.wardrobeState == WardrobeDishevelment.NEAT &&
+                            ns.cameraAngle == ShotCameraAngle.EYE_LEVEL &&
+                            ns.panelRhythm == WebtoonPanelRhythm.STANDARD &&
+                            ns.microExpression == WebtoonMicroExpression.NONE &&
+                            ns.twoShotStaging == TwoShotStaging.NONE &&
+                            ns.detailInsertFocus == DetailInsertFocus.NONE &&
+                            ns.actionBeat != WebtoonActionBeat.PEAK
+                        if (nextDaily) dailyEnd++ else break
+                    }
+                    val dailyLen = dailyEnd - dailyStart + 1
+                    if (dailyLen >= 6) {
+                        val first = ordered[dailyStart]
+                        val last = ordered[dailyEnd]
+                        issues += WebtoonRhythmIssue(
+                            kind = WebtoonRhythmIssueKind.DAILY_BUILDUP_TOO_LONG,
+                            startShotIndex = first.shotIndex,
+                            endShotIndex = last.shotIndex,
+                            firstShotId = first.id,
+                            summary = "镜 #${first.shotIndex}–#${last.shotIndex} 连续 $dailyLen 格平铺直叙日常，缺乏情绪起伏",
+                            suggestion = "建议压缩过渡为 COMPACT_BEAT 快切，并提前插入眼神/局部微动作钩子"
+                        )
+                    }
+                    dailyStart = dailyEnd + 1
+                } else {
+                    dailyStart++
+                }
+            }
+
+            // 7b. Pre-escalation pause check
+            for (idx in 3 until ordered.size) {
+                val curShot = ordered[idx]
+                val curS = settingsByShotId[curShot.id] ?: ShotImageSettings()
+                val isEscalation = curS.panelRhythm == WebtoonPanelRhythm.FULL_BLEED_HERO ||
+                    curS.actionBeat == WebtoonActionBeat.PEAK ||
+                    curS.wardrobeState.suppressesBaseWardrobe
+                if (!isEscalation) continue
+                val prevS = settingsByShotId[ordered[idx - 1].id] ?: ShotImageSettings()
+                val prevAlreadyEscalated = prevS.panelRhythm == WebtoonPanelRhythm.FULL_BLEED_HERO ||
+                    prevS.actionBeat == WebtoonActionBeat.PEAK ||
+                    prevS.wardrobeState.suppressesBaseWardrobe
+                if (prevAlreadyEscalated) continue
+                val priorThree = ordered.subList(idx - 3, idx)
+                val allDialogueHeavy = priorThree.all { it.dialogue.isNotBlank() || it.narration.isNotBlank() }
+                val hasPauseBefore = priorThree.takeLast(2).any { sh ->
+                    val s = settingsByShotId[sh.id] ?: ShotImageSettings()
+                    s.gutterTransition != WebtoonGutterTransition.DEFAULT && s.gutterTransition != WebtoonGutterTransition.COMPACT
+                }
+                if (allDialogueHeavy && !hasPauseBefore) {
+                    issues += WebtoonRhythmIssue(
+                        kind = WebtoonRhythmIssueKind.MISSING_PRE_ESCALATION_PAUSE,
+                        startShotIndex = priorThree.last().shotIndex,
+                        endShotIndex = curShot.shotIndex,
+                        firstShotId = priorThree.last().id,
+                        summary = "镜 #${curShot.shotIndex} 升温爆发前连续 3 格均带文字且无留白转场带蓄力",
+                        suggestion = "建议在镜 #${priorThree.last().shotIndex} 清空旁白或拉长白/黑渐变转场带蓄势"
+                    )
+                    break
+                }
+            }
+
+            // 7c. Ending hook check (last 2 shots)
+            val tailTwo = ordered.takeLast(2)
+            val hasBigTailPanel = tailTwo.any { sh ->
+                val s = settingsByShotId[sh.id] ?: ShotImageSettings()
+                s.panelRhythm == WebtoonPanelRhythm.LONG_EMOTION ||
+                    s.panelRhythm == WebtoonPanelRhythm.FULL_BLEED_HERO ||
+                    s.gutterTransition != WebtoonGutterTransition.DEFAULT
+            }
+            val hookCueRegex = Regex("""[？?！!…]$|悬念|回头|门外|撞破|心跳|别走|停下|声音""")
+            val hasHookCue = tailTwo.any { sh ->
+                val s = settingsByShotId[sh.id] ?: ShotImageSettings()
+                s.actionBeat == WebtoonActionBeat.PEAK ||
+                    s.actionBeat == WebtoonActionBeat.AFTERGLOW ||
+                    hookCueRegex.containsMatchIn("${sh.dialogue.trim()} ${sh.narration.trim()} ${sh.emotionMood}")
+            }
+            if (!hasBigTailPanel && !hasHookCue) {
+                val firstTail = tailTwo.first()
+                val lastTail = tailTwo.last()
+                issues += WebtoonRhythmIssue(
+                    kind = WebtoonRhythmIssueKind.WEAK_ENDING_HOOK,
+                    startShotIndex = firstTail.shotIndex,
+                    endShotIndex = lastTail.shotIndex,
+                    firstShotId = lastTail.id,
+                    summary = "话末最后 2 格（#${firstTail.shotIndex}–#${lastTail.shotIndex}）缺少情绪大格/转场留白与悬念钩子",
+                    suggestion = "建议将末镜设为 LONG_EMOTION 或 FULL_BLEED_HERO，并用反转眼神或留白定格收尾"
+                )
+            }
+        }
+
+        // 8. Action beat stagnation (>= 3 consecutive identical non-NONE beats)
+        var beatStart = 0
+        while (beatStart < ordered.size) {
+            val beat = (settingsByShotId[ordered[beatStart].id] ?: ShotImageSettings()).actionBeat
+            if (beat != WebtoonActionBeat.NONE) {
+                var beatEnd = beatStart
+                while (beatEnd + 1 < ordered.size &&
+                    (settingsByShotId[ordered[beatEnd + 1].id] ?: ShotImageSettings()).actionBeat == beat
+                ) {
+                    beatEnd++
+                }
+                val beatLen = beatEnd - beatStart + 1
+                if (beatLen >= 3) {
+                    issues += WebtoonRhythmIssue(
+                        kind = WebtoonRhythmIssueKind.FLAT_ACTION_BEAT_STREAK,
+                        startShotIndex = ordered[beatStart].shotIndex,
+                        endShotIndex = ordered[beatEnd].shotIndex,
+                        firstShotId = ordered[beatStart].id,
+                        summary = "镜 #${ordered[beatStart].shotIndex}–#${ordered[beatEnd].shotIndex} 连续 $beatLen 格停留在「${beat.label}」相位",
+                        suggestion = "建议按「起势→接触→峰值→余韵」交替推进动作强度"
+                    )
+                }
+                beatStart = beatEnd + 1
+            } else {
+                beatStart++
+            }
+        }
+
+        // 9. Eye-line flip across consecutive same-scene shots
+        for (i in 0 until ordered.lastIndex) {
+            val prev = ordered[i]
+            val cur = ordered[i + 1]
+            val sameScene = prev.sceneId.isBlank() || cur.sceneId.isBlank() || prev.sceneId == cur.sceneId
+            if (!sameScene) continue
+            val prevEye = (settingsByShotId[prev.id] ?: ShotImageSettings()).eyeLine
+            val curEye = (settingsByShotId[cur.id] ?: ShotImageSettings()).eyeLine
+            val isHardFlip = (prevEye == WebtoonEyeLine.LOOKING_LEFT && curEye == WebtoonEyeLine.LOOKING_RIGHT) ||
+                (prevEye == WebtoonEyeLine.LOOKING_RIGHT && curEye == WebtoonEyeLine.LOOKING_LEFT)
+            if (isHardFlip && prev.characterIds.isNotEmpty() && prev.characterIds == cur.characterIds) {
+                issues += WebtoonRhythmIssue(
+                    kind = WebtoonRhythmIssueKind.EYELINE_JUMP,
+                    startShotIndex = prev.shotIndex,
+                    endShotIndex = cur.shotIndex,
+                    firstShotId = cur.id,
+                    summary = "镜 #${prev.shotIndex}→#${cur.shotIndex} 同人物视线从「${prevEye.shortBadge}」突跳至「${curEye.shortBadge}」",
+                    suggestion = "建议保持一致视线方向，或插入直视/俯仰反应格过渡"
+                )
             }
         }
 
@@ -1164,6 +1342,9 @@ fun ShotImageSettings.inheritDirectionAndLoraFrom(
     heightContrast = previous.heightContrast,
     detailInsertFocus = previous.detailInsertFocus,
     triadLayering = previous.triadLayering,
+    actionBeat = previous.actionBeat,
+    eyeLine = previous.eyeLine,
+    poseTemplateTag = previous.poseTemplateTag,
     sfxStylePreset = previous.sfxStylePreset,
     bubbleStyle = previous.bubbleStyle,
     bubblePlacement = previous.bubblePlacement,

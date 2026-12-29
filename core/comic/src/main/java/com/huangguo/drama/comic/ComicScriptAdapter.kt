@@ -4,6 +4,9 @@ import com.huangguo.drama.agent.AgentLlmMessage
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.domain.model.ToptoonScriptRules
+import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -147,7 +150,11 @@ object ComicScriptAdapter {
         targetPanelCount: Int? = null,
         chunkAllocation: Boolean = false,
         previousChapterContext: String = "",
-        legacyFraming: Boolean = false
+        legacyFraming: Boolean = false,
+        enableToptoonRules: Boolean = (format == ComicFormat.WEBTOON_STRIP),
+        tensionArcGuidance: String = "",
+        relationshipContext: String = "",
+        characterVoiceContext: String = ""
     ): List<AgentLlmMessage> {
         val clampedTarget = targetPanelCount?.takeIf { it > 0 }?.coerceIn(if (chunkAllocation) 1 else MIN_TARGET_PANELS, MAX_LLM_PANELS)
         val minPanels = clampedTarget ?: targetPanelCountRange.first.coerceAtLeast(MIN_TARGET_PANELS)
@@ -182,6 +189,18 @@ object ComicScriptAdapter {
                     appendLine("6. 每格按独立文生图设计：visual_prompt 明写本格主体、可见动作或状态、画面位置和前后景；camera_angle 写景别和视点。不能用编号、同上或承接上一格代替画面。")
                     appendLine("7. 同场景相邻格保持人物外貌、站位和光源连续，但改变视觉焦点和取景。原文有人物动作或反应时不要只画环境；空镜定场后若仍需空镜，切到原文已有的局部细节，不重复全景，不虚构人物或事件。")
                 }
+                if (enableToptoonRules) {
+                    appendLine(ToptoonScriptRules.PACING_AND_DUAL_SPEAKER_RULES)
+                }
+                if (tensionArcGuidance.isNotBlank()) {
+                    appendLine("【场次张力阶梯编排】${tensionArcGuidance.trim()}")
+                }
+                if (relationshipContext.isNotBlank()) {
+                    appendLine(relationshipContext.trim())
+                }
+                if (characterVoiceContext.isNotBlank()) {
+                    appendLine(characterVoiceContext.trim())
+                }
             }
             appendLine()
             appendLine("【JSON Schema】")
@@ -199,7 +218,7 @@ object ComicScriptAdapter {
                       "scene": "场景名称",
                       "lighting_key": "HIGH_KEY | MID | LOW_KEY_SILHOUETTE（可选，用于控制高调留白/均衡灰阶/暗调剪影情绪页）",
                       "accent_color_hint": "可选局部点缀色描述，如 cyan glow / crimson eyes / none",
-                      "bubbles": [
+${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_DIRECTOR_SCHEMA_HINT + "\n"}                      "bubbles": [
                         {
                           "speaker": "角色名（旁白或拟声词可留空）",
                           "text": "对白、旁白或拟声词文本",
@@ -1169,6 +1188,18 @@ object ComicScriptAdapter {
         val lightingKey = parseLightingKey(obj.stringField("lighting_key", "lightingKey", "tone_key"))
         val accentColorHint = obj.stringField("accent_color_hint", "accentColorHint", "accent_color")
             .orEmpty().trim().takeIf { !it.equals("none", ignoreCase = true) }.orEmpty()
+        val gutterTransition = obj.stringField("gutter_transition", "gutterTransition")
+            ?.trim()?.uppercase(Locale.ROOT)
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { runCatching { WebtoonGutterTransition.valueOf(it) }.getOrNull() }
+        val gutterHeightMultiplier = ((obj["gutter_height_multiplier"] ?: obj["gutterHeightMultiplier"]) as? JsonPrimitive)
+            ?.contentOrNull?.toFloatOrNull()
+            ?.takeIf { it.isFinite() && it > 0f }
+            ?.coerceIn(0.25f, 5.0f) ?: 1.0f
+        val compositeLayout = obj.stringField("composite_layout", "compositeLayout")
+            ?.trim()?.uppercase(Locale.ROOT)
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { runCatching { WebtoonCompositeLayout.valueOf(it) }.getOrNull() }
 
         return ComicPanel(
             id = panelId,
@@ -1185,7 +1216,10 @@ object ComicScriptAdapter {
             status = ComicPanelStatus.PENDING,
             revision = 1,
             lightingKey = lightingKey,
-            accentColorHint = accentColorHint
+            accentColorHint = accentColorHint,
+            gutterTransition = gutterTransition,
+            gutterHeightMultiplier = gutterHeightMultiplier,
+            compositeLayout = compositeLayout
         )
     }
 

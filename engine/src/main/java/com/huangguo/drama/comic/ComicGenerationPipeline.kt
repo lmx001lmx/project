@@ -13,6 +13,7 @@ import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.data.estimateModelRequestCny
 import com.huangguo.drama.data.enrichWebtoonPanelsFromShotSettings
 import com.huangguo.drama.data.readDirectorOverlayForComicPanel
+import com.huangguo.drama.data.readComicScriptDirectorContext
 import com.huangguo.drama.data.readWebtoonLayoutHintsForChapter
 import com.huangguo.drama.data.requireProductionAllowed
 import com.huangguo.drama.data.withMediaBudgetReservation
@@ -479,24 +480,38 @@ class ComicGenerationPipeline(
                     else current
                 }
             }
+            val (tensionGuidance, relationshipBlock, voiceBlock) = budgetRepository?.let { repo ->
+                runCatching { repo.readComicScriptDirectorContext(projectId, effectiveChars) }.getOrNull()
+            } ?: Triple("", "", "")
             val parts = mutableListOf<ComicChapter>()
             for ((index, text) in chunks.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 val count = counts[index]
                 val chunkContinuity = if (index == 0) baseContinuity else ComicScriptAdapter.summarizePreviousChapterContinuity(parts.lastOrNull())
-                fun scriptMessages(target: Int? = count, legacyFraming: Boolean = false) = ComicScriptAdapter.buildComicScriptMessages(
+                fun scriptMessages(
+                    target: Int? = count,
+                    legacyFraming: Boolean = false,
+                    withToptoon: Boolean = (format == ComicFormat.WEBTOON_STRIP)
+                ) = ComicScriptAdapter.buildComicScriptMessages(
                     chapterTitle, text, artStyle, format, effectiveChars, scenes, targetPanelCount = target,
-                    chunkAllocation = true, previousChapterContext = chunkContinuity, legacyFraming = legacyFraming)
+                    chunkAllocation = true, previousChapterContext = chunkContinuity, legacyFraming = legacyFraming,
+                    enableToptoonRules = withToptoon,
+                    tensionArcGuidance = if (withToptoon) tensionGuidance else "",
+                    relationshipContext = if (withToptoon) relationshipBlock else "",
+                    characterVoiceContext = if (withToptoon) voiceBlock else ""
+                )
                 val messages = if (llmBackend == null || llmProfile == null || (llmProfile.requiresApiKey && apiKey.isBlank())) {
                     emptyList()
                 } else scriptMessages()
-                // Preserve paid parts across the framing change only when the entire old prompt still matches.
+                // Preserve paid parts across framing and Toptoon rule upgrades when an old prompt still matches.
                 val promptDigest = comicRequestDigest(*messages.map { it.content }.toTypedArray())
                 val cachedPart = savedParts[index]
                 if (cachedPart != null && messages.isNotEmpty() && listOf(count, legacyCounts[index]).distinct().any { target ->
-                    fun matches(legacy: Boolean) = cachedPart.promptDigest == comicRequestDigest(
-                        *scriptMessages(target, legacy).map { it.content }.toTypedArray())
-                    matches(false) || (format != ComicFormat.ILLUSTRATION_PAGE && matches(true))
+                    fun matches(legacy: Boolean, withToptoon: Boolean) = cachedPart.promptDigest == comicRequestDigest(
+                        *scriptMessages(target, legacy, withToptoon).map { it.content }.toTypedArray())
+                    matches(false, format == ComicFormat.WEBTOON_STRIP) ||
+                        matches(false, false) ||
+                        (format != ComicFormat.ILLUSTRATION_PAGE && (matches(true, false) || matches(true, format == ComicFormat.WEBTOON_STRIP)))
                 }) {
                     parts += cachedPart.chapter
                     continue

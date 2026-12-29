@@ -88,6 +88,25 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
                     fontWeight = FontWeight.SemiBold
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (wave8Actions.onUpdateAutoLockRelationships != null) {
+                        ChipButton(
+                            label = if (scriptState.autoLockProposals) "自动锁死" else "手动审阅",
+                            selected = scriptState.autoLockProposals,
+                            enabled = true
+                        ) {
+                            val nextEnabled = !scriptState.autoLockProposals
+                            val toggleFn = wave8Actions.onUpdateAutoLockRelationships ?: return@ChipButton
+                            scope.launch {
+                                toggleFn(projectId, nextEnabled).onSuccess { updated ->
+                                    scriptState = updated
+                                    onStatus(
+                                        if (nextEnabled) "已开启跨章关系自动锁死（批量连载将自动升级阶段并写入新称呼）"
+                                        else "已切回手动审阅关系更新提案"
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (wave8Actions.continuityV2?.onSaveCharacterProfile != null && characters.isNotEmpty()) {
                         TextButton(onClick = { showVoiceDialog = true }) {
                             Text(

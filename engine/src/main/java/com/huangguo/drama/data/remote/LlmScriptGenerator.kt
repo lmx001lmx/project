@@ -10,16 +10,25 @@ import com.huangguo.drama.data.ScriptRequestBudget
 import com.huangguo.drama.data.WebtoonBubbleStyle
 import com.huangguo.drama.data.WebtoonExtraBubble
 import com.huangguo.drama.data.ShotCameraAngle
+import com.huangguo.drama.data.ShotDirectionAutoTagger
 import com.huangguo.drama.data.ShotImageSettings
+import com.huangguo.drama.data.TwoShotHeightContrast
+import com.huangguo.drama.data.TwoShotSpatialAnchor
 import com.huangguo.drama.data.TwoShotStaging
 import com.huangguo.drama.data.DetailInsertFocus
 import com.huangguo.drama.data.ShotPovMode
 import com.huangguo.drama.data.TriadSceneLayering
+import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.WebtoonMicroExpression
 import com.huangguo.drama.data.WebtoonTensionArcPreset
 import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.data.estimateModelRequestCny
+import com.huangguo.drama.domain.model.ToptoonScriptRules
+import com.huangguo.drama.domain.model.WebtoonActionBeat
+import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonEyeLine
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.CharacterRoleTier
@@ -170,7 +179,18 @@ data class GeneratedShotItem(
     val povMode: String = "",
     val microExpression: String = "",
     val detailInsertFocus: String = "",
-    val triadLayering: String = ""
+    val triadLayering: String = "",
+    val lightingPreset: String = "",
+    val dominantCharacterId: String = "",
+    val spatialAnchor: String = "",
+    val heightContrast: String = "",
+    val gutterTransition: String = "",
+    val gutterHeightMultiplier: Float = 1.0f,
+    val compositeLayout: String = "",
+    val insetFocusPrompt: String = "",
+    val actionBeat: String = "",
+    val eyeLine: String = "",
+    val poseTemplateTag: String = ""
 )
 
 data class ScriptGenerationOutput(
@@ -476,7 +496,30 @@ class LlmScriptGenerator(
                       "narration": "忠实原著的旁白（无则留空）",
                       "dialogue": "原著人物真实对白（无则留空）",
                       "extraBubbles": [{"speaker": "另一说话人（单人可省略）", "text": "打断/低语短句", "style": "WHISPER_FLOATING"}],
-                      "emotionMood": "原著氛围情绪标签"
+                      "emotionMood": "原著氛围情绪标签",
+                      "shotAngle": "EYE_LEVEL|HIGH_ANGLE|LOW_ANGLE|POV|DETAIL_INSERT",
+                      "panelRhythm": "COMPACT_BEAT|STANDARD|LONG_EMOTION|FULL_BLEED_HERO",
+                      "lightingPreset": "AUTO|TOPTOON_SOFT_GLOW|DARK_ROOM_RIM|CURTAIN_BACKLIGHT|FLUSHED_CLOSEUP",
+                      "twoShotStaging": "NONE|OVER_DOMINANT|WALL_PIN|BACK_HUG|FACE_TO_FACE_CLOSE",
+                      "dominantCharacterId": "主导角色名（双人可选）",
+                      "spatialAnchor": "AUTO|DOMINANT_TOP_RECEPTIVE_BOTTOM|DOMINANT_LEFT_RECEPTIVE_RIGHT|DOMINANT_RIGHT_RECEPTIVE_LEFT|DOMINANT_BACK_RECEPTIVE_FRONT",
+                      "heightContrast": "AUTO|TALL_DOMINANT_PETITE_RECEPTIVE|MODERATE_CONTRAST|EQUAL_EYE_LEVEL",
+                      "wardrobeState": "NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION|OUTERWEAR_REMOVED|INNERWEAR_HALF_OFF|FULLY_UNDRESSED_DRAPED",
+                      "characterWardrobeStates": {"角色名": "着装阶段枚举（不对称时可选）"},
+                      "microExpression": "NONE|RESTRAINED_BLUSH|WATERY_UNFOCUSED|BITING_LIP_TENSE|SWEAT_FLUSHED_BREATH|AFTERGLOW_SOFT",
+                      "detailInsertFocus": "NONE|HANDS_WRIST_GRIP|NECK_COLLARBONE|WAIST_FABRIC_DRAPE|SHOES_FLOOR_PROPS",
+                      "triadLayering": "NONE|FOREGROUND_INTIMATE_BG_OBLIVIOUS|DOORWAY_EAVESDROP|UNDER_TABLE_COVERT",
+                      "gutterTransition": "DEFAULT|COMPACT|BREATHING_WHITE|SILENT_PAUSE_WHITE|FADE_TO_DARK|DARK_SOLID|FADE_FROM_DARK|SOFT_MIST_FLASHBACK",
+                      "gutterHeightMultiplier": 1.0,
+                      "compositeLayout": "NONE|INSET_BOTTOM_RIGHT|INSET_BOTTOM_LEFT|SPLIT_VERTICAL_LR|DIAGONAL_SPLIT_LR",
+                      "insetFocusPrompt": "画中画副格特写描述（可选）",
+                      "actionBeat": "NONE|ANTICIPATION|CONTACT|PEAK|AFTERGLOW",
+                      "eyeLine": "NONE|LOOKING_LEFT|LOOKING_RIGHT|LOOKING_UP|LOOKING_DOWN|EYE_CONTACT_LOCKED|AVERTED_SHY",
+                      "poseTemplateTag": "姿势标签（如壁咚/背后环抱/俯身压制，可选）",
+                      "bubbleStyle": "STANDARD|WHISPER_FLOATING|MONOLOGUE_GRADIENT|TREMBLING_EMOTION",
+                      "povMode": "NONE|FIRST_PERSON_SUBJECTIVE|OVER_SHOULDER_INTIMATE|THIRD_PERSON_OBSERVER",
+                      "sfxText": "扑通|哈啊…（可选）",
+                      "innerMonologue": "角色心声独白（可选，勿混入 narration）"
                     }
                   ]
                 }
@@ -526,6 +569,58 @@ class LlmScriptGenerator(
         )
     }
 
+    /**
+     * Phase 0 卷批统筹 LLM 规划：在批量拆镜前调用大模型生成格数预算与高潮/道具前瞻提示，
+     * 未配置 Key、请求失败或 JSON 无效时自动无缝回退到离线确定性基线。
+     */
+    suspend fun planArcTreatment(
+        config: LlmModelConfig,
+        project: DramaProject,
+        chapters: List<ArcChapterDigest>,
+        defaultTargetShotCount: Int = 64,
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
+    ): ArcTreatmentPlan {
+        val fallback = ArcTreatmentPlanner.buildLocalBaselinePlan(
+            projectId = project.id,
+            chapters = chapters,
+            defaultTargetShotCount = defaultTargetShotCount
+        )
+        if (chapters.isEmpty() || config.apiKey.isBlank() || config.baseUrl.isBlank()) {
+            return fallback
+        }
+        return try {
+            val endpoint = scriptEndpoint(config)
+            val prompt = ArcTreatmentPlanner.buildPrompt(project, chapters, defaultTargetShotCount)
+            val body = scriptRequestBody(config) {
+                put("messages", buildJsonArray {
+                    add(buildJsonObject {
+                        put("role", "system")
+                        put("content", "你是韩漫总编剧与制作统筹。请严格仅输出合法 JSON，不要附加任何解释或代码块围栏。")
+                    })
+                    add(buildJsonObject {
+                        put("role", "user")
+                        put("content", prompt)
+                    })
+                })
+            }.toString()
+            val response = postScriptRequest(budgetGate, config, endpoint, body, "ArcTreatment卷批统筹")
+            if (response.code !in 200..299) return fallback
+            val execution = currentCoroutineContext()[AgentExecutionConfig]
+            val profile = execution?.let { bound -> bound.scriptProfile?.takeIf { bound.script == config } }
+            val protocol = scriptChatProtocol(profile?.providerKind ?: inferLlmProviderKind(config.baseUrl, config.providerKindId))
+            val parsedRoot = JsonPathExtractor.parseOrNull(response.body) as? JsonObject ?: return fallback
+            val rawText = extractScriptResponseText(parsedRoot, protocol).trim()
+            val jsonSlice = rawText.indexOf('{').takeIf { it >= 0 }?.let { start ->
+                rawText.lastIndexOf('}').takeIf { it > start }?.let { end -> rawText.substring(start, end + 1) }
+            } ?: rawText
+            ArcTreatmentPlanner.parseOrFallback(jsonSlice, project.id, fallback)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
     suspend fun generateNextEpisodeContinuation(
         config: LlmModelConfig,
         project: DramaProject,
@@ -535,7 +630,10 @@ class LlmScriptGenerator(
         previousLastShot: StoryboardShot? = null,
         budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
         sourceNovelText: String = "",
-        targetShotCount: Int = 0
+        targetShotCount: Int = 0,
+        tensionArcPreset: WebtoonTensionArcPreset = WebtoonTensionArcPreset.AUTO,
+        relationshipContext: String = "",
+        characterVoiceContext: String = ""
     ): GeneratedScriptResult {
         val nextEpisodeNumber = (previousEpisodes.maxOfOrNull { it.episodeNumber } ?: 0).coerceAtLeast(0) + 1
         val sortedPrev = previousEpisodes.sortedBy { it.episodeNumber }
@@ -560,7 +658,10 @@ class LlmScriptGenerator(
                 existingScenes = scenes,
                 previousChapterSummary = latestMemorySummary,
                 targetShotCount = resolvedShotCount,
-                budgetGate = budgetGate
+                budgetGate = budgetGate,
+                tensionArcPreset = tensionArcPreset,
+                relationshipContext = relationshipContext,
+                characterVoiceContext = characterVoiceContext
             )
         }
 
@@ -623,6 +724,9 @@ class LlmScriptGenerator(
             3. hookEnding 仅客观记录本章自然的章末余韵或留白（无则留空字符串 ""），storyMemorySummary 汇总截至第 $nextEpisodeNumber 章的最新剧情进展、人物状态变化与未解伏笔。
             $PANEL_RULES
             $TOPTOON_PACING_AND_DUAL_SPEAKER_RULES
+            ${if (tensionArcPreset.promptGuidance.isNotBlank()) "【场次张力阶梯编排（${tensionArcPreset.label}）】${tensionArcPreset.promptGuidance}" else ""}
+            ${relationshipContext.trim()}
+            ${characterVoiceContext.trim()}
             必须严格只返回纯 JSON，格式如下：
             {
               "storyMemorySummary": "截至第${nextEpisodeNumber}章结束的最新客观剧情记忆与伏笔追踪总结",
@@ -657,7 +761,30 @@ class LlmScriptGenerator(
                       "narration": "忠实原著的旁白（无则留空）",
                       "dialogue": "原著人物真实对白（无则留空）",
                       "extraBubbles": [{"speaker": "另一说话人（单人可省略）", "text": "打断/低语短句", "style": "WHISPER_FLOATING"}],
-                      "emotionMood": "原著氛围情绪"
+                      "emotionMood": "原著氛围情绪",
+                      "shotAngle": "EYE_LEVEL|HIGH_ANGLE|LOW_ANGLE|POV|DETAIL_INSERT",
+                      "panelRhythm": "COMPACT_BEAT|STANDARD|LONG_EMOTION|FULL_BLEED_HERO",
+                      "lightingPreset": "AUTO|TOPTOON_SOFT_GLOW|DARK_ROOM_RIM|CURTAIN_BACKLIGHT|FLUSHED_CLOSEUP",
+                      "twoShotStaging": "NONE|OVER_DOMINANT|WALL_PIN|BACK_HUG|FACE_TO_FACE_CLOSE",
+                      "dominantCharacterId": "主导角色名",
+                      "spatialAnchor": "AUTO|DOMINANT_TOP_RECEPTIVE_BOTTOM|DOMINANT_LEFT_RECEPTIVE_RIGHT|DOMINANT_RIGHT_RECEPTIVE_LEFT|DOMINANT_BACK_RECEPTIVE_FRONT",
+                      "heightContrast": "AUTO|TALL_DOMINANT_PETITE_RECEPTIVE|MODERATE_CONTRAST|EQUAL_EYE_LEVEL",
+                      "wardrobeState": "NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION|OUTERWEAR_REMOVED|INNERWEAR_HALF_OFF|FULLY_UNDRESSED_DRAPED",
+                      "characterWardrobeStates": {"角色名": "着装阶段枚举"},
+                      "microExpression": "NONE|RESTRAINED_BLUSH|WATERY_UNFOCUSED|BITING_LIP_TENSE|SWEAT_FLUSHED_BREATH|AFTERGLOW_SOFT",
+                      "detailInsertFocus": "NONE|HANDS_WRIST_GRIP|NECK_COLLARBONE|WAIST_FABRIC_DRAPE|SHOES_FLOOR_PROPS",
+                      "triadLayering": "NONE|FOREGROUND_INTIMATE_BG_OBLIVIOUS|DOORWAY_EAVESDROP|UNDER_TABLE_COVERT",
+                      "gutterTransition": "DEFAULT|COMPACT|BREATHING_WHITE|SILENT_PAUSE_WHITE|FADE_TO_DARK|DARK_SOLID|FADE_FROM_DARK|SOFT_MIST_FLASHBACK",
+                      "gutterHeightMultiplier": 1.0,
+                      "compositeLayout": "NONE|INSET_BOTTOM_RIGHT|INSET_BOTTOM_LEFT|SPLIT_VERTICAL_LR|DIAGONAL_SPLIT_LR",
+                      "insetFocusPrompt": "画中画副格特写描述",
+                      "actionBeat": "NONE|ANTICIPATION|CONTACT|PEAK|AFTERGLOW",
+                      "eyeLine": "NONE|LOOKING_LEFT|LOOKING_RIGHT|LOOKING_UP|LOOKING_DOWN|EYE_CONTACT_LOCKED|AVERTED_SHY",
+                      "poseTemplateTag": "姿势标签",
+                      "bubbleStyle": "STANDARD|WHISPER_FLOATING|MONOLOGUE_GRADIENT|TREMBLING_EMOTION",
+                      "povMode": "NONE|FIRST_PERSON_SUBJECTIVE|OVER_SHOULDER_INTIMATE|THIRD_PERSON_OBSERVER",
+                      "sfxText": "扑通|哈啊…",
+                      "innerMonologue": "角色心声独白"
                     }
                   ]
                 }
@@ -989,6 +1116,8 @@ class LlmScriptGenerator(
         val newlyDiscoveredScenes = mutableListOf<SceneAsset>()
 
         var lastTailSummary = ""
+        var carriedWardrobe = WardrobeDishevelment.NEAT
+        var carriedCharWardrobes: Map<String, WardrobeDishevelment> = emptyMap()
         val (extractedPinned, pureRollingSummary) = splitPinnedDirectivesFromSummary(previousChapterSummary)
         val pinnedDirectives = combinePinnedDirectives(
             arcContextBlock,
@@ -1109,7 +1238,17 @@ class LlmScriptGenerator(
             if (idx == chunks.lastIndex && chunkBundle.episode.hookEnding.isNotBlank()) {
                 resolvedHookEnding = chunkBundle.episode.hookEnding.trim()
             }
-            lastTailSummary = buildChunkTailSummary(chunkText, chunkBundle.shots)
+            val (nextTail, nextWardrobe, nextCharWardrobes) = buildChunkTailSummaryWithState(
+                chunkText = chunkText,
+                chunkShots = chunkBundle.shots,
+                directionHintsByShotId = chunkBundle.shotDirectionHintsByShotId,
+                characters = accumulatedCharacters,
+                prevWardrobe = carriedWardrobe,
+                prevCharWardrobes = carriedCharWardrobes
+            )
+            lastTailSummary = nextTail
+            carriedWardrobe = nextWardrobe
+            carriedCharWardrobes = nextCharWardrobes
         }
 
         val mergedEpisodeId = "ep_${UUID.randomUUID().toString().take(8)}"
@@ -1183,6 +1322,61 @@ class LlmScriptGenerator(
         } else {
             "上段末段原文：$tailText"
         }
+    }
+
+    /**
+     * 汇总分块末尾摘要，并跨块实时承接已推进的着装褪卸阶数与亲密度状态，
+     * 防止长章节后半段或截断续补时无故穿回衣物、退回生分敬语。
+     */
+    private fun buildChunkTailSummaryWithState(
+        chunkText: String,
+        chunkShots: List<StoryboardShot>,
+        directionHintsByShotId: Map<String, ShotImageSettings>,
+        characters: List<CharacterAsset>,
+        prevWardrobe: WardrobeDishevelment,
+        prevCharWardrobes: Map<String, WardrobeDishevelment>
+    ): Triple<String, WardrobeDishevelment, Map<String, WardrobeDishevelment>> {
+        val baseTail = buildChunkTailSummary(chunkText, chunkShots)
+        val isRedressing = ShotDirectionAutoTagger.REDRESS_REGEX.containsMatchIn(chunkText.takeLast(400))
+        var maxWardrobe = if (isRedressing) WardrobeDishevelment.NEAT else prevWardrobe
+        val mergedCharWardrobes = if (isRedressing) mutableMapOf() else prevCharWardrobes.toMutableMap()
+        var sawIntimacy = false
+        for (shot in chunkShots.sortedBy { it.shotIndex }) {
+            val hint = directionHintsByShotId[shot.id] ?: continue
+            if (hint.wardrobeState.ordinal > maxWardrobe.ordinal) {
+                maxWardrobe = hint.wardrobeState
+            }
+            hint.characterWardrobeStates.forEach { (cid, st) ->
+                val cur = mergedCharWardrobes[cid] ?: WardrobeDishevelment.NEAT
+                if (st.ordinal > cur.ordinal) mergedCharWardrobes[cid] = st
+            }
+            if (hint.wardrobeState.ordinal >= WardrobeDishevelment.DISHEVELED_FLUSHED.ordinal ||
+                hint.twoShotStaging != TwoShotStaging.NONE ||
+                hint.microExpression.ordinal >= WebtoonMicroExpression.WATERY_UNFOCUSED.ordinal
+            ) {
+                sawIntimacy = true
+            }
+        }
+        val nameById = characters.associate { it.id to it.name }
+        val stateParts = buildList {
+            if (maxWardrobe != WardrobeDishevelment.NEAT) {
+                val lock = if (maxWardrobe.suppressesBaseWardrobe) "（严禁自动穿回原衣物）" else ""
+                add("已推进着装阶数：${maxWardrobe.name}/${maxWardrobe.label}$lock")
+            }
+            if (mergedCharWardrobes.isNotEmpty()) {
+                val pairs = mergedCharWardrobes.entries.joinToString("，") { (cid, st) ->
+                    "${nameById[cid] ?: cid}=${st.name}(${st.shortBadge})"
+                }
+                add("分角色着装锁定：$pairs")
+            }
+            if (sawIntimacy) {
+                add("已进入近距暧昧/亲密升温阶段（不得退回生分敬语或颠倒位势）")
+            }
+        }
+        val combined = if (stateParts.isNotEmpty()) {
+            "$baseTail；已推进状态[${stateParts.joinToString("；")}]"
+        } else baseTail
+        return Triple(combined, maxWardrobe, mergedCharWardrobes)
     }
 
     /** Single-request scripts need the same Room commit boundary as multi-chunk adaptations. */
@@ -1343,7 +1537,30 @@ class LlmScriptGenerator(
                       "visualPrompt": "漫画单格画面描述（含光影、构图、人物微表情与动作）",
                       ${textFields}"sourceIds": ["S001"],
                       "extraBubbles": [{"speaker": "另一说话人（单人可省略）", "text": "打断/低语短句", "style": "WHISPER_FLOATING"}],
-                      "emotionMood": "原著氛围情绪"
+                      "emotionMood": "原著氛围情绪",
+                      "shotAngle": "EYE_LEVEL|HIGH_ANGLE|LOW_ANGLE|POV|DETAIL_INSERT",
+                      "panelRhythm": "COMPACT_BEAT|STANDARD|LONG_EMOTION|FULL_BLEED_HERO",
+                      "lightingPreset": "AUTO|TOPTOON_SOFT_GLOW|DARK_ROOM_RIM|CURTAIN_BACKLIGHT|FLUSHED_CLOSEUP",
+                      "twoShotStaging": "NONE|OVER_DOMINANT|WALL_PIN|BACK_HUG|FACE_TO_FACE_CLOSE",
+                      "dominantCharacterId": "主导角色名",
+                      "spatialAnchor": "AUTO|DOMINANT_TOP_RECEPTIVE_BOTTOM|DOMINANT_LEFT_RECEPTIVE_RIGHT|DOMINANT_RIGHT_RECEPTIVE_LEFT|DOMINANT_BACK_RECEPTIVE_FRONT",
+                      "heightContrast": "AUTO|TALL_DOMINANT_PETITE_RECEPTIVE|MODERATE_CONTRAST|EQUAL_EYE_LEVEL",
+                      "wardrobeState": "NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION|OUTERWEAR_REMOVED|INNERWEAR_HALF_OFF|FULLY_UNDRESSED_DRAPED",
+                      "characterWardrobeStates": {"角色名": "着装阶段枚举"},
+                      "microExpression": "NONE|RESTRAINED_BLUSH|WATERY_UNFOCUSED|BITING_LIP_TENSE|SWEAT_FLUSHED_BREATH|AFTERGLOW_SOFT",
+                      "detailInsertFocus": "NONE|HANDS_WRIST_GRIP|NECK_COLLARBONE|WAIST_FABRIC_DRAPE|SHOES_FLOOR_PROPS",
+                      "triadLayering": "NONE|FOREGROUND_INTIMATE_BG_OBLIVIOUS|DOORWAY_EAVESDROP|UNDER_TABLE_COVERT",
+                      "gutterTransition": "DEFAULT|COMPACT|BREATHING_WHITE|SILENT_PAUSE_WHITE|FADE_TO_DARK|DARK_SOLID|FADE_FROM_DARK|SOFT_MIST_FLASHBACK",
+                      "gutterHeightMultiplier": 1.0,
+                      "compositeLayout": "NONE|INSET_BOTTOM_RIGHT|INSET_BOTTOM_LEFT|SPLIT_VERTICAL_LR|DIAGONAL_SPLIT_LR",
+                      "insetFocusPrompt": "画中画副格特写描述",
+                      "actionBeat": "NONE|ANTICIPATION|CONTACT|PEAK|AFTERGLOW",
+                      "eyeLine": "NONE|LOOKING_LEFT|LOOKING_RIGHT|LOOKING_UP|LOOKING_DOWN|EYE_CONTACT_LOCKED|AVERTED_SHY",
+                      "poseTemplateTag": "姿势标签",
+                      "bubbleStyle": "STANDARD|WHISPER_FLOATING|MONOLOGUE_GRADIENT|TREMBLING_EMOTION",
+                      "povMode": "NONE|FIRST_PERSON_SUBJECTIVE|OVER_SHOULDER_INTIMATE|THIRD_PERSON_OBSERVER",
+                      "sfxText": "扑通|哈啊…",
+                      "innerMonologue": "角色心声独白"
                     }
                   ]
                 }
@@ -1451,7 +1668,14 @@ class LlmScriptGenerator(
             val (pinnedForRetry, _) = splitPinnedDirectivesFromSummary(previousChapterSummary)
             val round = MAX_TAIL_CONTINUATION_ROUNDS - maxTailContinuationRounds + 1
             val remainingShots = NovelHandoff.tailTarget(targetShotCount, finalShots.size, remainingTail.length, chapterText.length)
-            val tailHint = buildChunkTailSummary(coveredPrefix, finalShots)
+            val (tailHint, _, _) = buildChunkTailSummaryWithState(
+                chunkText = coveredPrefix,
+                chunkShots = finalShots,
+                directionHintsByShotId = finalDirectionHints,
+                characters = (existingCharacters + finalChars).distinctBy { it.id },
+                prevWardrobe = WardrobeDishevelment.NEAT,
+                prevCharWardrobes = emptyMap()
+            )
             val retryContext = buildPinnedAndRollingContext(
                 pinnedDirectives = pinnedForRetry,
                 rollingMemory = finalMemory,
@@ -1471,7 +1695,10 @@ class LlmScriptGenerator(
                 mode = mode,
                 sourceOffset = sourceOffset + coveredPrefix.length,
                 needsCreativeText = needsCreativeText && finalShots.none { it.dialogue.isNotBlank() || it.narration.isNotBlank() },
-                maxTailContinuationRounds = maxTailContinuationRounds - 1
+                maxTailContinuationRounds = maxTailContinuationRounds - 1,
+                tensionArcPreset = tensionArcPreset,
+                relationshipContext = relationshipContext,
+                characterVoiceContext = characterVoiceContext
             )
             val baseShotCount = finalShots.size
             retryBundle.continuityDeltaJson?.takeIf { it.isNotBlank() }?.let { raw ->
@@ -3463,7 +3690,7 @@ class LlmScriptGenerator(
 
     companion object {
         private const val PANEL_RULES = "遵循项目画幅与视觉风格，每格定格一个动作或表情，保持视线方向和前后空间一致。用 WS 建立环境，MS/OTS 交代人物关系，CU/ECU 突出情绪。"
-        private const val TOPTOON_PACING_AND_DUAL_SPEAKER_RULES = "条漫节奏配额：日常过渡/赶路/说明段落精炼压缩为 1～2 格快切；暧昧拉扯、亲密互动、眼神交锋与情绪爆发名场面主动放慢节奏，拆分视线、呼吸、指尖、衣领与反应特写等慢镜头微动作，给予更高分镜占比。\n双人交叠与称呼递进：单格若出现双人贴近打断、抢话或交替低语，将主对白写入 characterName/dialogue，另一人的打断或气音短句写入可选数组 extraBubbles（含 speaker、text、style=STANDARD|WHISPER_FLOATING|MONOLOGUE_GRADIENT|TREMBLING_EMOTION，单人对白可省略）；严格追踪人物亲密度与称呼演变（如敬称滑向亲昵称呼/直呼其名），同一场戏升温后不得无故退回生分敬语。\n旁白与内心独白分层、视角锚点与分角色着装：客观叙述写 narration，角色心理活动/心声请单独写入可选字段 innerMonologue（不要混在 narration 里）；需要明确主观凝视或过肩视角时填 povMode(FIRST_PERSON_SUBJECTIVE|OVER_SHOULDER_INTIMATE|THIRD_PERSON_OBSERVER)；若同镜两位角色着装状态不对称（如一方西装整洁、另一方已褪去外套或半褪内搭），请用可选对象 characterWardrobeStates 按角色名分别标注；同场戏内衣物褪卸必须单调递进不得无故穿回（除非原文明确描写穿回衣物）。\n感官拟声词与导演直出：原著中的心跳、喘息、衣料摩擦、门锁声等感官拟声词请提取到可选字段 sfxText（如“扑通|哈啊…”）而非混入旁白；需要强调镜头语言时可在单镜附带可选字段 shotAngle(EYE_LEVEL|HIGH_ANGLE|LOW_ANGLE|POV|DETAIL_INSERT)、panelRhythm(COMPACT_BEAT|STANDARD|LONG_EMOTION|FULL_BLEED_HERO)、twoShotStaging(NONE|OVER_DOMINANT|WALL_PIN|BACK_HUG|FACE_TO_FACE_CLOSE)、wardrobeState(NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION|OUTERWEAR_REMOVED|INNERWEAR_HALF_OFF|FULLY_UNDRESSED_DRAPED)、microExpression(RESTRAINED_BLUSH|WATERY_UNFOCUSED|BITING_LIP_TENSE|SWEAT_FLUSHED_BREATH|AFTERGLOW_SOFT)、detailInsertFocus(HANDS_WRIST_GRIP|NECK_COLLARBONE|WAIST_FABRIC_DRAPE|SHOES_FLOOR_PROPS)、triadLayering(FOREGROUND_INTIMATE_BG_OBLIVIOUS|DOORWAY_EAVESDROP|UNDER_TABLE_COVERT)、bubbleStyle。"
+        private const val TOPTOON_PACING_AND_DUAL_SPEAKER_RULES = ToptoonScriptRules.PACING_AND_DUAL_SPEAKER_RULES
         private val logger: Logger = Logger.getLogger(LlmScriptGenerator::class.java.name)
         internal fun parseShotDirectionHint(
             item: GeneratedShotItem,
@@ -3473,8 +3700,14 @@ class LlmScriptGenerator(
                 ?.let { runCatching { ShotCameraAngle.valueOf(it) }.getOrNull() }
             val rhythm = item.panelRhythm.trim().uppercase().takeIf { it.isNotEmpty() }
                 ?.let { runCatching { WebtoonPanelRhythm.valueOf(it) }.getOrNull() }
+            val lighting = item.lightingPreset.trim().uppercase().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { WebtoonLightingPreset.valueOf(it) }.getOrNull() }
             val staging = item.twoShotStaging.trim().uppercase().takeIf { it.isNotEmpty() }
                 ?.let { runCatching { TwoShotStaging.valueOf(it) }.getOrNull() }
+            val spatial = item.spatialAnchor.trim().uppercase().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { TwoShotSpatialAnchor.valueOf(it) }.getOrNull() }
+            val height = item.heightContrast.trim().uppercase().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { TwoShotHeightContrast.valueOf(it) }.getOrNull() }
             val wardrobe = item.wardrobeState.trim().uppercase().takeIf { it.isNotEmpty() }
                 ?.let { runCatching { WardrobeDishevelment.valueOf(it) }.getOrNull() }
             val bubble = item.bubbleStyle.trim().uppercase().takeIf { it.isNotEmpty() }
@@ -3487,6 +3720,26 @@ class LlmScriptGenerator(
                 ?.let { runCatching { DetailInsertFocus.valueOf(it) }.getOrNull() }
             val triad = item.triadLayering.trim().uppercase().takeIf { it.isNotEmpty() }
                 ?.let { runCatching { TriadSceneLayering.valueOf(it) }.getOrNull() }
+            val gutter = item.gutterTransition.trim().uppercase().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { WebtoonGutterTransition.valueOf(it) }.getOrNull() }
+            val gutterMult = item.gutterHeightMultiplier.takeIf { it.isFinite() && kotlin.math.abs(it - 1.0f) > 0.01f }
+                ?.coerceIn(0.25f, 5.0f)
+            val composite = item.compositeLayout.trim().uppercase().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { WebtoonCompositeLayout.valueOf(it) }.getOrNull() }
+            val insetFocus = item.insetFocusPrompt.trim()
+            val action = item.actionBeat.trim().uppercase().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { WebtoonActionBeat.valueOf(it) }.getOrNull() }
+            val eye = item.eyeLine.trim().uppercase().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { WebtoonEyeLine.valueOf(it) }.getOrNull() }
+            val poseTag = item.poseTemplateTag.trim()
+            val rawDominant = item.dominantCharacterId.trim()
+            val resolvedDominant = if (rawDominant.isEmpty()) "" else {
+                characters.firstOrNull { char ->
+                    char.id.equals(rawDominant, ignoreCase = true) ||
+                        char.name.trim().equals(rawDominant, ignoreCase = true) ||
+                        char.aliases.any { it.trim().equals(rawDominant, ignoreCase = true) }
+                }?.id ?: rawDominant
+            }
             val sfx = item.sfxText.trim()
             val monologue = item.innerMonologue.trim()
             val perCharWardrobe = linkedMapOf<String, WardrobeDishevelment>()
@@ -3503,15 +3756,23 @@ class LlmScriptGenerator(
                 }
                 perCharWardrobe[matchedChar?.id ?: cleanKey] = parsedState
             }
-            if (angle == null && rhythm == null && staging == null && wardrobe == null &&
-                bubble == null && pov == null && micro == null && detailFocus == null && triad == null && sfx.isEmpty() && monologue.isEmpty() && perCharWardrobe.isEmpty()
+            if (angle == null && rhythm == null && lighting == null && staging == null && spatial == null &&
+                height == null && wardrobe == null && bubble == null && pov == null && micro == null &&
+                detailFocus == null && triad == null && gutter == null && gutterMult == null &&
+                composite == null && insetFocus.isEmpty() && action == null && eye == null &&
+                poseTag.isEmpty() && resolvedDominant.isEmpty() && sfx.isEmpty() &&
+                monologue.isEmpty() && perCharWardrobe.isEmpty()
             ) {
                 return null
             }
             return ShotImageSettings(
                 cameraAngle = angle ?: ShotCameraAngle.EYE_LEVEL,
                 panelRhythm = rhythm ?: WebtoonPanelRhythm.STANDARD,
+                lightingPreset = lighting ?: WebtoonLightingPreset.AUTO,
                 twoShotStaging = staging ?: TwoShotStaging.NONE,
+                dominantCharacterId = resolvedDominant,
+                spatialAnchor = spatial ?: TwoShotSpatialAnchor.AUTO,
+                heightContrast = height ?: TwoShotHeightContrast.AUTO,
                 wardrobeState = wardrobe ?: WardrobeDishevelment.NEAT,
                 characterWardrobeStates = perCharWardrobe,
                 bubbleStyle = bubble ?: WebtoonBubbleStyle.STANDARD,
@@ -3520,7 +3781,14 @@ class LlmScriptGenerator(
                 povMode = pov ?: ShotPovMode.NONE,
                 microExpression = micro ?: WebtoonMicroExpression.NONE,
                 detailInsertFocus = detailFocus ?: DetailInsertFocus.NONE,
-                triadLayering = triad ?: TriadSceneLayering.NONE
+                triadLayering = triad ?: TriadSceneLayering.NONE,
+                gutterTransition = gutter ?: WebtoonGutterTransition.DEFAULT,
+                gutterHeightMultiplier = gutterMult ?: 1.0f,
+                compositeLayout = composite ?: WebtoonCompositeLayout.NONE,
+                insetFocusPrompt = insetFocus,
+                actionBeat = action ?: WebtoonActionBeat.NONE,
+                eyeLine = eye ?: WebtoonEyeLine.NONE,
+                poseTemplateTag = poseTag
             )
         }
         private const val MAX_REMOTE_NOVEL_CHARS = 24_000

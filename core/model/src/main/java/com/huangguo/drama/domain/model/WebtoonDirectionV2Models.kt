@@ -219,3 +219,105 @@ enum class SpeechFingerprintPreset(
         neverSayExamples = listOf("滚", "爱去哪去哪")
     )
 }
+
+/**
+ * 条漫动作相位标注：用于消除竖屏滑读时连续多格同强度定格，形成「起势→接触→峰值→余韵」节奏波形。
+ */
+@Serializable
+enum class WebtoonActionBeat(
+    val label: String,
+    val shortBadge: String,
+    val promptDirective: String,
+    val danbooruTags: String
+) {
+    NONE("默认", "", "", ""),
+    ANTICIPATION(
+        label = "起势蓄力",
+        shortBadge = "起势",
+        promptDirective = "动作起势蓄力瞬间：重心前倾、抬手未落或屏息逼近，保留即将越界前的张力停顿",
+        danbooruTags = "anticipation, leaning forward, hovering hand, tense silence"
+    ),
+    CONTACT(
+        label = "触碰建立",
+        shortBadge = "接触",
+        promptDirective = "肢体接触建立瞬间：指尖搭腕、轻抵肩颈或衣料贴合的初触层次，强调接触点清晰不穿模",
+        danbooruTags = "hand on wrist, grabbing collar, physical contact, touch focus"
+    ),
+    PEAK(
+        label = "峰值爆发",
+        shortBadge = "峰值",
+        promptDirective = "情绪或动作峰值瞬间：近距压迫、失控拉拽或爆发定格，强化光影反差与发丝动态张力",
+        danbooruTags = "dramatic tension, dynamic hair, intense expression, peak emotion, high contrast lighting"
+    ),
+    AFTERGLOW(
+        label = "余韵留白",
+        shortBadge = "余韵",
+        promptDirective = "事后余韵留白瞬间：动作放缓放松，呼吸渐平，柔和逆光与留白带出情绪回甘",
+        danbooruTags = "afterglow, relaxed posture, soft rim light, lingering gaze, calm atmosphere"
+    )
+}
+
+/**
+ * 单镜人物视线引导（Eye-line）：控制竖屏滑读时的左右视线衔接与对视锁死。
+ */
+@Serializable
+enum class WebtoonEyeLine(
+    val label: String,
+    val shortBadge: String,
+    val promptDirective: String,
+    val danbooruTags: String
+) {
+    NONE("默认", "", "", ""),
+    LOOKING_LEFT(
+        label = "望向左侧",
+        shortBadge = "望左",
+        promptDirective = "人物目光清晰望向画面左侧，引导阅读视线向左衔接",
+        danbooruTags = "looking left, looking to the side"
+    ),
+    LOOKING_RIGHT(
+        label = "望向右侧",
+        shortBadge = "望右",
+        promptDirective = "人物目光清晰望向画面右侧，引导阅读视线向右衔接",
+        danbooruTags = "looking right, looking to the side"
+    ),
+    LOOKING_UP(
+        label = "仰视上方",
+        shortBadge = "仰视",
+        promptDirective = "人物目光微微上抬仰视上方对象，强化受制或试探情绪",
+        danbooruTags = "looking up, upturned eyes"
+    ),
+    LOOKING_DOWN(
+        label = "俯视下方",
+        shortBadge = "俯视",
+        promptDirective = "人物垂眸俯视下方对象，强化主导压迫或克制审视感",
+        danbooruTags = "looking down, downcast eyes"
+    ),
+    EYE_CONTACT_LOCKED(
+        label = "直视/锁死对视",
+        shortBadge = "锁死对视",
+        promptDirective = "眼神直直锁死对方或镜头，产生强烈近距离对视压迫感",
+        danbooruTags = "looking at viewer, intense eye contact, locked gaze"
+    ),
+    AVERTED_SHY(
+        label = "错开闪躲",
+        shortBadge = "视线闪躲",
+        promptDirective = "人物眼神略微错开不敢直视，搭配微颤睫毛凸显慌乱或隐忍",
+        danbooruTags = "looking away, averted gaze, shy eyes, trembling eyelashes"
+    )
+}
+
+/**
+ * 顶通系韩漫剧本与分镜跨模块共享规则（供 `engine/LlmScriptGenerator` 与 `core/comic/ComicScriptAdapter` 共用单一真源）。
+ */
+object ToptoonScriptRules {
+    const val PACING_AND_DUAL_SPEAKER_RULES =
+        "条漫节奏配额：日常过渡/赶路/说明段落精炼压缩为 1～2 格快切（忌连续 6 格以上平视标准日常铺垫）；暧昧拉扯、亲密互动、眼神交锋与情绪爆发名场面主动放慢节奏，升温前预留 1～2 格零台词静音/拉长留白格蓄力，拆分视线、呼吸、指尖、衣领与反应特写等慢镜头微动作，话末最后 2 格留出情绪大格（LONG_EMOTION/FULL_BLEED_HERO）与强钩子。\n" +
+        "双人交叠与称呼递进：单格若出现双人贴近打断、抢话或交替低语，将主对白写入 characterName/dialogue，另一人的打断或气音短句写入可选数组 extraBubbles（含 speaker、text、style=STANDARD|WHISPER_FLOATING|MONOLOGUE_GRADIENT|TREMBLING_EMOTION，单人对白可省略）；严格追踪人物亲密度与称呼演变（如敬称滑向亲昵称呼/直呼其名），同一场戏升温后不得无故退回生分敬语。\n" +
+        "旁白与内心独白分层、视角锚点与分角色着装：客观叙述写 narration，角色心理活动/心声请单独写入可选字段 innerMonologue（不要混在 narration 里）；需要明确主观凝视或过肩视角时填 povMode(FIRST_PERSON_SUBJECTIVE|OVER_SHOULDER_INTIMATE|THIRD_PERSON_OBSERVER)；若同镜两位角色着装状态不对称（如一方西装整洁、另一方已褪去外套或半褪内搭），请用可选对象 characterWardrobeStates 按角色名分别标注；同场戏内衣物褪卸必须单调递进不得无故穿回（除非原文明确描写穿回衣物）。\n" +
+        "感官拟声词与导演直出：原著中的心跳、喘息、衣料摩擦、门锁声等感官拟声词请提取到可选字段 sfxText（如“扑通|哈啊…”）而非混入旁白；需要强调镜头语言时请在单镜 JSON 中按需直出以下可选导演字段：shotAngle(EYE_LEVEL|HIGH_ANGLE|LOW_ANGLE|POV|DETAIL_INSERT)、panelRhythm(COMPACT_BEAT|STANDARD|LONG_EMOTION|FULL_BLEED_HERO)、lightingPreset(AUTO|TOPTOON_SOFT_GLOW|DARK_ROOM_RIM|CURTAIN_BACKLIGHT|FLUSHED_CLOSEUP)、twoShotStaging(NONE|OVER_DOMINANT|WALL_PIN|BACK_HUG|FACE_TO_FACE_CLOSE)、dominantCharacterId(主导角色名)、spatialAnchor(AUTO|DOMINANT_TOP_RECEPTIVE_BOTTOM|DOMINANT_LEFT_RECEPTIVE_RIGHT|DOMINANT_RIGHT_RECEPTIVE_LEFT|DOMINANT_BACK_RECEPTIVE_FRONT)、heightContrast(AUTO|TALL_DOMINANT_PETITE_RECEPTIVE|MODERATE_CONTRAST|EQUAL_EYE_LEVEL)、wardrobeState(NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION|OUTERWEAR_REMOVED|INNERWEAR_HALF_OFF|FULLY_UNDRESSED_DRAPED)、microExpression(NONE|RESTRAINED_BLUSH|WATERY_UNFOCUSED|BITING_LIP_TENSE|SWEAT_FLUSHED_BREATH|AFTERGLOW_SOFT)、detailInsertFocus(NONE|HANDS_WRIST_GRIP|NECK_COLLARBONE|WAIST_FABRIC_DRAPE|SHOES_FLOOR_PROPS)、triadLayering(NONE|FOREGROUND_INTIMATE_BG_OBLIVIOUS|DOORWAY_EAVESDROP|UNDER_TABLE_COVERT)、gutterTransition(DEFAULT|COMPACT|BREATHING_WHITE|SILENT_PAUSE_WHITE|FADE_TO_DARK|DARK_SOLID|FADE_FROM_DARK|SOFT_MIST_FLASHBACK)、gutterHeightMultiplier(0.45~3.2)、compositeLayout(NONE|INSET_BOTTOM_RIGHT|INSET_BOTTOM_LEFT|SPLIT_VERTICAL_LR|DIAGONAL_SPLIT_LR)、insetFocusPrompt(画中画副格特写提示)、actionBeat(NONE|ANTICIPATION|CONTACT|PEAK|AFTERGLOW)、eyeLine(NONE|LOOKING_LEFT|LOOKING_RIGHT|LOOKING_UP|LOOKING_DOWN|EYE_CONTACT_LOCKED|AVERTED_SHY)、poseTemplateTag(姿势标签如壁咚/背后环抱/俯身压制)、bubbleStyle、sfxText、innerMonologue、povMode。"
+
+    const val COMIC_DIRECTOR_SCHEMA_HINT =
+        """                      "gutter_transition": "DEFAULT|COMPACT|BREATHING_WHITE|SILENT_PAUSE_WHITE|FADE_TO_DARK|DARK_SOLID|FADE_FROM_DARK|SOFT_MIST_FLASHBACK（可选，控制本镜后留白与渐变转场带）",
+                      "gutter_height_multiplier": 1.0,
+                      "composite_layout": "NONE|INSET_BOTTOM_RIGHT|INSET_BOTTOM_LEFT|SPLIT_VERTICAL_LR|DIAGONAL_SPLIT_LR（可选，画中画小插格/斜切对峙）","""
+}

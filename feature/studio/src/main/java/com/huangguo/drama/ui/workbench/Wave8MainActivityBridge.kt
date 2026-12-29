@@ -24,6 +24,7 @@ import com.huangguo.drama.data.loadCharacterContinuityProfiles
 import com.huangguo.drama.data.loadSceneSpatialAnchors
 import com.huangguo.drama.data.saveCharacterContinuityProfile
 import com.huangguo.drama.data.saveSceneSpatialAnchor
+import com.huangguo.drama.data.updateProjectAutoLockRelationships
 import com.huangguo.drama.data.updateProjectTensionArcPreset
 import com.huangguo.drama.data.upsertWebtoonRelationshipCard
 import com.huangguo.drama.data.batchDeleteShots
@@ -277,6 +278,9 @@ fun buildStudioWave8Actions(
     },
     onUpdateTensionArcPreset = { projectId, preset ->
         runCatchingCancellable { repo.updateProjectTensionArcPreset(projectId, preset) }
+    },
+    onUpdateAutoLockRelationships = { projectId, enabled ->
+        runCatchingCancellable { repo.updateProjectAutoLockRelationships(projectId, enabled) }
     },
     onUpsertRelationshipCard = { projectId, card ->
         runCatchingCancellable { repo.upsertWebtoonRelationshipCard(projectId, card) }
