@@ -673,6 +673,9 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
     }
     val previousLastShot = previousShots?.maxByOrNull { it.shotIndex }
     val webtoonScriptState = runCatching { getProjectWebtoonScriptState(project.id) }
+        .onFailure { err ->
+            scriptDomainLogger.log(java.util.logging.Level.WARNING, "读取跨章关系状态失败（project=${project.id}）", err)
+        }
         .getOrDefault(ProjectWebtoonScriptState(projectId = project.id))
     val relationshipBlock = formatRelationshipCardsForPrompt(webtoonScriptState.relationships)
     val characterVoiceBlock = runCatching {
@@ -1104,6 +1107,9 @@ private suspend fun DramaRepository.adaptClaimedChapter(
     require(chapterText.isNotBlank()) { "请先保存本章原著正文，再进行忠实拆解" }
 
     val webtoonScriptState = runCatching { getProjectWebtoonScriptState(project.id) }
+        .onFailure { err ->
+            scriptDomainLogger.log(java.util.logging.Level.WARNING, "读取跨章关系状态失败（project=${project.id}）", err)
+        }
         .getOrDefault(ProjectWebtoonScriptState(projectId = project.id))
     val relationshipBlock = formatRelationshipCardsForPrompt(webtoonScriptState.relationships)
     val characterVoiceBlock = runCatching {
@@ -1451,11 +1457,26 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         }
     } catch (ce: CancellationException) {
         throw ce
-    } catch (_: Exception) {
+    } catch (err: Exception) {
+        scriptDomainLogger.log(
+            java.util.logging.Level.WARNING,
+            "话末连续性/关系更新提案提取失败（project=${project.id}, ep=${episode.episodeNumber}），不影响章节保存",
+            err
+        )
+        chapterContinuityWarningCache.putBounded(
+            episode.id,
+            "第${episode.episodeNumber}话话末关系提案提取异常：${err.message ?: err.javaClass.simpleName}"
+        )
     }
 
     return committedShots
 }
+
+private val chapterContinuityWarningCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+/** 读取某章最近一次非阻塞话末连续性/关系提案提取告警（无告警返回 null）。 */
+fun DramaRepository.lastChapterContinuityWarning(episodeId: String): String? =
+    chapterContinuityWarningCache[episodeId]
 
 const val MAX_BATCH_ADAPT_CONCURRENCY = 16
 

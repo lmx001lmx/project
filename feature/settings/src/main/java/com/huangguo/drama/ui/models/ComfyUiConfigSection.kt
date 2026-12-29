@@ -741,11 +741,33 @@ internal fun ComfyUiConfigSection(
             OutlinedTextField(
                 value = config.hiresFix.upscalerModel,
                 onValueChange = { onChange(config.copy(hiresFix = config.hiresFix.copy(upscalerModel = it))) },
-                label = { Text("放大器（Latent (nearest-exact) 或如 4x-AnimeSharp.pth）") },
+                label = { Text("放大器（Latent (bicubic) 或如 4x-AnimeSharp.pth）") },
                 singleLine = true,
                 colors = hubFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
+            if (config.hiresFix.upscalerModel.isBlank() || config.hiresFix.upscalerModel.startsWith("Latent", ignoreCase = true)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("bicubic", "bilinear", "area", "bislerp", "nearest-exact").forEach { method ->
+                        val active = config.hiresFix.latentUpscaleMethod.equals(method, ignoreCase = true)
+                        Text(
+                            text = method,
+                            color = if (active) HuangguoColors.TextPrimary else HuangguoColors.TextSecondary,
+                            fontSize = 10.5.sp,
+                            modifier = Modifier
+                                .background(
+                                    if (active) HuangguoColors.MangoGold.copy(alpha = 0.25f) else HuangguoColors.SurfaceElevated,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onChange(config.copy(hiresFix = config.hiresFix.copy(latentUpscaleMethod = method))) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
         }
 
         // ControlNet #2（多路叠加，如 Depth + Lineart）
@@ -829,9 +851,85 @@ internal fun ComfyUiConfigSection(
                     onCheckedChange = { onChange(config.copy(regional = config.regional.copy(bindPerCharacterIpAdapter = it))) }
                 )
             }
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("分域模式", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                listOf("default" to "柔边融合", "mask bounds" to "硬边界").forEach { (areaVal, label) ->
+                    val active = config.regional.setCondArea == areaVal
+                    Text(
+                        text = label,
+                        color = if (active) HuangguoColors.TextPrimary else HuangguoColors.TextSecondary,
+                        fontSize = 10.5.sp,
+                        modifier = Modifier
+                            .background(
+                                if (active) HuangguoColors.MangoGold.copy(alpha = 0.25f) else HuangguoColors.SurfaceElevated,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable { onChange(config.copy(regional = config.regional.copy(setCondArea = areaVal))) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
+        // CLIP Skip (CLIPSetLastLayer)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("CLIP Skip", color = HuangguoColors.TextSecondary, fontSize = 11.5.sp)
+            listOf(0 to "自动(-2)", 1 to "关闭", 2 to "-2", 3 to "-3").forEach { (value, label) ->
+                val active = config.clipSkip == value
+                Text(
+                    text = label,
+                    color = if (active) HuangguoColors.TextPrimary else HuangguoColors.TextSecondary,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier
+                        .background(
+                            if (active) HuangguoColors.MangoGold.copy(alpha = 0.25f) else HuangguoColors.SurfaceElevated,
+                            RoundedCornerShape(8.dp)
+                        )
+                        .clickable { onChange(config.copy(clipSkip = value)) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+        // 分辨率对齐粒度（SDXL/Pony 建议 64px，Flux 建议 16px）
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("尺寸对齐", color = HuangguoColors.TextSecondary, fontSize = 11.5.sp)
+            listOf(8 to "8px(兼容)", 16 to "16px(Flux)", 64 to "64px(SDXL/Pony)").forEach { (value, label) ->
+                val active = config.dimensionAlignment == value
+                Text(
+                    text = label,
+                    color = if (active) HuangguoColors.TextPrimary else HuangguoColors.TextSecondary,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier
+                        .background(
+                            if (active) HuangguoColors.MangoGold.copy(alpha = 0.25f) else HuangguoColors.SurfaceElevated,
+                            RoundedCornerShape(8.dp)
+                        )
+                        .clickable { onChange(config.copy(dimensionAlignment = value)) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
         }
 
         // Impact Pack FaceDetailer / HandDetailer 自动检测精修
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("半褪场景注入圣光/柔光遮挡词（15+）", modifier = Modifier.weight(1f), color = HuangguoColors.TextSecondary, fontSize = 11.5.sp)
+            Switch(
+                checked = config.includeLightCensoringTags,
+                onCheckedChange = { onChange(config.copy(includeLightCensoringTags = it)) }
+            )
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("启用自动检测精修 Face / HandDetailer", modifier = Modifier.weight(1f), color = HuangguoColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Switch(

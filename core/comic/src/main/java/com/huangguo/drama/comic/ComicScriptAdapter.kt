@@ -5,7 +5,9 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ToptoonScriptRules
+import com.huangguo.drama.domain.model.WebtoonActionBeat
 import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonEyeLine
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -83,6 +85,7 @@ object ComicScriptAdapter {
     private const val MAX_TOTAL_CHUNKED_CHARS = DEFAULT_CHUNK_MAX_CHARS * MAX_CHAPTER_CHUNKS
     private const val MIN_TARGET_PANELS = 4
     private const val MAX_LLM_PANELS = 36
+    private const val MAX_PARSED_LLM_PANELS = 64
     private const val MAX_LLM_BUBBLES_PER_PANEL = 4
     private const val MAX_NARRATION_CHARS = 42
 
@@ -309,10 +312,14 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
         val panelsArray = (root["panels"] ?: root["frames"] ?: root["storyboard"]) as? JsonArray
             ?: throw IllegalArgumentException("漫画分镜 JSON 缺少 panels 数组")
 
-        require(panelsArray.size <= MAX_LLM_PANELS) {
-            "模型返回 ${panelsArray.size} 格，超过单次 $MAX_LLM_PANELS 格上限，请缩短正文后重试"
+        val effectivePanelElems = if (panelsArray.size > MAX_PARSED_LLM_PANELS) {
+            java.util.logging.Logger.getLogger("ComicScriptAdapter")
+                .warning("模型返回 ${panelsArray.size} 格，超过解析上限 $MAX_PARSED_LLM_PANELS 格，已温和截断保留前 $MAX_PARSED_LLM_PANELS 格")
+            panelsArray.take(MAX_PARSED_LLM_PANELS)
+        } else {
+            panelsArray
         }
-        val rawPanels = panelsArray.mapIndexed { idx, elem ->
+        val rawPanels = effectivePanelElems.mapIndexed { idx, elem ->
             val obj = elem as? JsonObject ?: throw IllegalArgumentException("第 ${idx + 1} 格内容无效")
             parsePanelObject(
                 obj = obj,
@@ -1200,6 +1207,18 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             ?.trim()?.uppercase(Locale.ROOT)
             ?.takeIf { it.isNotEmpty() }
             ?.let { runCatching { WebtoonCompositeLayout.valueOf(it) }.getOrNull() }
+        val insetFocusPrompt = obj.stringField("inset_focus_prompt", "insetFocusPrompt").orEmpty().trim()
+        val actionBeat = obj.stringField("action_beat", "actionBeat")
+            ?.trim()?.uppercase(Locale.ROOT)
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { runCatching { WebtoonActionBeat.valueOf(it) }.getOrNull() }
+            ?: WebtoonActionBeat.NONE
+        val eyeLine = obj.stringField("eye_line", "eyeLine")
+            ?.trim()?.uppercase(Locale.ROOT)
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { runCatching { WebtoonEyeLine.valueOf(it) }.getOrNull() }
+            ?: WebtoonEyeLine.NONE
+        val poseTemplateTag = obj.stringField("pose_template_tag", "poseTemplateTag").orEmpty().trim()
 
         return ComicPanel(
             id = panelId,
@@ -1219,7 +1238,11 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             accentColorHint = accentColorHint,
             gutterTransition = gutterTransition,
             gutterHeightMultiplier = gutterHeightMultiplier,
-            compositeLayout = compositeLayout
+            compositeLayout = compositeLayout,
+            insetFocusPrompt = insetFocusPrompt,
+            actionBeat = actionBeat,
+            eyeLine = eyeLine,
+            poseTemplateTag = poseTemplateTag
         )
     }
 

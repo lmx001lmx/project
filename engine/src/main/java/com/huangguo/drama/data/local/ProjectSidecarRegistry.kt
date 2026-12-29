@@ -128,6 +128,8 @@ object ProjectSidecarRegistry {
     const val ID_PROMPT_PRESETS = "prompt_presets"
     const val ID_SECURE_CONFIG = "secure_config"
     const val ID_SHOT_REVIEW_NOTES = "shot_review_notes"
+    const val ID_WEBTOON_RELATIONSHIPS = "webtoon_relationships"
+    const val ID_WEBTOON_POSE_TEMPLATES = "webtoon_pose_templates"
 
     private const val EPISODE_SNAPSHOTS_SUBDIR = "episode_snapshots"
     private const val PROJECT_ARCS_SUBDIR = "project_arcs"
@@ -307,6 +309,32 @@ object ProjectSidecarRegistry {
             fileSuffix = ".json",
             includeInPortableBackup = true,
             cascadeDeleteWithProject = false
+        ),
+        SidecarStoreDescriptor(
+            id = ID_WEBTOON_RELATIONSHIPS,
+            storeClassName = "WebtoonRelationshipStore",
+            displayName = "跨章人物关系状态卡与提案 (WebtoonRelationshipStore)",
+            scope = SidecarScope.PROJECT_SCOPED,
+            storageLayout = SidecarStorageLayout.PER_PROJECT_FILE,
+            subdirectory = com.huangguo.drama.data.RELATIONSHIP_DIR,
+            filePattern = "<projectId>.json",
+            filePrefix = "",
+            fileSuffix = ".json",
+            includeInPortableBackup = true,
+            cascadeDeleteWithProject = true
+        ),
+        SidecarStoreDescriptor(
+            id = ID_WEBTOON_POSE_TEMPLATES,
+            storeClassName = "WebtoonPoseTemplateStore",
+            displayName = "项目隔离姿势参考模板库 (WebtoonPoseTemplateStore)",
+            scope = SidecarScope.PROJECT_SCOPED,
+            storageLayout = SidecarStorageLayout.PER_PROJECT_FILE,
+            subdirectory = "${com.huangguo.drama.data.POSE_TEMPLATE_DIR}/${com.huangguo.drama.data.POSE_TEMPLATE_PROJECTS_DIR}",
+            filePattern = "<projectId>/templates.json",
+            filePrefix = "",
+            fileSuffix = "/templates.json",
+            includeInPortableBackup = true,
+            cascadeDeleteWithProject = true
         )
     )
 
@@ -403,7 +431,16 @@ object ProjectSidecarRegistry {
     ): SidecarPurgeReport {
         val cleanProjectId = projectId.trim()
         if (cleanProjectId.isEmpty()) {
-            return SidecarPurgeReport(
+            // Prune project-scoped webtoon pose templates directory (manifest + images/)
+        runCatching {
+            val (poseCount, poseBytes) = com.huangguo.drama.data.purgePoseTemplatesForProject(baseDir, cleanProjectId)
+            deletedCount += poseCount
+            freedBytes += poseBytes
+        }.onFailure { err ->
+            errors += "Failed to purge webtoon pose templates for $cleanProjectId: ${err.message}"
+        }
+
+        return SidecarPurgeReport(
                 projectId = "",
                 deletedCount = 0,
                 freedBytes = 0L,
@@ -483,6 +520,15 @@ object ProjectSidecarRegistry {
                     }
                 }
             }
+        }
+
+        // Prune project-scoped webtoon pose templates directory (manifest + images/)
+        runCatching {
+            val (poseCount, poseBytes) = com.huangguo.drama.data.purgePoseTemplatesForProject(baseDir, cleanProjectId)
+            deletedCount += poseCount
+            freedBytes += poseBytes
+        }.onFailure { err ->
+            errors += "Failed to purge webtoon pose templates for $cleanProjectId: ${err.message}"
         }
 
         return SidecarPurgeReport(
@@ -656,6 +702,8 @@ object ProjectSidecarRegistry {
             ID_CONTINUITY_V2 -> ContinuityStateStore.toSafeProjectId(cleanProjectId)
             ID_PROJECT_MODEL_ROUTING -> ProjectModelRoutingStore.sanitizeProjectId(cleanProjectId)
             ID_PROJECT_ARCS -> ProjectArcStore.sanitizeProjectToken(cleanProjectId)
+            ID_WEBTOON_RELATIONSHIPS -> com.huangguo.drama.data.sanitizeWebtoonRelationshipProjectId(cleanProjectId)
+            ID_WEBTOON_POSE_TEMPLATES -> com.huangguo.drama.data.sanitizePoseTemplateProjectId(cleanProjectId)
             else -> return null
         }
         return "${descriptor.filePrefix}${safeToken}${descriptor.fileSuffix}"

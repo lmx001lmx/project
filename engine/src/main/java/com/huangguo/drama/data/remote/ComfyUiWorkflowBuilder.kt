@@ -94,6 +94,65 @@ data class ComfyUiCompiledWorkflow(
 )
 
 object ComfyUiWorkflowBuilder {
+    private val VALID_LATENT_UPSCALE_METHODS = setOf("nearest-exact", "bilinear", "area", "bicubic", "bislerp")
+
+    /**
+     * 按长边等比缩放 Hires.fix 目标尺寸，严禁对宽和高各自独立 coerceIn 导致超长竖格横向拉变形。
+     */
+    internal fun sanitizeDimensionAlignment(alignTo: Int): Int = when {
+        alignTo >= 64 -> 64
+        alignTo >= 16 -> 16
+        else -> 8
+    }
+
+    internal fun alignDimension(value: Int, alignTo: Int, minDim: Int, maxDim: Int): Int {
+        val step = sanitizeDimensionAlignment(alignTo)
+        val clamped = value.coerceIn(minDim, maxDim)
+        val rounded = ((clamped + step / 2) / step) * step
+        return rounded.coerceIn(minDim, maxDim)
+    }
+
+    internal fun computeProportionalHiresDimensions(
+        width: Int,
+        height: Int,
+        scale: Float,
+        minDim: Int = 256,
+        maxDim: Int = 4096,
+        alignTo: Int = 8
+    ): Pair<Int, Int> {
+        val w0 = width.coerceAtLeast(1).toDouble()
+        val h0 = height.coerceAtLeast(1).toDouble()
+        var sw = w0 * scale
+        var sh = h0 * scale
+        val maxEdge = maxOf(sw, sh)
+        if (maxEdge > maxDim) {
+            val factor = maxDim.toDouble() / maxEdge
+            sw *= factor
+            sh *= factor
+        }
+        val minEdge = minOf(sw, sh)
+        if (minEdge < minDim && minEdge > 0.0) {
+            val upFactor = minDim.toDouble() / minEdge
+            val maxAfterUp = maxOf(sw * upFactor, sh * upFactor)
+            val finalFactor = if (maxAfterUp > maxDim) maxDim.toDouble() / maxOf(sw, sh) else upFactor
+            sw *= finalFactor
+            sh *= finalFactor
+        }
+        val step = sanitizeDimensionAlignment(alignTo)
+        val minAligned = ((minDim + step - 1) / step) * step
+        val maxAligned = (maxDim / step) * step
+        val alignedW = alignDimension(sw.roundToInt(), step, minAligned, maxAligned)
+        val alignedH = alignDimension(sh.roundToInt(), step, minAligned, maxAligned)
+        return alignedW to alignedH
+    }
+
+    internal fun resolveLatentUpscaleMethod(upscalerModel: String, configuredMethod: String): String {
+        val fromConfig = configuredMethod.trim().lowercase(Locale.US)
+        if (fromConfig in VALID_LATENT_UPSCALE_METHODS) return fromConfig
+        val inlineMatch = Regex("""\(([^)]+)\)""").find(upscalerModel)?.groupValues?.getOrNull(1)?.trim()?.lowercase(Locale.US)
+        if (inlineMatch != null && inlineMatch in VALID_LATENT_UPSCALE_METHODS) return inlineMatch
+        return "bicubic"
+    }
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -298,12 +357,14 @@ object ComfyUiWorkflowBuilder {
         }
     }
 
-    fun parseAlignedDimensions(size: String): Pair<Int, Int> {
+    fun parseAlignedDimensions(size: String, alignTo: Int = 8): Pair<Int, Int> {
         val match = Regex("""(\d+)\s*[xX*]\s*(\d+)""").find(size.trim())
         val rawW = match?.groupValues?.get(1)?.toIntOrNull() ?: 768
         val rawH = match?.groupValues?.get(2)?.toIntOrNull() ?: 1024
-        fun align(v: Int): Int = ((v.coerceIn(256, 2880) + 4) / 8 * 8).coerceIn(256, 2880)
-        return align(rawW) to align(rawH)
+        val step = sanitizeDimensionAlignment(alignTo)
+        val minAligned = ((256 + step - 1) / step) * step
+        val maxAligned = (2880 / step) * step
+        return alignDimension(rawW, step, minAligned, maxAligned) to alignDimension(rawH, step, minAligned, maxAligned)
     }
 
     fun applicableLoras(config: ComfyUiConfig, characterNames: List<String>): List<ComfyUiLoraEntry> {
@@ -318,7 +379,8 @@ object ComfyUiWorkflowBuilder {
     fun compile(request: ComfyUiPromptRequest): ComfyUiCompiledWorkflow {
         val config = request.config
         val checkpoint = config.checkpointName.trim().ifBlank { request.modelName.trim() }
-        val (width, height) = parseAlignedDimensions(request.size)
+        val effectiveAlign = sanitizeDimensionAlignment(config.dimensionAlignment)
+        val (width, height) = parseAlignedDimensions(request.size, effectiveAlign)
         val effectiveSeed = resolveSeed(config, request.seed, request.panelIndex)
         val safePrefix = request.filenamePrefix.trim()
             .replace('\\', '/')
@@ -504,6 +566,42 @@ object ComfyUiWorkflowBuilder {
             appliedFeatures += "LoRA(${activeLoras.size})"
         }
 
+        // Optional CLIP Skip (CLIPSetLastLayer) — auto -2 for Illustrious/NoobAI/Pony/SDXL anime checkpoints when clipSkip == 0
+        val resolvedClipSkip = when {
+            config.clipSkip >= 2 -> config.clipSkip.coerceAtMost(12)
+            config.clipSkip == 1 -> 0 // explicitly disabled
+            config.clipSkip < 0 -> (-config.clipSkip).coerceIn(2, 12)
+            else -> if (ComfyDanbooruTagCompiler.detectModelFamily(checkpoint) != ComfyDanbooruTagCompiler.ModelFamily.GENERAL) 2 else 0
+        }
+        val alreadyHasClipSkip = nodes.values.any { it.classType == "CLIPSetLastLayer" }
+        if (resolvedClipSkip >= 2 && !alreadyHasClipSkip) {
+            val baseClipLink = resolveClipLink(nodes, roles.positiveNodeId, roles.checkpointNodeId)
+            if (baseClipLink != null) {
+                val clipSkipId = idGen.next()
+                val sourceNodeId = (baseClipLink as? JsonArray)?.getOrNull(0)?.let { (it as? JsonPrimitive)?.contentOrNull }
+                val sourceSlot = (baseClipLink as? JsonArray)?.getOrNull(1)?.let { (it as? JsonPrimitive)?.intOrNull } ?: 1
+                nodes[clipSkipId] = MutableNode(
+                    "CLIPSetLastLayer",
+                    linkedMapOf(
+                        "clip" to baseClipLink,
+                        "stop_at_clip_layer" to JsonPrimitive(-resolvedClipSkip)
+                    )
+                )
+                val skipOut = link(clipSkipId, 0)
+                if (sourceNodeId != null) {
+                    nodes.forEach { (id, node) ->
+                        if (id == clipSkipId) return@forEach
+                        node.inputs.keys.toList().forEach { key ->
+                            if (key == "clip" && isLinkTo(node.inputs[key], sourceNodeId, sourceSlot)) {
+                                node.inputs[key] = skipOut
+                            }
+                        }
+                    }
+                }
+                appliedFeatures += "ClipSkip(-$resolvedClipSkip)"
+            }
+        }
+
         // Optional Inpaint (region edit)
         val hasInpaint = !request.originalImageName.isNullOrBlank() && !request.maskImageName.isNullOrBlank()
         if (hasInpaint) {
@@ -556,7 +654,10 @@ object ComfyUiWorkflowBuilder {
             !request.regionalCharacterBIpImageName.isNullOrBlank()
         if (hasRegionalPrompts || hasRegionalIpImgs) {
             val splitRatio = config.regional.splitRatio.finiteCoerceIn(0.25f, 0.75f, 0.5f)
+            val overlapRatio = config.regional.overlapRatio.finiteCoerceIn(0f, 0.25f, 0.08f)
             val feather = config.regional.featherPx.coerceIn(0, 256)
+            val condStrength = config.regional.condStrength.finiteCoerceIn(0.1f, 1.5f, 0.85f).toDouble()
+            val setCondArea = if (config.regional.setCondArea == "mask bounds") "mask bounds" else "default"
             val bgId = idGen.next()
             nodes[bgId] = MutableNode(
                 "SolidMask",
@@ -564,12 +665,18 @@ object ComfyUiWorkflowBuilder {
             )
             val spec = when (effectiveRegionalMode) {
                 ComfyUiRegionalMode.LEFT_RIGHT -> {
-                    val splitW = ((width * splitRatio).roundToInt() / 8 * 8).coerceIn(64, width - 64)
-                    SplitRegionSpec(splitW, height, splitW, 0, width - splitW, height, feather, 0, feather, 0)
+                    val overlapW = ((width * overlapRatio).roundToInt() / effectiveAlign * effectiveAlign).coerceAtLeast(0)
+                    val splitW = ((width * splitRatio).roundToInt() / effectiveAlign * effectiveAlign).coerceIn(64, width - 64)
+                    val aw = (splitW + overlapW).coerceAtMost(width)
+                    val bx = (splitW - overlapW).coerceAtLeast(0)
+                    SplitRegionSpec(aw, height, bx, 0, width - bx, height, feather, 0, feather, 0)
                 }
                 ComfyUiRegionalMode.TOP_BOTTOM -> {
-                    val splitH = ((height * splitRatio).roundToInt() / 8 * 8).coerceIn(64, height - 64)
-                    SplitRegionSpec(width, splitH, 0, splitH, width, height - splitH, 0, feather, 0, feather)
+                    val overlapH = ((height * overlapRatio).roundToInt() / effectiveAlign * effectiveAlign).coerceAtLeast(0)
+                    val splitH = ((height * splitRatio).roundToInt() / effectiveAlign * effectiveAlign).coerceIn(64, height - 64)
+                    val ah = (splitH + overlapH).coerceAtMost(height)
+                    val by = (splitH - overlapH).coerceAtLeast(0)
+                    SplitRegionSpec(width, ah, 0, by, width, height - by, 0, feather, 0, feather)
                 }
                 ComfyUiRegionalMode.OFF -> SplitRegionSpec(width, height, 0, 0, width, height, 0, 0, 0, 0)
             }
@@ -623,21 +730,36 @@ object ComfyUiWorkflowBuilder {
                     val maskCondBId = idGen.next()
                     val combineABId = idGen.next()
                     val combineBaseId = idGen.next()
+                    val family = ComfyDanbooruTagCompiler.detectModelFamily(checkpoint)
+                    fun compileRegional(raw: String): String {
+                        val trimmed = raw.trim()
+                        if (family == ComfyDanbooruTagCompiler.ModelFamily.GENERAL || trimmed.isEmpty()) return trimmed
+                        val (compiledPos, _) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
+                            modelName = checkpoint,
+                            cleanPositive = trimmed,
+                            cleanNegative = "",
+                            includeLightCensoring = config.includeLightCensoringTags
+                        )
+                        val prefix = family.qualityPrefix
+                        return if (prefix.isNotBlank() && compiledPos.startsWith(prefix)) {
+                            compiledPos.removePrefix(prefix).trimStart(',', ' ').ifBlank { trimmed }
+                        } else compiledPos
+                    }
                     nodes[encAId] = MutableNode(
                         "CLIPTextEncode",
-                        linkedMapOf("text" to JsonPrimitive(request.regionalSubjectAPrompt.trim()), "clip" to clipLink)
+                        linkedMapOf("text" to JsonPrimitive(compileRegional(request.regionalSubjectAPrompt)), "clip" to clipLink)
                     )
                     nodes[encBId] = MutableNode(
                         "CLIPTextEncode",
-                        linkedMapOf("text" to JsonPrimitive(request.regionalSubjectBPrompt.trim()), "clip" to clipLink)
+                        linkedMapOf("text" to JsonPrimitive(compileRegional(request.regionalSubjectBPrompt)), "clip" to clipLink)
                     )
                     nodes[maskCondAId] = MutableNode(
                         "ConditioningSetMask",
                         linkedMapOf(
                             "conditioning" to link(encAId, 0),
                             "mask" to maskA,
-                            "strength" to JsonPrimitive(1.0),
-                            "set_cond_area" to JsonPrimitive("mask bounds")
+                            "strength" to JsonPrimitive(condStrength),
+                            "set_cond_area" to JsonPrimitive(setCondArea)
                         )
                     )
                     nodes[maskCondBId] = MutableNode(
@@ -645,8 +767,8 @@ object ComfyUiWorkflowBuilder {
                         linkedMapOf(
                             "conditioning" to link(encBId, 0),
                             "mask" to maskB,
-                            "strength" to JsonPrimitive(1.0),
-                            "set_cond_area" to JsonPrimitive("mask bounds")
+                            "strength" to JsonPrimitive(condStrength),
+                            "set_cond_area" to JsonPrimitive(setCondArea)
                         )
                     )
                     nodes[combineABId] = MutableNode(
@@ -1058,8 +1180,12 @@ object ComfyUiWorkflowBuilder {
                     notices += "当前工作流未找到采样器节点，已跳过高清修复注入"
                 else -> {
                     val scale = rawScale.coerceIn(1.1f, 3.0f)
-                    val targetW = (((width * scale).roundToInt() + 4) / 8 * 8).coerceIn(256, 4096)
-                    val targetH = (((height * scale).roundToInt() + 4) / 8 * 8).coerceIn(256, 4096)
+                    val (targetW, targetH) = computeProportionalHiresDimensions(
+                        width = width,
+                        height = height,
+                        scale = scale,
+                        alignTo = effectiveAlign
+                    )
                     val hiresSteps = config.hiresFix.steps.coerceIn(1, 100)
                     val hiresDenoise = config.hiresFix.denoise.finiteCoerceIn(0.05f, 0.95f, 0.4f).toDouble()
                     val existingHires = nodes[roles.hiresSamplerNodeId]
@@ -1101,7 +1227,7 @@ object ComfyUiWorkflowBuilder {
                                             "LatentUpscale",
                                             linkedMapOf(
                                                 "samples" to link(roles.samplerNodeId, 0),
-                                                "upscale_method" to JsonPrimitive("nearest-exact"),
+                                                "upscale_method" to JsonPrimitive(resolveLatentUpscaleMethod(upscaler, config.hiresFix.latentUpscaleMethod)),
                                                 "width" to JsonPrimitive(targetW),
                                                 "height" to JsonPrimitive(targetH),
                                                 "crop" to JsonPrimitive("disabled")

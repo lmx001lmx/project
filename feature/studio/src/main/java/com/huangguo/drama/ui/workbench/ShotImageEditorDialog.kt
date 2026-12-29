@@ -51,7 +51,9 @@ import com.huangguo.drama.data.WebtoonBubbleStyle
 import com.huangguo.drama.data.inheritDirectionAndLoraFrom
 import com.huangguo.drama.data.WebtoonExtraBubble
 import com.huangguo.drama.data.WebtoonPanelRhythm
+import com.huangguo.drama.domain.model.WebtoonActionBeat
 import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonEyeLine
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -449,6 +451,41 @@ internal fun ShotImageEditorDialog(
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("节拍", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            WebtoonActionBeat.entries.forEach { beat ->
+                                ChipButton(beat.shortBadge.ifBlank { beat.label }, draft.actionBeat == beat, enabled) {
+                                    draft = draft.copy(actionBeat = beat)
+                                    error = null
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("视线", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            WebtoonEyeLine.entries.forEach { eye ->
+                                ChipButton(eye.shortBadge.ifBlank { eye.label }, draft.eyeLine == eye, enabled) {
+                                    draft = draft.copy(eyeLine = eye)
+                                    error = null
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = draft.poseTemplateTag,
+                            onValueChange = { draft = draft.copy(poseTemplateTag = it); error = null },
+                            label = { Text("姿势模板标签（用于自动匹配姿势库，如：壁咚、俯身压制）", fontSize = 11.sp) },
+                            singleLine = true,
+                            readOnly = !enabled,
+                            colors = studioFieldColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         OutlinedTextField(
                             value = draft.sceneAnchorOverride,
                             onValueChange = { draft = draft.copy(sceneAnchorOverride = it); error = null },

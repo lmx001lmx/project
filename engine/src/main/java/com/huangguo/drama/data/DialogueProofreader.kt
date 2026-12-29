@@ -41,6 +41,9 @@ object DialogueProofreader {
     private val SPEAKER_PREFIX_REGEX = Regex("""^([^：:“‘「『"\s]{1,16})[：:]\s*(.+)$""")
     private val QUOTED_SEGMENT_REGEX = Regex("""[“「『"][^”」』"]*[”」』"]""")
     private val CASUAL_SELF_PRONOUN_REGEX = Regex("""(?<![自忘超无])我""")
+    private val POLITE_YOU_REGEX = Regex("""(?<![您])您(?![们])""")
+    private val CASUAL_YOU_REGEX = Regex("""(?<![你迷])你(?![们好啊])""")
+    private val FORMAL_TITLE_SUFFIX_REGEX = Regex("""([\u4e00-\u9fa5]{1,2})(总|先生|小姐|老师|前辈|学长|学姐|夫人|少爷|董事|经理|医生|律师)""")
 
     const val DEFAULT_MAX_WEBTOON_BUBBLE_CHARS = 28
 
@@ -86,6 +89,10 @@ object DialogueProofreader {
     ): List<ProofreadDialogueLine> {
         val charById = characters.associateBy { it.id }
         val lines = mutableListOf<ProofreadDialogueLine>()
+        // Track honorific & formal/intimate address state per (speakerId, targetId) across the episode
+        val honorificByPair = mutableMapOf<String, String>() // "您" or "你"
+        val addressTierByPair = mutableMapOf<String, String>() // "FORMAL:<term>" or "INTIMATE:<term>"
+        val sawIntimateByPair = mutableSetOf<String>()
 
         for (shot in shots.sortedBy { it.shotIndex }) {
             val rawDialogue = shot.dialogue.trim()
@@ -180,6 +187,76 @@ object DialogueProofreader {
                                 message = "对「$targetName」直呼本名，当前称呼矩阵锁定为「$cleanExpected」",
                                 severity = DialogueLintSeverity.WARNING
                             )
+                        }
+                    }
+                }
+
+                // 2b) 现代/韩漫敬语漂移（您 ↔ 你）与称谓回退（亲密直呼后又退回「XX总/前辈」）
+                if (speakerId.isNotEmpty()) {
+                    val unquoted = QUOTED_SEGMENT_REGEX.replace(speechText, "")
+                    val partnerIds = shot.characterIds.filter { it != speakerId && it in charById }
+                    val targetIdForPair = partnerIds.singleOrNull()
+                    if (targetIdForPair != null) {
+                        val pairKey = "$speakerId->$targetIdForPair"
+                        val hasPolite = POLITE_YOU_REGEX.containsMatchIn(unquoted)
+                        val hasCasual = CASUAL_YOU_REGEX.containsMatchIn(unquoted)
+                        val observedHonorific = when {
+                            hasPolite && !hasCasual -> "您"
+                            hasCasual && !hasPolite -> "你"
+                            else -> null
+                        }
+                        if (observedHonorific != null) {
+                            val prev = honorificByPair[pairKey]
+                            if (prev != null && prev != observedHonorific) {
+                                val targetName = charById[targetIdForPair]?.name.orEmpty().ifBlank { "对方" }
+                                issues += DialogueLintIssue(
+                                    episodeId = episode.id,
+                                    episodeNumber = episode.episodeNumber,
+                                    shotIndex = shot.shotIndex,
+                                    speakerId = speakerId,
+                                    speakerName = speakerName,
+                                    dialogueLine = speechText,
+                                    kind = "HONORIFIC_DRIFT",
+                                    message = "对「$targetName」的敬语在本话由「$prev」漂移为「$observedHonorific」，疑似人设/关系口吻跳变",
+                                    severity = DialogueLintSeverity.WARNING
+                                )
+                            } else {
+                                honorificByPair[pairKey] = observedHonorific
+                            }
+                        }
+                    }
+                    for (partnerId in partnerIds) {
+                        val targetAsset = charById[partnerId] ?: continue
+                        val targetName = targetAsset.name.trim()
+                        if (targetName.length < 2) continue
+                        val pairKey = "$speakerId->$partnerId"
+                        val surname = targetName.take(1)
+                        val formalMatch = FORMAL_TITLE_SUFFIX_REGEX.findAll(unquoted)
+                            .firstOrNull { it.groupValues[1] == surname || it.groupValues[1] == targetName.take(2) }
+                            ?.value
+                        val given = if (targetName.length >= 3) targetName.drop(1) else targetName
+                        val petForm = "阿${targetName.last()}"
+                        val hasIntimate = unquoted.contains(petForm) ||
+                            (formalMatch == null && (unquoted.contains(targetName) || (given.length >= 2 && unquoted.contains(given))))
+                        if (hasIntimate) {
+                            sawIntimateByPair += pairKey
+                            addressTierByPair[pairKey] = "INTIMATE:${if (unquoted.contains(petForm)) petForm else targetName}"
+                        } else if (formalMatch != null) {
+                            if (pairKey in sawIntimateByPair) {
+                                val prevIntimate = addressTierByPair[pairKey]?.removePrefix("INTIMATE:").orEmpty().ifBlank { targetName }
+                                issues += DialogueLintIssue(
+                                    episodeId = episode.id,
+                                    episodeNumber = episode.episodeNumber,
+                                    shotIndex = shot.shotIndex,
+                                    speakerId = speakerId,
+                                    speakerName = speakerName,
+                                    dialogueLine = speechText,
+                                    kind = "ADDRESS_REGRESSION",
+                                    message = "对「$targetName」已使用过亲密/直呼「$prevIntimate」，本句又退回敬称「$formalMatch」（如非刻意冷战/疏离请核对）",
+                                    severity = DialogueLintSeverity.WARNING
+                                )
+                            }
+                            addressTierByPair.putIfAbsent(pairKey, "FORMAL:$formalMatch")
                         }
                     }
                 }

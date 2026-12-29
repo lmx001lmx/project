@@ -10,6 +10,7 @@ internal fun ComicChapter.mapArchiveMedia(resolve: (String, String) -> String): 
     return copy(
         panels = panels.map { panel ->
             panel.copy(imagePath = media(panel.imagePath), renderedPath = media(panel.renderedPath),
+                secondaryImagePath = media(panel.secondaryImagePath),
                 historyImagePaths = panel.historyImagePaths.map(::media),
                 candidates = panel.candidates.map { it.copy(imagePath = media(it.imagePath)) })
         },

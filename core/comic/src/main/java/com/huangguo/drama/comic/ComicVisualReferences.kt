@@ -3,6 +3,10 @@ package com.huangguo.drama.comic
 import com.huangguo.drama.domain.model.CharacterNameMatcher
 import kotlinx.serialization.Serializable
 
+private val PREVIOUS_REF_BREAKER_REGEX = Regex(
+    """换装|换衣|脱衣|脱下|褪去|浴袍|睡衣|礼服|次日|第二天|几天后|数日后|闪回|回忆|梦境|转场|切至|来到|回到"""
+)
+
 @Serializable
 data class ComicProp(
     val name: String,
@@ -306,8 +310,15 @@ fun ComicBibleState?.referencesFor(
     if (usePreviousPanel) {
         val previous = chapter.panels.singleOrNull { it.panelIndex == panel.panelIndex - 1 }
         if (previous != null && !previous.needsRedraw && previous.hasReadableImage()) {
-            bindings += ComicImageBinding(previous.imagePath.trim(), "上一格衔接，延续光影、色温和背景布局，按当前分镜改变动作和镜头", ComicReferenceKind.PREVIOUS)
-            addedPreviousPanel = true
+            val sameScene = previous.sceneName.isBlank() || panel.sceneName.isBlank() ||
+                previous.sceneName.trim().equals(panel.sceneName.trim(), ignoreCase = true)
+            val outfitOrTimeBreak = PREVIOUS_REF_BREAKER_REGEX.containsMatchIn(
+                "${panel.visualPrompt} ${panel.cameraAngle}"
+            )
+            if (sameScene && !outfitOrTimeBreak) {
+                bindings += ComicImageBinding(previous.imagePath.trim(), "上一格衔接，延续光影、色温和背景布局，按当前分镜改变动作和镜头", ComicReferenceKind.PREVIOUS)
+                addedPreviousPanel = true
+            }
         }
     }
     if (useCrossChapterReference && previousChapter != null) {

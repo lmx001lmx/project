@@ -3,7 +3,9 @@ package com.huangguo.drama.data
 import com.huangguo.drama.comic.*
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.WebtoonActionBeat
 import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonEyeLine
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -11,7 +13,12 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-enum class SyncField(val label: String) { DIALOGUE("台词"), NARRATION("旁白"), CAST("角色绑定") }
+enum class SyncField(val label: String) {
+    DIALOGUE("台词"),
+    NARRATION("旁白"),
+    CAST("角色绑定"),
+    DIRECTOR_STYLE("导演与排版")
+}
 enum class SyncDirection { BIND, UNBIND, TO_COMIC, TO_ROOM }
 
 data class ShotDifference(val field: SyncField, val room: String, val comic: String)
@@ -24,7 +31,7 @@ data class SyncRequest(val panelId: String, val shotId: String?, val direction: 
 private fun ComicSpeechBubble.belongsTo(field: SyncField) = when (field) {
     SyncField.DIALOGUE -> type != ComicBubbleType.NARRATION && type != ComicBubbleType.SFX
     SyncField.NARRATION -> type == ComicBubbleType.NARRATION
-    SyncField.CAST -> false
+    SyncField.CAST, SyncField.DIRECTOR_STYLE -> false
 }
 
 private fun ComicPanel.lettering(field: SyncField) = bubbles.filter { it.belongsTo(field) }.joinToString("\n") { it.text }
@@ -105,7 +112,8 @@ private fun ComicPanel.replaceText(
     if (field == SyncField.DIALOGUE) {
         extraBubbles.forEachIndexed { idx, extra ->
             val body = extra.text.trim()
-            if (body.isNotEmpty() && merged.none { it.text.trim() == body }) {
+            val speaker = extra.speaker.trim()
+            if (body.isNotEmpty() && merged.none { it.text.trim() == body && it.speaker.trim().equals(speaker, ignoreCase = true) }) {
                 val extraAnchor = when (bubblePlacement) {
                     WebtoonBubblePlacement.TOP -> if (idx % 2 == 0) ComicBubbleAnchor.TOP_RIGHT else ComicBubbleAnchor.TOP_LEFT
                     WebtoonBubblePlacement.EDGE_SPLIT -> if (idx % 2 == 0) ComicBubbleAnchor.BOTTOM_RIGHT else ComicBubbleAnchor.BOTTOM_LEFT
@@ -253,7 +261,11 @@ data class ComicShotReport(
         gutterHeightMultiplier: Float = 1.0f,
         compositeLayout: WebtoonCompositeLayout? = null,
         secondaryImagePath: String = "",
-        clearSecondaryIfBlank: Boolean = false
+        clearSecondaryIfBlank: Boolean = false,
+        insetFocusPrompt: String = "",
+        actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE,
+        eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
+        poseTemplateTag: String = ""
     ): ComicPanel {
         val basePanel = when (field) {
             SyncField.CAST -> {
@@ -261,6 +273,7 @@ data class ComicShotReport(
                 check(ids(values) == shot.characterIds.distinct()) { "无法唯一解析角色" }
                 panel.copy(characterNames = values.distinct())
             }
+            SyncField.DIRECTOR_STYLE -> panel
             else -> panel.copy(
                 bubbles = panel.replaceText(
                     field = field,
@@ -286,7 +299,11 @@ data class ComicShotReport(
                 basePanel.gutterHeightMultiplier
             },
             compositeLayout = compositeLayout ?: basePanel.compositeLayout,
-            secondaryImagePath = if (clearSecondaryIfBlank) secondaryImagePath.trim() else secondaryImagePath.ifBlank { basePanel.secondaryImagePath }
+            secondaryImagePath = if (clearSecondaryIfBlank) secondaryImagePath.trim() else secondaryImagePath.ifBlank { basePanel.secondaryImagePath },
+            insetFocusPrompt = insetFocusPrompt.trim().ifBlank { basePanel.insetFocusPrompt },
+            actionBeat = if (actionBeat != WebtoonActionBeat.NONE) actionBeat else basePanel.actionBeat,
+            eyeLine = if (eyeLine != WebtoonEyeLine.NONE) eyeLine else basePanel.eyeLine,
+            poseTemplateTag = poseTemplateTag.trim().ifBlank { basePanel.poseTemplateTag }
         )
         return panel.mergeEditorDraft(panel, draft)
     }
@@ -295,6 +312,7 @@ data class ComicShotReport(
         SyncField.CAST -> shot.copy(characterIds = ids(panel.characterNames))
         SyncField.DIALOGUE -> shot.copy(dialogue = panel.lettering(field))
         SyncField.NARRATION -> shot.copy(narration = panel.lettering(field))
+        SyncField.DIRECTOR_STYLE -> shot
     }
 }
 
@@ -369,7 +387,11 @@ suspend fun DramaRepository.syncComicShot(expected: ComicChapter, report: ComicS
                         gutterHeightMultiplier = shotSettings?.gutterHeightMultiplier ?: 1.0f,
                         compositeLayout = shotSettings?.compositeLayout?.takeIf { it != WebtoonCompositeLayout.NONE },
                         secondaryImagePath = shotSettings?.secondaryImagePath.orEmpty(),
-                        clearSecondaryIfBlank = shotSettings != null
+                        clearSecondaryIfBlank = shotSettings != null,
+                        insetFocusPrompt = shotSettings?.insetFocusPrompt.orEmpty(),
+                        actionBeat = shotSettings?.actionBeat ?: WebtoonActionBeat.NONE,
+                        eyeLine = shotSettings?.eyeLine ?: WebtoonEyeLine.NONE,
+                        poseTemplateTag = shotSettings?.poseTemplateTag.orEmpty()
                     )
                 )
             }

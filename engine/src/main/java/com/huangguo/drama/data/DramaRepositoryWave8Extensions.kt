@@ -236,6 +236,8 @@ suspend fun DramaRepository.expandShotToSlowMotionBeats(
     val chars = dao.getCharacters(project.id).map { it.toDomain() }
     val charNotes = chars.filter { it.id in target.characterIds }
         .joinToString("；") { "${it.name}：${it.appearancePrompt}" }
+    val targetSettings = withContext(Dispatchers.IO) { runCatching { readShotImageSettings(target) }.getOrNull() }
+    val scriptState = withContext(Dispatchers.IO) { runCatching { getProjectWebtoonScriptState(project.id) }.getOrNull() }
     val context = ShotRewriteContext(
         projectTitle = project.title,
         episodeTitle = episode?.title.orEmpty(),
@@ -244,7 +246,14 @@ suspend fun DramaRepository.expandShotToSlowMotionBeats(
         nextShot = epShots.getOrNull(idx + 1),
         characterNotes = charNotes,
         aspectRatio = project.aspectRatio,
-        visualStyle = project.visualStyle
+        visualStyle = project.visualStyle,
+        relationshipContext = scriptState?.relationships?.let { formatRelationshipCardsForPrompt(it) }.orEmpty(),
+        actionBeat = targetSettings?.actionBeat ?: com.huangguo.drama.domain.model.WebtoonActionBeat.NONE,
+        eyeLine = targetSettings?.eyeLine ?: com.huangguo.drama.domain.model.WebtoonEyeLine.NONE,
+        poseTemplateTag = targetSettings?.poseTemplateTag.orEmpty(),
+        compositeLayout = targetSettings?.compositeLayout ?: com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE,
+        gutterTransition = targetSettings?.gutterTransition ?: com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT,
+        tensionArcGuidance = scriptState?.tensionArcPreset?.takeIf { it != WebtoonTensionArcPreset.AUTO }?.let { "${it.label}：${it.promptGuidance}" }.orEmpty()
     )
     val proposal = withScriptBilling(project.id) {
         val llmCfg = resolveLlmConfigForProject(project.id)

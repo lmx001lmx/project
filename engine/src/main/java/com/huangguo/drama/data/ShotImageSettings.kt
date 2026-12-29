@@ -611,7 +611,19 @@ internal suspend fun DramaRepository.autoPopulateShotDirectionSettings(
         val withMatchedPose = if (merged.controlNetOverride == null &&
             (merged.poseTemplateTag.isNotBlank() || merged.twoShotStaging != TwoShotStaging.NONE)
         ) {
-            val templates = runCatching { readPoseTemplateList(poseTemplateManifestFile()) }.getOrDefault(emptyList())
+            val templates = runCatching {
+                val scopedFile = poseTemplateManifestFile(shot.projectId)
+                val scoped = readPoseTemplateList(scopedFile)
+                if (scoped.isNotEmpty()) scoped else {
+                    val legacyFile = poseTemplateManifestFile("")
+                    if (legacyFile.exists()) {
+                        readPoseTemplateList(legacyFile).filter { it.projectId.isBlank() || it.projectId == shot.projectId }
+                    } else emptyList()
+                }
+            }.onFailure { err ->
+                java.util.logging.Logger.getLogger("ShotImageSettings")
+                    .warning("读取姿势模板清单失败，跳过自动匹配：${err.message}")
+            }.getOrDefault(emptyList())
             val matched = findMatchingPoseTemplate(merged, templates)
             if (matched != null) {
                 merged.copy(
@@ -835,7 +847,11 @@ internal suspend fun DramaRepository.enrichWebtoonPanelsFromShotSettings(
             },
             compositeLayout = panel.compositeLayout
                 ?: settings.compositeLayout.takeIf { it != WebtoonCompositeLayout.NONE },
-            secondaryImagePath = panel.secondaryImagePath.ifBlank { settings.secondaryImagePath }
+            secondaryImagePath = panel.secondaryImagePath.ifBlank { settings.secondaryImagePath },
+            insetFocusPrompt = panel.insetFocusPrompt.ifBlank { settings.insetFocusPrompt },
+            actionBeat = if (panel.actionBeat != WebtoonActionBeat.NONE) panel.actionBeat else settings.actionBeat,
+            eyeLine = if (panel.eyeLine != WebtoonEyeLine.NONE) panel.eyeLine else settings.eyeLine,
+            poseTemplateTag = panel.poseTemplateTag.ifBlank { settings.poseTemplateTag }
         )
     }
     chapter.copy(panels = updatedPanels)
@@ -897,9 +913,16 @@ internal suspend fun DramaRepository.readDirectorOverlayForComicPanel(
         if (settings.negativePreset.negativeTerms.isNotBlank()) add(settings.negativePreset.negativeTerms)
         if (settings.detailInsertFocus.negativeDirective.isNotBlank()) add(settings.detailInsertFocus.negativeDirective)
         if (settings.lightingPreset.antiDriftNegativeTokens.isNotBlank()) add(settings.lightingPreset.antiDriftNegativeTokens)
-        if (settings.wardrobeState.suppressesBaseWardrobe &&
-            settings.characterWardrobeStates.values.none { !it.suppressesBaseWardrobe }
-        ) {
+        if (settings.characterWardrobeStates.isNotEmpty()) {
+            // 不对称双人着装严禁注入全局防穿回负向词；仅当所有已标注角色均进入褪衣阶段时才注入最高阶负向约束。
+            val allSuppressed = settings.characterWardrobeStates.values.all { it.suppressesBaseWardrobe }
+            if (allSuppressed) {
+                val highest = settings.characterWardrobeStates.values.maxByOrNull { it.ordinal }
+                if (highest != null && highest.antiReclothingNegativeTokens.isNotBlank()) {
+                    add(highest.antiReclothingNegativeTokens)
+                }
+            }
+        } else if (settings.wardrobeState.suppressesBaseWardrobe) {
             add(settings.wardrobeState.antiReclothingNegativeTokens)
         }
     }.filter { it.isNotBlank() }
@@ -941,10 +964,10 @@ fun ShotImageSettings.extractComfyStructuredTags(shotCharacterCount: Int = 1): P
         WebtoonLightingPreset.AUTO -> Unit
     }
     when (twoShotStaging) {
-        TwoShotStaging.OVER_DOMINANT -> addPos("2people, leaning over, pinning down, dominant posture")
-        TwoShotStaging.WALL_PIN -> addPos("2people, kabedon, against wall, close distance")
-        TwoShotStaging.BACK_HUG -> addPos("2people, hug from behind, arms around waist, whispering near ear")
-        TwoShotStaging.FACE_TO_FACE_CLOSE -> addPos("2people, face to face, close faces, noses almost touching")
+        TwoShotStaging.OVER_DOMINANT -> addPos("leaning over, pinning down, dominant posture, distinct hair colors")
+        TwoShotStaging.WALL_PIN -> addPos("kabedon, against wall, close distance, distinct hair colors")
+        TwoShotStaging.BACK_HUG -> addPos("hug from behind, arms around waist, whispering near ear, distinct hair colors")
+        TwoShotStaging.FACE_TO_FACE_CLOSE -> addPos("face to face, close faces, noses almost touching, distinct hair colors")
         TwoShotStaging.NONE -> Unit
     }
     if (shotCharacterCount >= 2) {

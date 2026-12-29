@@ -1351,11 +1351,20 @@ class ComicPageRenderer {
         for (chunkIdx in chunks.indices) {
             checkRenderActive()
             val range = chunks[chunkIdx]
+            val baseStripBgHexGlobal = (if (monochrome) resolvedStyle.bubbleFill else resolvedStyle.stripBg).toLong() and 0xFFFFFFFFL
             val internalGuttersH = if (range.last > range.first) {
                 (range.first until range.last).sumOf { gutterBands[it].first }
             } else 0
-            val panelsInChunkHeight = range.sumOf { panelHeights[it] } + internalGuttersH
             val topSectionH = if (chunkIdx == 0) headerHeightPx + gutterPx else gutterPx
+            val basePanelsH = range.sumOf { panelHeights[it] } + internalGuttersH
+            val tailBand = if (chunkIdx < chunks.lastIndex && range.last < orderedPanels.lastIndex) {
+                val (gap, topHex, botHex) = gutterBands[range.last]
+                val isSpecial = gap > 0 && ((topHex and 0xFFFFFFFFL) != baseStripBgHexGlobal || (botHex and 0xFFFFFFFFL) != baseStripBgHexGlobal)
+                if (isSpecial) {
+                    gap.coerceAtMost((safeMaxStripH - (topSectionH + basePanelsH + bottomPaddingPx)).coerceAtLeast(0))
+                } else 0
+            } else 0
+            val panelsInChunkHeight = basePanelsH + tailBand
             val totalHeight = topSectionH + panelsInChunkHeight + bottomPaddingPx
             check(totalHeight in 1..safeMaxStripH)
 
@@ -1384,7 +1393,6 @@ class ComicPageRenderer {
                         drawCompositePanelOverlay(
                             canvas = canvas,
                             panel = panel,
-                            baseBitmap = panelBitmap,
                             left = drawLeft,
                             top = cursorY.toFloat(),
                             width = width.toFloat(),
@@ -1393,9 +1401,10 @@ class ComicPageRenderer {
                         )
                         val (gapAfter, topColorHex, bottomColorHex) = gutterBands[panelIdx]
                         val baseStripBgHex = (if (monochrome) resolvedStyle.bubbleFill else resolvedStyle.stripBg).toLong() and 0xFFFFFFFFL
-                        if (panelIdx < range.last && gapAfter > 0 &&
-                            ((topColorHex and 0xFFFFFFFFL) != baseStripBgHex || (bottomColorHex and 0xFFFFFFFFL) != baseStripBgHex)
-                        ) {
+                        val isNonDefaultBand = (topColorHex and 0xFFFFFFFFL) != baseStripBgHex || (bottomColorHex and 0xFFFFFFFFL) != baseStripBgHex
+                        val shouldDrawBand = gapAfter > 0 && isNonDefaultBand &&
+                            (panelIdx < range.last || (chunkIdx < chunks.lastIndex && panelIdx < orderedPanels.lastIndex))
+                        if (shouldDrawBand) {
                             val topY = (cursorY + panelBitmap.height).toFloat()
                             val bottomY = topY + gapAfter.toFloat()
                             val gapPaint = Paint().apply {
@@ -1441,11 +1450,89 @@ class ComicPageRenderer {
         return outputFiles
     }
 
+    /**
+     * 计算 CenterCrop 等比裁剪源矩形 `[left, top, right, bottom]`，避免副格图在画中画/分屏/斜切框中被非等比拉伸变形。
+     */
+    internal fun computeCenterCropBounds(
+        srcWidth: Int,
+        srcHeight: Int,
+        dstWidth: Float,
+        dstHeight: Float
+    ): IntArray {
+        val sw = srcWidth.coerceAtLeast(1)
+        val sh = srcHeight.coerceAtLeast(1)
+        if (dstWidth <= 0f || dstHeight <= 0f) return intArrayOf(0, 0, sw, sh)
+        val srcAspect = sw.toFloat() / sh.toFloat()
+        val dstAspect = dstWidth / dstHeight
+        return if (srcAspect > dstAspect) {
+            val cropW = (sh * dstAspect).roundToInt().coerceIn(1, sw)
+            val offsetX = ((sw - cropW) / 2).coerceAtLeast(0)
+            intArrayOf(offsetX, 0, (offsetX + cropW).coerceAtMost(sw), sh)
+        } else if (srcAspect < dstAspect) {
+            val cropH = (sw / dstAspect).roundToInt().coerceIn(1, sh)
+            val offsetY = ((sh - cropH) / 2).coerceAtLeast(0)
+            intArrayOf(0, offsetY, sw, (offsetY + cropH).coerceAtMost(sh))
+        } else {
+            intArrayOf(0, 0, sw, sh)
+        }
+    }
+
+    private fun drawMissingSecondaryPlaceholder(
+        canvas: Canvas,
+        rect: RectF,
+        title: String,
+        borderPx: Float
+    ) {
+        if (rect.width() <= 4f || rect.height() <= 4f) return
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(196, 22, 26, 36)
+            style = Paint.Style.FILL
+        }
+        canvas.drawRect(rect, bgPaint)
+
+        val inset = borderPx * 1.4f
+        if (rect.width() > inset * 4f && rect.height() > inset * 4f) {
+            val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(145, 255, 255, 255)
+                style = Paint.Style.STROKE
+                strokeWidth = (borderPx * 0.45f).coerceIn(1.5f, 4f)
+                pathEffect = DashPathEffect(floatArrayOf(borderPx * 2.2f, borderPx * 1.6f), 0f)
+            }
+            canvas.drawRect(
+                rect.left + inset,
+                rect.top + inset,
+                rect.right - inset,
+                rect.bottom - inset,
+                dashPaint
+            )
+        }
+
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        val titleSize = (min(rect.width(), rect.height()) * 0.115f).coerceIn(12f, 34f)
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(235, 245, 247, 252)
+            textAlign = Paint.Align.CENTER
+            textSize = titleSize
+            isFakeBoldText = true
+        }
+        val showSub = rect.width() >= 110f && rect.height() >= 84f
+        val titleBaseline = if (showSub) cy - titleSize * 0.18f else cy - (titlePaint.ascent() + titlePaint.descent()) * 0.5f
+        canvas.drawText(title, cx, titleBaseline, titlePaint)
+        if (showSub) {
+            val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(175, 198, 206, 224)
+                textAlign = Paint.Align.CENTER
+                textSize = (titleSize * 0.68f).coerceIn(10f, 22f)
+            }
+            canvas.drawText("请在分镜中绑定副图", cx, titleBaseline + titleSize * 1.08f, subPaint)
+        }
+    }
+
     /** 绘制顶通高频复合分格（右下/左下叠画小插格、左右对切分格、斜切对峙分格）。 */
     private fun drawCompositePanelOverlay(
         canvas: Canvas,
         panel: ComicPanel,
-        baseBitmap: Bitmap,
         left: Float,
         top: Float,
         width: Float,
@@ -1457,6 +1544,11 @@ class ComicPageRenderer {
         val secondaryFile = panel.secondaryImagePath.trim().takeIf { it.isNotEmpty() }?.let { File(it) }
             ?.takeIf { it.isFile && it.length() > 0L }
         val secondaryRaw = secondaryFile?.let { ComicExporter.decodeBitmapSafely(it, width.toInt(), height.toInt()) }
+        if (secondaryRaw == null) {
+            val missingReason = if (panel.secondaryImagePath.isBlank()) "未绑定副图" else "副图文件缺失或无法解码"
+            java.util.logging.Logger.getLogger("ComicPageRenderer")
+                .warning("复合分镜 panel=${panel.id} layout=${layout.name} $missingReason，已绘制占位提示")
+        }
         val secondaryBitmap = if (secondaryRaw != null && forceSrgb) {
             ComicExporter.normalizeBitmapToSrgb(secondaryRaw)
         } else {
@@ -1464,6 +1556,7 @@ class ComicPageRenderer {
         }
         try {
             val borderPx = (width * 0.012f).coerceIn(3f, 10f)
+            val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
                 this.style = Paint.Style.STROKE
@@ -1494,32 +1587,31 @@ class ComicPageRenderer {
                         dstRect.bottom + borderPx * 0.6f,
                         shadowPaint
                     )
-                    val srcBitmap = secondaryBitmap ?: baseBitmap
                     val save = canvas.save()
                     canvas.clipRect(dstRect)
                     if (secondaryBitmap != null) {
-                        canvas.drawBitmap(srcBitmap, null, dstRect, null)
+                        val b = computeCenterCropBounds(secondaryBitmap.width, secondaryBitmap.height, dstRect.width(), dstRect.height())
+                        val srcRect = android.graphics.Rect(b[0], b[1], b[2], b[3])
+                        canvas.drawBitmap(secondaryBitmap, srcRect, dstRect, bitmapPaint)
                     } else {
-                        val srcRect = android.graphics.Rect(
-                            (srcBitmap.width * 0.25f).toInt(),
-                            (srcBitmap.height * 0.14f).toInt(),
-                            (srcBitmap.width * 0.75f).toInt().coerceAtLeast(1),
-                            (srcBitmap.height * 0.56f).toInt().coerceAtLeast(1)
-                        )
-                        canvas.drawBitmap(srcBitmap, srcRect, dstRect, null)
+                        drawMissingSecondaryPlaceholder(canvas, dstRect, "待补副格特写", borderPx)
                     }
                     canvas.restoreToCount(save)
                     canvas.drawRect(dstRect, borderPaint)
                 }
                 WebtoonCompositeLayout.SPLIT_VERTICAL_LR -> {
                     val midX = left + width * 0.5f
+                    val rightRect = RectF(midX, top, left + width, top + height)
+                    val save = canvas.save()
+                    canvas.clipRect(rightRect)
                     if (secondaryBitmap != null) {
-                        val rightRect = RectF(midX, top, left + width, top + height)
-                        val save = canvas.save()
-                        canvas.clipRect(rightRect)
-                        canvas.drawBitmap(secondaryBitmap, null, rightRect, null)
-                        canvas.restoreToCount(save)
+                        val b = computeCenterCropBounds(secondaryBitmap.width, secondaryBitmap.height, rightRect.width(), rightRect.height())
+                        val srcRect = android.graphics.Rect(b[0], b[1], b[2], b[3])
+                        canvas.drawBitmap(secondaryBitmap, srcRect, rightRect, bitmapPaint)
+                    } else {
+                        drawMissingSecondaryPlaceholder(canvas, rightRect, "待补右格画面", borderPx)
                     }
+                    canvas.restoreToCount(save)
                     val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = Color.WHITE
                         this.style = Paint.Style.STROKE
@@ -1530,19 +1622,25 @@ class ComicPageRenderer {
                 WebtoonCompositeLayout.DIAGONAL_SPLIT_LR -> {
                     val topX = left + width * 0.58f
                     val botX = left + width * 0.42f
-                    if (secondaryBitmap != null) {
-                        val clipPath = Path().apply {
-                            moveTo(topX, top)
-                            lineTo(left + width, top)
-                            lineTo(left + width, top + height)
-                            lineTo(botX, top + height)
-                            close()
-                        }
-                        val save = canvas.save()
-                        canvas.clipPath(clipPath)
-                        canvas.drawBitmap(secondaryBitmap, null, RectF(left, top, left + width, top + height), null)
-                        canvas.restoreToCount(save)
+                    val clipPath = Path().apply {
+                        moveTo(topX, top)
+                        lineTo(left + width, top)
+                        lineTo(left + width, top + height)
+                        lineTo(botX, top + height)
+                        close()
                     }
+                    val save = canvas.save()
+                    canvas.clipPath(clipPath)
+                    if (secondaryBitmap != null) {
+                        val fullRect = RectF(left, top, left + width, top + height)
+                        val b = computeCenterCropBounds(secondaryBitmap.width, secondaryBitmap.height, fullRect.width(), fullRect.height())
+                        val srcRect = android.graphics.Rect(b[0], b[1], b[2], b[3])
+                        canvas.drawBitmap(secondaryBitmap, srcRect, fullRect, bitmapPaint)
+                    } else {
+                        val rightVisibleRect = RectF(left + width * 0.50f, top, left + width, top + height)
+                        drawMissingSecondaryPlaceholder(canvas, rightVisibleRect, "待补对峙副格", borderPx)
+                    }
+                    canvas.restoreToCount(save)
                     val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = Color.WHITE
                         this.style = Paint.Style.STROKE

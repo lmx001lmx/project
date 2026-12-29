@@ -308,6 +308,21 @@ class ComicQualityGate(
                 suggestedPromptFix = "请重新生成该分格图像，避免下载中断或编码损坏。"
             )
         }
+        val activeComposite = panel.compositeLayout?.takeIf { it != com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE }
+        if (activeComposite != null && panel.secondaryImagePath.isNotBlank()) {
+            val secFile = File(panel.secondaryImagePath.trim())
+            if (!secFile.isFile || !ComicExporter.isDecodableImage(secFile)) {
+                return ComicPanelQualityReport(
+                    panelId = panel.id,
+                    panelIndex = panel.panelIndex,
+                    passed = false,
+                    score = 0,
+                    summary = "复合分镜（${activeComposite.shortBadge}）副格图缺失或损坏：${secFile.name}",
+                    issues = listOf("副格图文件不存在或无法解码"),
+                    suggestedPromptFix = "请重新生成或重新绑定副格特写图后再提交导出。"
+                )
+            }
+        }
 
         return null
     }

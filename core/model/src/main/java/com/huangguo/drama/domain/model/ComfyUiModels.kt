@@ -77,8 +77,10 @@ data class ComfyUiHiresFixConfig(
     val scale: Float = 1.5f,
     val steps: Int = 12,
     val denoise: Float = 0.4f,
-    /** Use "Latent (nearest-exact)" for latent upscale, or a pixel upscaler model name (e.g. 4x-AnimeSharp.pth). */
-    val upscalerModel: String = "Latent (nearest-exact)"
+    /** Use "Latent (bicubic)" for latent upscale, or a pixel upscaler model name (e.g. 4x-AnimeSharp.pth). */
+    val upscalerModel: String = "Latent (bicubic)",
+    /** LatentUpscale 插值算法（bicubic / bilinear / area / nearest-exact / bislerp），避免像素块锯齿。 */
+    val latentUpscaleMethod: String = "bicubic"
 )
 
 /** 第二路 ControlNet（如 Depth + Lineart / SoftEdge + OpenPose 叠加），增强双人亲密交叠层次。 */
@@ -104,7 +106,10 @@ enum class ComfyUiRegionalMode(val label: String) {
 data class ComfyUiRegionalConfig(
     val mode: ComfyUiRegionalMode = ComfyUiRegionalMode.OFF,
     val splitRatio: Float = 0.5f,
+    val overlapRatio: Float = 0.08f,
     val featherPx: Int = 64,
+    val condStrength: Float = 0.85f,
+    val setCondArea: String = "default",
     val bindPerCharacterIpAdapter: Boolean = true,
     val perCharacterIpWeight: Float = 0.72f
 )
@@ -163,7 +168,13 @@ data class ComfyUiConfig(
     val pollIntervalMs: Long = 1000L,
     val maxPollAttempts: Int = 180,
     val costPerCallCny: Double = 0.0,
-    val referenceBudget: Int = 4
+    val referenceBudget: Int = 4,
+    /** 默认关闭：仅在需要输出 15+ 柔光/圣光遮挡版本时向 Danbooru 正向词注入 soft light censoring。 */
+    val includeLightCensoringTags: Boolean = false,
+    /** CLIP Skip 层数（0 = 自动适配动画微调底模为 -2；1 = 关闭；2..12 = 显式注入 CLIPSetLastLayer(-clipSkip)）。 */
+    val clipSkip: Int = 0,
+    /** 分辨率对齐粒度（8 / 16 / 64；SDXL/Illustrious/Pony 建议 64，Flux 建议 16，默认 8 保持兼容）。 */
+    val dimensionAlignment: Int = 8
 ) {
     fun effectiveReferenceBudget(): Int {
         val base = if (ipAdapter.enabled) ipAdapter.maxImages.coerceIn(0, 8) else referenceBudget.coerceIn(0, 8)

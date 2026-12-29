@@ -463,6 +463,7 @@ internal fun StoryboardPipelineTab(
         BatchSceneDirectorDialog(
             targetShots = batchTargets,
             busy = wave8Busy,
+            lockedShotIds = lockedShotIds,
             onDismiss = { showBatchSceneDirectorDialog = false },
             onApply = { copyFromId, lighting, aspect, chainPrev, applyProgression ->
                 wave8Busy = true

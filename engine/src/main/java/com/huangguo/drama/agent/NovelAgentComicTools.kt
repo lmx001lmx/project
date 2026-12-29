@@ -50,6 +50,11 @@ import com.huangguo.drama.domain.ShotPacingAndVarietyAnalyzer
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.domain.model.WebtoonActionBeat
+import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonEyeLine
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
+import com.huangguo.drama.domain.model.WebtoonRepairSemanticPreset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
@@ -394,8 +399,8 @@ object NovelAgentComicTools {
                     },
                     "action": {
                       "type": "string",
-                      "enum": ["rename_chapter", "delete_panel", "reorder_panels", "update_page_layout", "insert_panel", "restore_panel_image", "update_publication", "update_reading_direction", "split_panel", "merge_with_next", "undo", "redo", "repair_fidelity", "select_candidate", "update_continuity", "revise_panel_source", "set_primary_edition"],
-                      "description": "结构编辑动作。set_primary_edition 必须指定准确的 chapter_id，将此版本设为同话主稿，保留其他版本。"
+                      "enum": ["rename_chapter", "delete_panel", "reorder_panels", "update_page_layout", "insert_panel", "restore_panel_image", "update_publication", "update_reading_direction", "split_panel", "merge_with_next", "undo", "redo", "repair_fidelity", "select_candidate", "update_continuity", "revise_panel_source", "set_primary_edition", "update_panel_director", "prepare_panel_repair"],
+                      "description": "结构编辑动作。set_primary_edition 必须指定准确的 chapter_id，将此版本设为同话主稿，保留其他版本；update_panel_director 可 0 费用更新单格 V2 导演/转场/复合排版字段；prepare_panel_repair 按语义预设返回局部重绘推荐框与参数模板。"
                     },
                     "reading_direction": { "type": "string", "description": "update_reading_direction 时必填，LTR（从左到右）或 RTL（日漫从右到左）" },
                     "insert_at": { "type": "integer", "minimum": 1, "description": "insert_panel 的插入格序号（1-based）；省略则追加到末尾" },
@@ -437,7 +442,16 @@ object NovelAgentComicTools {
                     "layout_template": {
                       "type": "string",
                       "description": "update_page_layout 时必填，页面布局模板：${ComicPageLayoutTemplate.entries.joinToString(" / ") { it.name }} 或中文别名"
-                    }
+                    },
+                    "gutter_transition": { "type": "string", "description": "update_panel_director 可选，格间转场：${WebtoonGutterTransition.entries.joinToString(" / ") { it.name }}" },
+                    "gutter_height_multiplier": { "type": "number", "minimum": 0.2, "maximum": 5.0, "description": "update_panel_director 可选，格间留白高度倍率" },
+                    "composite_layout": { "type": "string", "description": "update_panel_director 可选，复合分格排版：${WebtoonCompositeLayout.entries.joinToString(" / ") { it.name }}" },
+                    "inset_focus_prompt": { "type": "string", "description": "update_panel_director 可选，画中画插格/副格聚焦描述" },
+                    "action_beat": { "type": "string", "description": "update_panel_director 可选，动作节拍：${WebtoonActionBeat.entries.joinToString(" / ") { it.name }}" },
+                    "eye_line": { "type": "string", "description": "update_panel_director 可选，视线引导：${WebtoonEyeLine.entries.joinToString(" / ") { it.name }}" },
+                    "pose_template_tag": { "type": "string", "description": "update_panel_director 可选，姿势模板匹配标签" },
+                    "accent_color_hint": { "type": "string", "description": "update_panel_director 可选，强调色氛围提示" },
+                    "repair_preset": { "type": "string", "description": "prepare_panel_repair 可选，语义修补预设：${WebtoonRepairSemanticPreset.entries.joinToString(" / ") { it.name }} 或中文别名，默认 FACE_EYES" }
                   },
                   "required": ["action"]
                 }
@@ -2048,6 +2062,99 @@ class NovelAgentComicToolExecutor(
                     if ("author_name" in args) args.optionalStr("author_name") else chapter.authorName,
                     args.bool("include_cover_page") ?: chapter.includeCoverPage, chapter))
                 structureResult(updated, action, "已更新封面与署名设置，重新导出即可生效")
+            }
+            "update_panel_director" -> {
+                val panel = resolvePanel(chapter, args).getOrThrow()
+                val rawGutter = args.optionalStr("gutter_transition").trim()
+                val parsedGutter = if (rawGutter.isEmpty()) null else {
+                    WebtoonGutterTransition.entries.firstOrNull {
+                        it.name.equals(rawGutter, ignoreCase = true) || it.label == rawGutter || it.shortBadge == rawGutter
+                    } ?: throw IllegalArgumentException("不支持的 gutter_transition：$rawGutter")
+                }
+                val rawComposite = args.optionalStr("composite_layout").trim()
+                val parsedComposite = if (rawComposite.isEmpty()) null else {
+                    WebtoonCompositeLayout.entries.firstOrNull {
+                        it.name.equals(rawComposite, ignoreCase = true) || it.label == rawComposite || it.shortBadge == rawComposite
+                    } ?: throw IllegalArgumentException("不支持的 composite_layout：$rawComposite")
+                }
+                val rawActionBeat = args.optionalStr("action_beat").trim()
+                val parsedActionBeat = if (rawActionBeat.isEmpty()) null else {
+                    WebtoonActionBeat.entries.firstOrNull {
+                        it.name.equals(rawActionBeat, ignoreCase = true) || it.label == rawActionBeat || it.shortBadge == rawActionBeat
+                    } ?: throw IllegalArgumentException("不支持的 action_beat：$rawActionBeat")
+                }
+                val rawEyeLine = args.optionalStr("eye_line").trim()
+                val parsedEyeLine = if (rawEyeLine.isEmpty()) null else {
+                    WebtoonEyeLine.entries.firstOrNull {
+                        it.name.equals(rawEyeLine, ignoreCase = true) || it.label == rawEyeLine || it.shortBadge == rawEyeLine
+                    } ?: throw IllegalArgumentException("不支持的 eye_line：$rawEyeLine")
+                }
+                val gutterMult = args.optionalDouble("gutter_height_multiplier")?.toFloat()
+                    ?.takeIf { it.isFinite() }?.coerceIn(0.2f, 5.0f)
+                val updated = checkNotNull(
+                    comicBookStore.updatePanel(projectId, chapter.id, panel.id, chapter.createdAtMs) { cur ->
+                        cur.copy(
+                            gutterTransition = parsedGutter ?: cur.gutterTransition,
+                            gutterHeightMultiplier = gutterMult ?: cur.gutterHeightMultiplier,
+                            compositeLayout = parsedComposite ?: cur.compositeLayout,
+                            insetFocusPrompt = if ("inset_focus_prompt" in args) args.optionalStr("inset_focus_prompt").trim() else cur.insetFocusPrompt,
+                            actionBeat = parsedActionBeat ?: cur.actionBeat,
+                            eyeLine = parsedEyeLine ?: cur.eyeLine,
+                            poseTemplateTag = if ("pose_template_tag" in args) args.optionalStr("pose_template_tag").trim() else cur.poseTemplateTag,
+                            accentColorHint = if ("accent_color_hint" in args) args.optionalStr("accent_color_hint").trim() else cur.accentColorHint
+                        )
+                    }
+                ) { "漫画或分格已删除" }
+                val updatedPanel = updated.panels.firstOrNull { it.id == panel.id } ?: panel
+                AgentToolExecutionResult(
+                    ok = true,
+                    summary = "已更新第 ${panel.panelIndex + 1} 格 V2 导演参数（0 API 费用）",
+                    payloadJson = buildJsonObject {
+                        put("project_id", updated.projectId)
+                        put("chapter_id", updated.id)
+                        put("chapter_number", updated.chapterNumber)
+                        put("action", action)
+                        put("panel_id", updatedPanel.id)
+                        put("gutter_transition", updatedPanel.gutterTransition?.name.orEmpty())
+                        put("gutter_height_multiplier", updatedPanel.gutterHeightMultiplier)
+                        put("composite_layout", updatedPanel.compositeLayout?.name.orEmpty())
+                        put("inset_focus_prompt", updatedPanel.insetFocusPrompt)
+                        put("action_beat", updatedPanel.actionBeat.name)
+                        put("eye_line", updatedPanel.eyeLine.name)
+                        put("pose_template_tag", updatedPanel.poseTemplateTag)
+                        put("accent_color_hint", updatedPanel.accentColorHint)
+                    }.toString()
+                )
+            }
+            "prepare_panel_repair" -> {
+                val panel = resolvePanel(chapter, args).getOrThrow()
+                val rawPreset = args.optionalStr("repair_preset").trim()
+                val preset = if (rawPreset.isEmpty()) WebtoonRepairSemanticPreset.FACE_EYES else {
+                    WebtoonRepairSemanticPreset.entries.firstOrNull {
+                        it.name.equals(rawPreset, ignoreCase = true) || it.label == rawPreset
+                    } ?: throw IllegalArgumentException("不支持的 repair_preset：$rawPreset")
+                }
+                AgentToolExecutionResult(
+                    ok = true,
+                    summary = "已生成第 ${panel.panelIndex + 1} 格「${preset.label}」语义局部修复参数模板（denoise=${preset.recommendedDenoise}）",
+                    payloadJson = buildJsonObject {
+                        put("project_id", chapter.projectId)
+                        put("chapter_id", chapter.id)
+                        put("chapter_number", chapter.chapterNumber)
+                        put("action", action)
+                        put("panel_id", panel.id)
+                        put("repair_preset", preset.name)
+                        put("label", preset.label)
+                        put("recommended_denoise", preset.recommendedDenoise)
+                        put("instruction", preset.instruction)
+                        put("mask_box", buildJsonObject {
+                            put("left", preset.defaultBox.left)
+                            put("top", preset.defaultBox.top)
+                            put("right", preset.defaultBox.right)
+                            put("bottom", preset.defaultBox.bottom)
+                        })
+                    }.toString()
+                )
             }
             "update_reading_direction" -> {
                 val rawDir = args.optionalStr("reading_direction")

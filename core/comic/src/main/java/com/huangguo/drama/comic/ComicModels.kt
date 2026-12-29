@@ -2,7 +2,9 @@ package com.huangguo.drama.comic
 
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
+import com.huangguo.drama.domain.model.WebtoonActionBeat
 import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonEyeLine
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import kotlinx.serialization.Serializable
 
@@ -455,6 +457,10 @@ data class ComicPanel(
     val gutterHeightMultiplier: Float = 1.0f,
     val compositeLayout: WebtoonCompositeLayout? = null,
     val secondaryImagePath: String = "",
+    val insetFocusPrompt: String = "",
+    val actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE,
+    val eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
+    val poseTemplateTag: String = "",
     // Request-only: the project lock replaces the built-in style prefix, never the no-text constraint.
     @kotlinx.serialization.Transient val customStyleApplied: Boolean = false
 ) {
@@ -522,7 +528,11 @@ fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel): ComicP
         gutterTransition = merge(gutterTransition, expected.gutterTransition, draft.gutterTransition),
         gutterHeightMultiplier = merge(gutterHeightMultiplier, expected.gutterHeightMultiplier, draft.gutterHeightMultiplier),
         compositeLayout = merge(compositeLayout, expected.compositeLayout, draft.compositeLayout),
-        secondaryImagePath = merge(secondaryImagePath, expected.secondaryImagePath, draft.secondaryImagePath)
+        secondaryImagePath = merge(secondaryImagePath, expected.secondaryImagePath, draft.secondaryImagePath),
+        insetFocusPrompt = merge(insetFocusPrompt, expected.insetFocusPrompt, draft.insetFocusPrompt),
+        actionBeat = merge(actionBeat, expected.actionBeat, draft.actionBeat),
+        eyeLine = merge(eyeLine, expected.eyeLine, draft.eyeLine),
+        poseTemplateTag = merge(poseTemplateTag, expected.poseTemplateTag, draft.poseTemplateTag)
     )
     return if (merged.visualPrompt != visualPrompt || merged.cameraAngle != cameraAngle ||
         merged.characterNames != characterNames || merged.aspect != aspect ||
@@ -624,6 +634,7 @@ data class ComicChapter(
         panels.forEach {
             add(it.imagePath)
             add(it.renderedPath)
+            add(it.secondaryImagePath)
             addAll(it.historyImagePaths)
             it.candidates.forEach { cand -> add(cand.imagePath) }
         }

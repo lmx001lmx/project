@@ -170,9 +170,16 @@ class ComfyUiImageClient(
                 pollForOutputImage(base, headers, promptId, compiled.saveImageNodeId, pollIntervalMs, maxAttempts)
             } catch (ce: CancellationException) {
                 withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching { interruptBestEffort(base, headers, promptId) }
+                    releaseGpuBestEffort(base, headers, promptId)
                 }
                 throw ce
+            } catch (err: AdapterException) {
+                if (err.httpCode == 408) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        releaseGpuBestEffort(base, headers, promptId)
+                    }
+                }
+                throw err
             }
 
             downloadOutputImage(base, headers, outputRef, outputFile, maxRetries = config.effectiveMaxRetries())
@@ -338,6 +345,29 @@ class ComfyUiImageClient(
             delay(500L * (attempt + 1))
         }
     }
+
+    private suspend fun releaseGpuBestEffort(base: String, headers: Map<String, String>, promptId: String) {
+        runCatching { interruptBestEffort(base, headers, promptId) }
+        runCatching { deleteQueuedPromptBestEffort(base, headers, promptId) }
+    }
+
+    private suspend fun deleteQueuedPromptBestEffort(base: String, headers: Map<String, String>, promptId: String) =
+        withContext(Dispatchers.IO) {
+            val payload = buildJsonObject {
+                put("delete", JsonArray(listOf(JsonPrimitive(promptId))))
+            }.toString()
+            val request = support.sameOriginRequestBuilder("$base/queue")
+                .post(payload.toRequestBody("application/json".toMediaType()))
+                .apply { headers.forEach { (k, v) -> header(k, v) } }
+                .build()
+            val shortClient = support.httpClient.newBuilder()
+                .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .writeTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            shortClient.newCall(request).execute().use { /* best-effort queue cleanup */ }
+        }
 
     private suspend fun interruptBestEffort(base: String, headers: Map<String, String>, promptId: String) =
         withContext(Dispatchers.IO) {

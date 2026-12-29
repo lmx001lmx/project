@@ -1639,7 +1639,66 @@ class ComicGenerationPipeline(
             }
             error("无效的生图重试次数")
         }
-        val first = draw(initial, redraw = repairAttempt || original.imagePath.isNotBlank())
+        val firstBase = draw(initial, redraw = repairAttempt || original.imagePath.isNotBlank())
+        val first = if (
+            firstBase.status == ComicPanelStatus.READY &&
+            firstBase.compositeLayout != null &&
+            firstBase.compositeLayout != com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE &&
+            firstBase.secondaryImagePath.isBlank()
+        ) {
+            try {
+                val layout = firstBase.compositeLayout!!
+                val focusText = firstBase.insetFocusPrompt.trim().ifBlank {
+                    when (layout) {
+                        com.huangguo.drama.domain.model.WebtoonCompositeLayout.INSET_BOTTOM_RIGHT,
+                        com.huangguo.drama.domain.model.WebtoonCompositeLayout.INSET_BOTTOM_LEFT ->
+                            "局部特写插格，聚焦眼神微动、咬唇或紧攥手指，浅景深柔光，纯画面无文字"
+                        com.huangguo.drama.domain.model.WebtoonCompositeLayout.SPLIT_VERTICAL_LR,
+                        com.huangguo.drama.domain.model.WebtoonCompositeLayout.DIAGONAL_SPLIT_LR ->
+                            "对峙另一侧角色近景反应特写，强烈情绪张力与光影呼应，纯画面无文字"
+                        com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE -> ""
+                    }
+                }
+                val secondaryAspect = when (layout) {
+                    com.huangguo.drama.domain.model.WebtoonCompositeLayout.INSET_BOTTOM_RIGHT,
+                    com.huangguo.drama.domain.model.WebtoonCompositeLayout.INSET_BOTTOM_LEFT -> ComicPanelAspect.SQUARE_1_1
+                    com.huangguo.drama.domain.model.WebtoonCompositeLayout.SPLIT_VERTICAL_LR -> ComicPanelAspect.PORTRAIT_2_3
+                    com.huangguo.drama.domain.model.WebtoonCompositeLayout.DIAGONAL_SPLIT_LR -> firstBase.aspect
+                    com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE -> firstBase.aspect
+                }
+                val secTarget = File(dir, "secondary_${sanitizeFileToken(firstBase.id).take(24)}_${UUID.randomUUID()}.png")
+                val secInput = firstBase.copy(
+                    aspect = secondaryAspect,
+                    compositeLayout = com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE,
+                    visualPrompt = "$focusText；呼应主图场景：${firstBase.visualPrompt.take(120)}"
+                )
+                val secRouteCtx: kotlin.coroutines.CoroutineContext = config?.let { ComicImageRoute(it) }
+                    ?: kotlin.coroutines.EmptyCoroutineContext
+                val invokeSec: suspend () -> Unit = {
+                    invokePanelGenerator(
+                        secInput, chapter.artStyle, refs, bindings, secTarget, firstBase.seed?.plus(17L),
+                        regionEdit = null, onGenerated = { generated ->
+                            if (generated.canonicalFile != secTarget.canonicalFile) generated.copyTo(secTarget, overwrite = true)
+                        }
+                    )
+                }
+                if (secRouteCtx === kotlin.coroutines.EmptyCoroutineContext) invokeSec() else withContext(secRouteCtx) { invokeSec() }
+                if (secTarget.isFile && ComicExporter.isDecodableImage(secTarget)) {
+                    firstBase.copy(secondaryImagePath = secTarget.absolutePath)
+                } else {
+                    runCatching { secTarget.delete() }
+                    firstBase
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                java.util.logging.Logger.getLogger("ComicGenerationPipeline")
+                    .warning("复合分镜副格图生成失败（panel=${firstBase.id}），保留主图：${err.message}")
+                firstBase
+            }
+        } else {
+            firstBase
+        }
         if (gate == null || first.status != ComicPanelStatus.READY) return first
         val comparison = if (visual.bible?.compareVisionReferences == true && profile != null)
             bindings.reviewReferences(first.imagePath) else emptyList()

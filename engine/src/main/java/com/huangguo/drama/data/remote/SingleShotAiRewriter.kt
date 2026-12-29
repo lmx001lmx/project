@@ -25,6 +25,10 @@ import kotlinx.coroutines.delay
 import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.WebtoonActionBeat
+import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonEyeLine
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
@@ -91,7 +95,13 @@ data class ShotRewriteContext(
     val visualStyle: String = "",
     val relationshipContext: String = "",
     val characterVoiceContext: String = "",
-    val sceneAnchorHint: String = ""
+    val sceneAnchorHint: String = "",
+    val actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE,
+    val eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
+    val poseTemplateTag: String = "",
+    val compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
+    val gutterTransition: WebtoonGutterTransition = WebtoonGutterTransition.DEFAULT,
+    val tensionArcGuidance: String = ""
 )
 
 /**
@@ -479,12 +489,36 @@ class SingleShotAiRewriter(
             val characterSection = context.characterNotes.trim().takeIf { it.isNotEmpty() }?.let {
                 "\n角色设定与一致性备注：\n$it"
             }.orEmpty() + relationshipSection + voiceSection + sceneAnchorSection
+            val directorLocks = buildList {
+                if (context.actionBeat != WebtoonActionBeat.NONE) {
+                    add("- 动作节拍：${context.actionBeat.label}（${context.actionBeat.promptDirective}）")
+                }
+                if (context.eyeLine != WebtoonEyeLine.NONE) {
+                    add("- 视线引导：${context.eyeLine.label}（${context.eyeLine.promptDirective}）")
+                }
+                if (context.poseTemplateTag.isNotBlank()) {
+                    add("- 姿势构图锚点：${context.poseTemplateTag.trim()}（改写时须保留对应姿态张力，勿改为站桩对话）")
+                }
+                if (context.compositeLayout != WebtoonCompositeLayout.NONE) {
+                    add("- 复合分格排版：${context.compositeLayout.label}（${context.compositeLayout.promptDirective}）")
+                }
+                if (context.gutterTransition != WebtoonGutterTransition.DEFAULT) {
+                    add("- 格间转场：${context.gutterTransition.label}（留白倍率 ${context.gutterTransition.heightMultiplier}x）")
+                }
+                val arcHint = context.tensionArcGuidance.trim()
+                if (arcHint.isNotEmpty()) {
+                    add("- 张力阶梯约束：$arcHint")
+                }
+            }
+            val directorSection = if (directorLocks.isNotEmpty()) {
+                "\n\n【当前分镜 V2 导演锁定约束（改写不得冲掉以下构图与节奏）】\n${directorLocks.joinToString("\n")}"
+            } else ""
 
             return """
                 作品：《${context.projectTitle.ifBlank { "未命名项目" }}》
                 章节：${context.episodeTitle.ifBlank { "当前章节" }}
                 画幅：${ComicAspectRatio.fromRatio(context.aspectRatio).displayName}
-                画风：${context.visualStyle.ifBlank { "沿用相邻分格的风格" }}$characterSection
+                画风：${context.visualStyle.ifBlank { "沿用相邻分格的风格" }}$characterSection$directorSection
 
                 【上下文连戏参考】
                 $prevBlock
@@ -608,11 +642,19 @@ class SingleShotAiRewriter(
             val prevBlock = context.previousShot?.let { formatShotBlock("上一镜（承接前情）", it) } ?: "上一镜：无"
             val currentBlock = formatShotBlock("待扩写的原关键拍子", context.currentShot)
             val nextBlock = context.nextShot?.let { formatShotBlock("下一镜（衔接去向）", it) } ?: "下一镜：无"
+            val directorNote = buildList {
+                if (context.actionBeat != WebtoonActionBeat.NONE) add("动作节拍=${context.actionBeat.label}")
+                if (context.eyeLine != WebtoonEyeLine.NONE) add("视线=${context.eyeLine.label}")
+                if (context.poseTemplateTag.isNotBlank()) add("姿势锚点=${context.poseTemplateTag.trim()}")
+                if (context.compositeLayout != WebtoonCompositeLayout.NONE) add("复合排版=${context.compositeLayout.label}")
+                if (context.gutterTransition != WebtoonGutterTransition.DEFAULT) add("转场=${context.gutterTransition.label}")
+                if (context.tensionArcGuidance.isNotBlank()) add("张力约束=${context.tensionArcGuidance.trim()}")
+            }.takeIf { it.isNotEmpty() }?.let { "\n导演 V2 锁定上下文：${it.joinToString("；")}" }.orEmpty()
             val customNote = customInstruction.trim().takeIf { it.isNotEmpty() }?.let { "\n补充要求：$it" }.orEmpty()
             return """
                 作品：《${context.projectTitle.ifBlank { "未命名项目" }}》 | 章节：${context.episodeTitle.ifBlank { "当前章节" }}
                 画幅：${ComicAspectRatio.fromRatio(context.aspectRatio).displayName} | 画风：${context.visualStyle.ifBlank { "韩漫顶通厚涂" }}
-                ${context.characterNotes.trim().takeIf { it.isNotEmpty() }?.let { "出场角色：$it" }.orEmpty()}
+                ${context.characterNotes.trim().takeIf { it.isNotEmpty() }?.let { "出场角色：$it" }.orEmpty()}$directorNote
 
                 $prevBlock
 

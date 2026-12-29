@@ -40,6 +40,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.data.WebtoonLightingPreset
@@ -223,9 +225,27 @@ internal fun BatchSceneDirectorDialog(
         chainPreviousKeyframe: Boolean?,
         applyWardrobeProgression: Boolean,
         includeUndressing: Boolean
-    ) -> Unit)? = null
+    ) -> Unit)? = null,
+    lockedShotIds: Set<String> = emptySet()
 ) {
     val ordered = remember(targetShots) { targetShots.sortedBy { it.shotIndex } }
+    val editableShots = remember(ordered, lockedShotIds) { ordered.filter { it.id !in lockedShotIds } }
+    val skippedLockedShots = remember(ordered, lockedShotIds) { ordered.filter { it.id in lockedShotIds } }
+    val affectedPreviewText = remember(editableShots) {
+        if (editableShots.isEmpty()) "无（当前所选镜头均已锁定）"
+        else {
+            val head = editableShots.take(16).joinToString("、") { "#${it.shotIndex}" }
+            if (editableShots.size > 16) "$head …等 ${editableShots.size} 镜" else "$head（共 ${editableShots.size} 镜）"
+        }
+    }
+    val skippedPreviewText = remember(skippedLockedShots) {
+        if (skippedLockedShots.isEmpty()) ""
+        else {
+            val head = skippedLockedShots.take(8).joinToString("、") { "#${it.shotIndex}" }
+            val tail = if (skippedLockedShots.size > 8) " 等" else ""
+            "将跳过已锁定 ${skippedLockedShots.size} 镜：$head$tail"
+        }
+    }
     val firstShot = ordered.firstOrNull()
     var copyFromFirst by remember(ordered) { mutableStateOf(false) }
     var selectedLighting by remember { mutableStateOf<WebtoonLightingPreset?>(null) }
@@ -255,10 +275,32 @@ internal fun BatchSceneDirectorDialog(
             ) {
                 if (firstShot != null) {
                     Text(
-                        text = "范围：镜 #${firstShot.shotIndex} ～ 镜 #${ordered.last().shotIndex}（已锁定分镜将自动跳过）",
+                        text = "范围：镜 #${firstShot.shotIndex} ～ 镜 #${ordered.last().shotIndex}",
                         color = HuangguoColors.TextMuted,
                         fontSize = 12.sp
                     )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.05f))
+                            .border(0.5.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "受影响镜号：$affectedPreviewText",
+                            fontSize = 11.5.sp,
+                            color = if (editableShots.isEmpty()) Color(0xFFFF8A80) else HuangguoColors.MangoGold
+                        )
+                        if (skippedPreviewText.isNotEmpty()) {
+                            Text(
+                                text = skippedPreviewText,
+                                fontSize = 10.5.sp,
+                                color = HuangguoColors.TextMuted
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -344,7 +386,7 @@ internal fun BatchSceneDirectorDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !busy && ordered.isNotEmpty(),
+                enabled = !busy && editableShots.isNotEmpty(),
                 onClick = {
                     val undressHandler = onApplyWithUndressing
                     if (undressHandler != null) {
@@ -443,12 +485,29 @@ internal fun WebtoonPoseTemplatePickerDialog(
     busy: Boolean,
     onDismiss: () -> Unit,
     onApplyTemplate: (WebtoonPoseTemplate) -> Unit,
-    onDeleteTemplate: ((WebtoonPoseTemplate) -> Unit)? = null
+    onDeleteTemplate: ((WebtoonPoseTemplate) -> Unit)? = null,
+    onApplyTemplateWithPreprocessor: ((WebtoonPoseTemplate, com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor) -> Unit)? = null,
+    onApplyTemplateWithOptions: ((WebtoonPoseTemplate, com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor, Boolean) -> Unit)? = null,
+    onRenameTemplate: ((WebtoonPoseTemplate, String, String) -> Unit)? = null
 ) {
     var templates by remember { mutableStateOf<List<WebtoonPoseTemplate>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var refreshKey by remember { mutableStateOf(0) }
     var selectedCategory by remember { mutableStateOf("全部") }
+    var selectedPreprocessor by remember { mutableStateOf(com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor.OPENPOSE) }
+    var poseImageOnly by remember { mutableStateOf(false) }
+    var previewTemplate by remember { mutableStateOf<WebtoonPoseTemplate?>(null) }
+    var editingTemplate by remember { mutableStateOf<WebtoonPoseTemplate?>(null) }
+    var editNameDraft by remember { mutableStateOf("") }
+    var editTagDraft by remember { mutableStateOf("") }
+
+    fun applySelected(tpl: WebtoonPoseTemplate) {
+        when {
+            onApplyTemplateWithOptions != null -> onApplyTemplateWithOptions(tpl, selectedPreprocessor, poseImageOnly)
+            onApplyTemplateWithPreprocessor != null -> onApplyTemplateWithPreprocessor(tpl, selectedPreprocessor)
+            else -> onApplyTemplate(tpl)
+        }
+    }
 
     LaunchedEffect(refreshKey) {
         loading = true
@@ -479,6 +538,36 @@ internal fun WebtoonPoseTemplatePickerDialog(
                     val categories = remember(templates) {
                         listOf("全部") + templates.map { it.categoryTag }.filter { it.isNotBlank() }.distinct()
                     }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("预处理器", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                        listOf(
+                            com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor.OPENPOSE to "OpenPose",
+                            com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor.DEPTH to "Depth",
+                            com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor.LINEART to "Lineart",
+                            com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor.CANNY to "Canny"
+                        ).forEach { (prep, label) ->
+                            ChipButton(label = label, selected = selectedPreprocessor == prep) {
+                                selectedPreprocessor = prep
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("仅挂姿势图（不覆写机位/格高/双人站位）", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                            Text("适合仅参考骨架轮廓，保留本镜已有导演设定", fontSize = 10.sp, color = HuangguoColors.TextMuted)
+                        }
+                        Switch(checked = poseImageOnly, onCheckedChange = { poseImageOnly = it })
+                    }
                     if (categories.size > 2) {
                         Row(
                             modifier = Modifier
@@ -501,7 +590,7 @@ internal fun WebtoonPoseTemplatePickerDialog(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color.White.copy(alpha = 0.05f))
                                 .border(0.5.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
-                                .clickable(enabled = !busy) { onApplyTemplate(tpl) }
+                                .clickable(enabled = !busy) { applySelected(tpl) }
                                 .padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -510,6 +599,7 @@ internal fun WebtoonPoseTemplatePickerDialog(
                                     .size(56.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(Color(0xFF1A1920))
+                                    .clickable { previewTemplate = tpl }
                             ) {
                                 AsyncImage(
                                     model = File(tpl.imagePath),
@@ -535,6 +625,16 @@ internal fun WebtoonPoseTemplatePickerDialog(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (onRenameTemplate != null) {
+                                TextButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        editingTemplate = tpl
+                                        editNameDraft = tpl.name
+                                        editTagDraft = tpl.categoryTag
+                                    }
+                                ) { Text("改", fontSize = 11.sp) }
+                            }
                             if (onDeleteTemplate != null) {
                                 TextButton(
                                     enabled = !busy,
@@ -546,7 +646,7 @@ internal fun WebtoonPoseTemplatePickerDialog(
                             }
                             TextButton(
                                 enabled = !busy,
-                                onClick = { onApplyTemplate(tpl) }
+                                onClick = { applySelected(tpl) }
                             ) { Text("套用", fontSize = 12.sp) }
                         }
                     }
@@ -558,4 +658,98 @@ internal fun WebtoonPoseTemplatePickerDialog(
             TextButton(enabled = !busy, onClick = onDismiss) { Text("关闭") }
         }
     )
+
+    previewTemplate?.let { tpl ->
+        Dialog(
+            onDismissRequest = { previewTemplate = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF14131A))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "${tpl.name} · ${tpl.categoryTag}",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                AsyncImage(
+                    model = File(tpl.imagePath),
+                    contentDescription = tpl.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 240.dp, max = 460.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black)
+                )
+                Text(
+                    text = "${tpl.cameraAngle.label} · ${tpl.panelRhythm.shortBadge} · ${tpl.twoShotStaging.label}",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 11.5.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TextButton(onClick = { previewTemplate = null }) { Text("关闭预览") }
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            previewTemplate = null
+                            applySelected(tpl)
+                        }
+                    ) { Text(if (poseImageOnly) "仅挂此姿势图" else "套用此模板", color = HuangguoColors.MangoGold) }
+                }
+            }
+        }
+    }
+
+    editingTemplate?.let { tpl ->
+        AlertDialog(
+            onDismissRequest = { editingTemplate = null },
+            title = { Text("编辑姿势模板", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = editNameDraft,
+                        onValueChange = { editNameDraft = it },
+                        label = { Text("模板名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editTagDraft,
+                        onValueChange = { editTagDraft = it },
+                        label = { Text("分类标签（如：壁咚、俯身压制）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && editNameDraft.trim().isNotEmpty(),
+                    onClick = {
+                        val cleanName = editNameDraft.trim()
+                        val cleanTag = editTagDraft.trim().ifBlank { "通用构图" }
+                        onRenameTemplate?.invoke(tpl, cleanName, cleanTag)
+                        templates = templates.map {
+                            if (it.id == tpl.id) it.copy(name = cleanName, categoryTag = cleanTag) else it
+                        }
+                        editingTemplate = null
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingTemplate = null }) { Text("取消") }
+            }
+        )
+    }
 }

@@ -98,7 +98,9 @@ data class SidecarExportBundle(
     val filmPlansJson: String? = null,
     val comicChapters: List<ComicChapter> = emptyList(),
     val comicBible: ComicBibleState? = null,
-    val comicProductionSettings: ComicProductionSettings? = null
+    val comicProductionSettings: ComicProductionSettings? = null,
+    val webtoonRelationshipsJson: String? = null,
+    val webtoonPoseTemplatesJson: String? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -120,7 +122,8 @@ data class SidecarExportBundle(
             characterVariantsJson.isNullOrBlank() &&
             projectArcJson.isNullOrBlank() &&
             shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank() && comicChapters.isEmpty() &&
-            comicBible == null && comicProductionSettings == null
+            comicBible == null && comicProductionSettings == null &&
+            webtoonRelationshipsJson.isNullOrBlank() && webtoonPoseTemplatesJson.isNullOrBlank()
 }
 
 /**
@@ -155,7 +158,9 @@ data class SidecarRestorePayload(
     val filmPlansJson: String? = null,
     val comicChapters: List<ComicChapter> = emptyList(),
     val comicBible: ComicBibleState? = null,
-    val comicProductionSettings: ComicProductionSettings? = null
+    val comicProductionSettings: ComicProductionSettings? = null,
+    val webtoonRelationshipsJson: String? = null,
+    val webtoonPoseTemplatesJson: String? = null
 ) {
     fun isEmpty(): Boolean =
         glossaryJson.isNullOrBlank() &&
@@ -180,7 +185,8 @@ data class SidecarRestorePayload(
             characterVariantsJson.isNullOrBlank() &&
             projectArcJson.isNullOrBlank() &&
             shotSfxMixJson.isNullOrBlank() && filmPlansJson.isNullOrBlank() && comicChapters.isEmpty() &&
-            comicBible == null && comicProductionSettings == null
+            comicBible == null && comicProductionSettings == null &&
+            webtoonRelationshipsJson.isNullOrBlank() && webtoonPoseTemplatesJson.isNullOrBlank()
 }
 
 @Serializable
@@ -213,7 +219,9 @@ data class PortableArchiveSidecarManifest(
     val shotSfxMixEntryPath: String? = null,
     val comicChaptersEntryPath: String? = null,
     val comicBibleEntryPath: String? = null,
-    val comicProductionSettingsEntryPath: String? = null
+    val comicProductionSettingsEntryPath: String? = null,
+    val webtoonRelationshipsEntryPath: String? = null,
+    val webtoonPoseTemplatesEntryPath: String? = null
 )
 
 @Serializable
@@ -269,6 +277,8 @@ object ProjectBackupManager {
     private const val ARCHIVE_SIDECAR_PROJECT_LIFECYCLE_ENTRY = "sidecar/project_lifecycle.json"
     private const val ARCHIVE_SIDECAR_CHARACTER_VARIANTS_ENTRY = "sidecar/character_variants.json"
     private const val ARCHIVE_SIDECAR_PROJECT_ARC_ENTRY = "sidecar/project_arcs.json"
+    private const val ARCHIVE_SIDECAR_WEBTOON_RELATIONSHIPS_ENTRY = "sidecar/webtoon_relationships.json"
+    private const val ARCHIVE_SIDECAR_WEBTOON_POSE_TEMPLATES_ENTRY = "sidecar/webtoon_pose_templates.json"
     private const val FILM_PLANS_ENTRY = "sidecar/film_timelines.json"
     private const val COMIC_CHAPTERS_ENTRY = "sidecar/comic_chapters.json"
     private const val COMIC_BIBLE_ENTRY = "sidecar/comic_bible.json"
@@ -619,6 +629,8 @@ object ProjectBackupManager {
         var characterVariantsEntryPath: String? = null
         var projectArcEntryPath: String? = null
         var shotSfxMixEntryPath: String? = null
+        var webtoonRelationshipsEntryPath: String? = null
+        var webtoonPoseTemplatesEntryPath: String? = null
 
         if (sidecar != null && !sidecar.isEmpty()) {
             // 1. Glossary JSON + intro/outro video assets
@@ -820,6 +832,29 @@ object ProjectBackupManager {
                 shotSfxMixEntryPath = ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY
                 sidecarTextEntriesToPack[ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY] = rawShotSfxMix
             }
+            // 21. Webtoon cross-chapter relationship cards & proposals
+            val rawWebtoonRel = sidecar.webtoonRelationshipsJson?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawWebtoonRel != null) {
+                webtoonRelationshipsEntryPath = ARCHIVE_SIDECAR_WEBTOON_RELATIONSHIPS_ENTRY
+                sidecarTextEntriesToPack[ARCHIVE_SIDECAR_WEBTOON_RELATIONSHIPS_ENTRY] = rawWebtoonRel
+            }
+            // 22. Webtoon pose templates (with packed template reference images)
+            val rawPoseTemplates = sidecar.webtoonPoseTemplatesJson?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawPoseTemplates != null) {
+                val decodedTemplates = runCatching {
+                    backupJson.decodeFromString<List<WebtoonPoseTemplate>>(rawPoseTemplates)
+                }.getOrDefault(emptyList())
+                if (decodedTemplates.isNotEmpty()) {
+                    val rewritten = decodedTemplates.map { tpl ->
+                        val packedImg = tpl.imagePath.takeIf { it.isNotBlank() }?.let { path ->
+                            packLocalAsset(path, "pose_templates")
+                        }.orEmpty()
+                        tpl.copy(imagePath = packedImg)
+                    }
+                    webtoonPoseTemplatesEntryPath = ARCHIVE_SIDECAR_WEBTOON_POSE_TEMPLATES_ENTRY
+                    sidecarTextEntriesToPack[ARCHIVE_SIDECAR_WEBTOON_POSE_TEMPLATES_ENTRY] = backupJson.encodeToString(rewritten)
+                }
+            }
         }
 
         val sidecarManifest = PortableArchiveSidecarManifest(
@@ -849,7 +884,9 @@ object ProjectBackupManager {
             shotSfxMixEntryPath = shotSfxMixEntryPath,
             comicChaptersEntryPath = COMIC_CHAPTERS_ENTRY.takeIf { it in sidecarTextEntriesToPack },
             comicBibleEntryPath = COMIC_BIBLE_ENTRY.takeIf { it in sidecarTextEntriesToPack },
-            comicProductionSettingsEntryPath = COMIC_SETTINGS_ENTRY.takeIf { it in sidecarTextEntriesToPack }
+            comicProductionSettingsEntryPath = COMIC_SETTINGS_ENTRY.takeIf { it in sidecarTextEntriesToPack },
+            webtoonRelationshipsEntryPath = webtoonRelationshipsEntryPath,
+            webtoonPoseTemplatesEntryPath = webtoonPoseTemplatesEntryPath
         )
 
         val normalizedProject = project.copy(
@@ -1144,6 +1181,8 @@ object ProjectBackupManager {
                             normalizedName == ARCHIVE_SIDECAR_PROJECT_LIFECYCLE_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_CHARACTER_VARIANTS_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_PROJECT_ARC_ENTRY ||
+                            normalizedName == ARCHIVE_SIDECAR_WEBTOON_RELATIONSHIPS_ENTRY ||
+                            normalizedName == ARCHIVE_SIDECAR_WEBTOON_POSE_TEMPLATES_ENTRY ||
                             normalizedName == ARCHIVE_SIDECAR_SHOT_SFX_MIX_ENTRY ||
                             normalizedName == FILM_PLANS_ENTRY ||
                             normalizedName == COMIC_CHAPTERS_ENTRY ||
@@ -1611,6 +1650,49 @@ object ProjectBackupManager {
                 )
             }
 
+            val rawWebtoonRelText = readManifestSidecarJsonOrInline(
+                manifestField = parsedSidecarManifest.webtoonRelationshipsEntryPath,
+                defaultEntryPath = ARCHIVE_SIDECAR_WEBTOON_RELATIONSHIPS_ENTRY
+            )
+            val restoredWebtoonRelationshipsJson = rawWebtoonRelText?.let { rawText ->
+                val decoded = backupJson.decodeFromString<ProjectWebtoonScriptState>(rawText)
+                fun remapProp(p: RelationshipUpdateProposal) = p.copy(
+                    projectId = remapResult.newProjectId,
+                    characterAId = remapResult.characterIdMap[p.characterAId] ?: p.characterAId,
+                    characterBId = remapResult.characterIdMap[p.characterBId] ?: p.characterBId
+                )
+                backupJson.encodeToString(
+                    decoded.copy(
+                        projectId = remapResult.newProjectId,
+                        relationships = decoded.relationships.map { card ->
+                            card.copy(
+                                projectId = remapResult.newProjectId,
+                                characterAId = remapResult.characterIdMap[card.characterAId] ?: card.characterAId,
+                                characterBId = remapResult.characterIdMap[card.characterBId] ?: card.characterBId
+                            )
+                        },
+                        pendingProposals = decoded.pendingProposals.map(::remapProp),
+                        archivedProposals = decoded.archivedProposals.map(::remapProp)
+                    )
+                )
+            }
+
+            val rawPoseTemplatesText = readManifestSidecarJsonOrInline(
+                manifestField = parsedSidecarManifest.webtoonPoseTemplatesEntryPath,
+                defaultEntryPath = ARCHIVE_SIDECAR_WEBTOON_POSE_TEMPLATES_ENTRY
+            )
+            val restoredWebtoonPoseTemplatesJson = rawPoseTemplatesText?.let { rawText ->
+                val decoded = backupJson.decodeFromString<List<WebtoonPoseTemplate>>(rawText)
+                val remapped = decoded.mapNotNull { tpl ->
+                    val restoredPath = tpl.imagePath.takeIf { it.isNotBlank() }?.let { restoreAssetPath(it) }.orEmpty()
+                    if (restoredPath.isBlank()) null else tpl.copy(
+                        projectId = remapResult.newProjectId,
+                        imagePath = restoredPath
+                    )
+                }
+                if (remapped.isEmpty()) null else backupJson.encodeToString(remapped)
+            }
+
             val comicEntry = parsedSidecarManifest.comicChaptersEntryPath
             val comicText = extractedSidecarTexts[COMIC_CHAPTERS_ENTRY]
             require(if (comicEntry == null) comicText == null else comicEntry == COMIC_CHAPTERS_ENTRY &&
@@ -1671,7 +1753,9 @@ object ProjectBackupManager {
                 lifecycleRecordJson = restoredLifecycleRecordJson,
                 characterVariantsJson = restoredCharacterVariantsJson,
                 projectArcJson = restoredProjectArcJson,
-                shotSfxMixJson = restoredShotSfxMixJson
+                shotSfxMixJson = restoredShotSfxMixJson,
+                webtoonRelationshipsJson = restoredWebtoonRelationshipsJson,
+                webtoonPoseTemplatesJson = restoredWebtoonPoseTemplatesJson
             )
         }
 

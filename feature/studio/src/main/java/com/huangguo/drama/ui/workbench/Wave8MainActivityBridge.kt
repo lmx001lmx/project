@@ -44,6 +44,13 @@ import com.huangguo.drama.data.applyWebtoonPoseTemplate
 import com.huangguo.drama.data.batchApplyShotDirection
 import com.huangguo.drama.data.deleteWebtoonPoseTemplate
 import com.huangguo.drama.data.listWebtoonPoseTemplates
+import com.huangguo.drama.data.updateWebtoonPoseTemplateMeta
+import com.huangguo.drama.data.ShotImageSettings
+import com.huangguo.drama.data.WebtoonTensionArcPreset
+import com.huangguo.drama.domain.model.WebtoonActionBeat
+import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonEyeLine
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import com.huangguo.drama.data.quickUpdateShotWebtoonPreview
 import com.huangguo.drama.data.saveShotAsWebtoonPoseTemplate
 import com.huangguo.drama.data.selectChapterLightingPreset
@@ -253,7 +260,12 @@ fun buildStudioWave8Actions(
         }
     },
     onLoadPoseTemplates = {
-        withContext(Dispatchers.IO) { runCatchingCancellable { repo.listWebtoonPoseTemplates() } }
+        withContext(Dispatchers.IO) {
+            runCatchingCancellable {
+                val activeProjectId = allShotsProvider().firstOrNull()?.projectId.orEmpty()
+                repo.listWebtoonPoseTemplates(activeProjectId)
+            }
+        }
     },
     onSavePoseTemplate = { shotId, name, tag ->
         withContext(Dispatchers.IO) { repo.saveShotAsWebtoonPoseTemplate(shotId, name, tag) }
@@ -261,8 +273,23 @@ fun buildStudioWave8Actions(
     onApplyPoseTemplate = { shotId, templateId ->
         withContext(Dispatchers.IO) { repo.applyWebtoonPoseTemplate(shotId, templateId) }
     },
+    onApplyPoseTemplateWithPreprocessor = { shotId, templateId, preprocessor ->
+        withContext(Dispatchers.IO) { repo.applyWebtoonPoseTemplate(shotId, templateId, preprocessor) }
+    },
+    onApplyPoseTemplateWithOptions = { shotId, templateId, preprocessor, poseImageOnly ->
+        withContext(Dispatchers.IO) { repo.applyWebtoonPoseTemplate(shotId, templateId, preprocessor, poseImageOnly) }
+    },
+    onRenamePoseTemplate = { templateId, newName, newCategoryTag ->
+        withContext(Dispatchers.IO) {
+            val activeProjectId = allShotsProvider().firstOrNull()?.projectId.orEmpty()
+            repo.updateWebtoonPoseTemplateMeta(templateId, newName, newCategoryTag, activeProjectId)
+        }
+    },
     onDeletePoseTemplate = { templateId ->
-        withContext(Dispatchers.IO) { repo.deleteWebtoonPoseTemplate(templateId) }
+        withContext(Dispatchers.IO) {
+            val activeProjectId = allShotsProvider().firstOrNull()?.projectId.orEmpty()
+            repo.deleteWebtoonPoseTemplate(templateId, activeProjectId)
+        }
     },
     onBatchRefineShotFaces = { shotIds ->
         withContext(Dispatchers.IO) { repo.batchRefineShotFaceDetails(shotIds) }
@@ -386,10 +413,20 @@ fun Wave8StudioModalHost(
         val relationshipContextState = remember(project.id, targetShot.id) { mutableStateOf("") }
         val voiceContextState = remember(project.id, targetShot.id) { mutableStateOf("") }
         val sceneAnchorState = remember(project.id, targetShot.id) { mutableStateOf("") }
+        val shotSettingsState = remember(project.id, targetShot.id) { mutableStateOf<ShotImageSettings?>(null) }
+        val tensionArcGuidanceState = remember(project.id, targetShot.id) { mutableStateOf("") }
         LaunchedEffect(project.id, targetShot.id) {
-            relationshipContextState.value = runCatching {
-                formatRelationshipCardsForPrompt(repo.getProjectWebtoonScriptState(project.id).relationships)
-            }.getOrDefault("")
+            val scriptState = runCatching { repo.getProjectWebtoonScriptState(project.id) }.getOrNull()
+            relationshipContextState.value = scriptState?.relationships?.let {
+                formatRelationshipCardsForPrompt(it)
+            }.orEmpty()
+            tensionArcGuidanceState.value = scriptState?.tensionArcPreset
+                ?.takeIf { it != WebtoonTensionArcPreset.AUTO }
+                ?.let { "${it.label}：${it.promptGuidance}" }
+                .orEmpty()
+            shotSettingsState.value = runCatching {
+                repo.loadChapterDirectionSettings(targetShot.episodeId)[targetShot.id]
+            }.getOrNull()
             voiceContextState.value = runCatching {
                 val profiles = repo.loadCharacterContinuityProfiles(project.id).associateBy { it.characterId }
                 DialogueProofreader.formatCharacterVoiceFingerprintsForPrompt(
@@ -404,6 +441,7 @@ fun Wave8StudioModalHost(
                     .orEmpty()
             }.getOrDefault("")
         }
+        val curSettings = shotSettingsState.value
         val rewriteContext = ShotRewriteContext(
             projectTitle = project.title,
             aspectRatio = project.aspectRatio,
@@ -415,7 +453,13 @@ fun Wave8StudioModalHost(
             characterNotes = characters.filter { it.id in targetShot.characterIds }.joinToString("；") { "${it.name}：${it.appearancePrompt}" },
             relationshipContext = relationshipContextState.value,
             characterVoiceContext = voiceContextState.value,
-            sceneAnchorHint = sceneAnchorState.value
+            sceneAnchorHint = sceneAnchorState.value,
+            actionBeat = curSettings?.actionBeat ?: WebtoonActionBeat.NONE,
+            eyeLine = curSettings?.eyeLine ?: WebtoonEyeLine.NONE,
+            poseTemplateTag = curSettings?.poseTemplateTag.orEmpty(),
+            compositeLayout = curSettings?.compositeLayout ?: WebtoonCompositeLayout.NONE,
+            gutterTransition = curSettings?.gutterTransition ?: WebtoonGutterTransition.DEFAULT,
+            tensionArcGuidance = tensionArcGuidanceState.value
         )
         // Dispose the proposal and its generation scope when any source changes.
         androidx.compose.runtime.key(rewriteContext, llmConfig) {

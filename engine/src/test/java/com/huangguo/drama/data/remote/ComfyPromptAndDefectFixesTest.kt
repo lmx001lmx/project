@@ -86,6 +86,54 @@ class ComfyPromptAndDefectFixesTest {
     }
 
     @Test
+    fun danbooruTagCompiler_stripsRawChinese_gatesLightCensor_resolvesConflicts_andInfersDualAnchors() {
+        val (posUncensored, negUncensored) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
+            modelName = "waiNSFWIllustrious_v140.safetensors",
+            cleanPositive = "suit jacket, 两人壁咚抓床单，锁骨高光与指印，迷离半睁眼，内衣/半褪状态，水汽热气，过肩窥视视角",
+            cleanNegative = "穿回外衣, 完整西装",
+            includeLightCensoring = false
+        )
+        // 1) 不再把纯中文长句塞进 CLIP 77-Token 窗口
+        assertFalse(posUncensored.contains("两人壁咚"))
+        assertFalse(posUncensored.contains("锁骨高光"))
+        assertFalse(negUncensored.contains("穿回外衣"))
+        // 2) 默认不硬注入 soft light censoring；正向残留冲突服饰词 suit jacket 被清洗
+        assertFalse(posUncensored.contains("soft light censoring"))
+        assertFalse(posUncensored.contains("suit jacket"))
+        assertTrue(negUncensored.contains("suit jacket"))
+        assertTrue(negUncensored.contains("fully clothed"))
+        // 3) 精确 1boy, 1girl 替代泛化 2people
+        assertTrue(posUncensored.contains("1boy"))
+        assertTrue(posUncensored.contains("1girl"))
+        assertFalse(posUncensored.contains("2people"))
+        // 4) 扩充后的顶通高频细节词生效
+        assertTrue(posUncensored.contains("gripping bedsheets"))
+        assertTrue(posUncensored.contains("collarbone"))
+        assertTrue(posUncensored.contains("handprint on skin"))
+        assertTrue(posUncensored.contains("half-closed eyes"))
+        assertTrue(posUncensored.contains("steam"))
+        assertTrue(posUncensored.contains("over-the-shoulder"))
+
+        // 开启 15+ 圣光开关后才注入 soft light censoring
+        val (posCensored, _) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
+            modelName = "waiNSFWIllustrious_v140.safetensors",
+            cleanPositive = "半褪内搭",
+            cleanNegative = "",
+            includeLightCensoring = true
+        )
+        assertTrue(posCensored.contains("soft light censoring"))
+
+        // 双女场景推导 2girls 而非 1boy, 1girl
+        val (posYuri, _) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
+            modelName = "autismmixSDXL_pony.safetensors",
+            cleanPositive = "双女壁咚，她说她紧张",
+            cleanNegative = ""
+        )
+        assertTrue(posYuri.contains("2girls"))
+        assertFalse(posYuri.contains("1boy"))
+    }
+
+    @Test
     fun comfyUiSizing_mapsToOptimalSdxlBucketsWithoutTouchingOtherProviders() {
         val comfyCfg = ImageModelConfig(providerType = ImageProviderType.COMFYUI, modelName = "waiIllustrious")
         assertEquals("768x1344", modelCompatibleImageSize(comfyCfg, "720x1280"))

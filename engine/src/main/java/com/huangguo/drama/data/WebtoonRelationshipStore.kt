@@ -1,5 +1,6 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.data.local.ProjectSidecarRegistry
 import com.huangguo.drama.domain.model.ChapterContinuityEvents
 import com.huangguo.drama.domain.model.ContinuityV2Category
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -84,7 +85,8 @@ data class ProjectWebtoonScriptState(
     val tensionArcPreset: WebtoonTensionArcPreset = WebtoonTensionArcPreset.AUTO,
     val relationships: List<WebtoonRelationshipCard> = emptyList(),
     val pendingProposals: List<RelationshipUpdateProposal> = emptyList(),
-    val autoLockProposals: Boolean = false
+    val autoLockProposals: Boolean = false,
+    val archivedProposals: List<RelationshipUpdateProposal> = emptyList()
 )
 
 private val relationshipJson = Json {
@@ -93,32 +95,66 @@ private val relationshipJson = Json {
     encodeDefaults = true
 }
 
-private const val RELATIONSHIP_DIR = "webtoon_relationships"
-private const val MAX_RELATIONSHIP_CARDS = 24
+internal const val RELATIONSHIP_DIR = "webtoon_relationships"
+private const val MAX_RELATIONSHIP_CARDS = 48
+private const val MAX_PENDING_PROPOSALS = 64
+private const val MAX_ARCHIVED_PROPOSALS = 200
 
-private fun DramaRepository.relationshipStateFile(projectId: String): File {
-    val safeId = projectId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "default" }
-    val dir = File(primarySidecarStoreDir(), RELATIONSHIP_DIR).apply { mkdirs() }
+internal fun sanitizeWebtoonRelationshipProjectId(projectId: String): String =
+    projectId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "default" }
+
+internal fun relationshipStateFile(baseDir: File, projectId: String): File {
+    val safeId = sanitizeWebtoonRelationshipProjectId(projectId)
+    val dir = File(baseDir, RELATIONSHIP_DIR)
     return File(dir, "$safeId.json")
 }
 
-internal fun readProjectWebtoonScriptState(file: File, projectId: String): ProjectWebtoonScriptState {
-    if (!file.exists()) return ProjectWebtoonScriptState(projectId = projectId)
-    return runCatching {
-        relationshipJson.decodeFromString<ProjectWebtoonScriptState>(file.readText(Charsets.UTF_8))
-    }.getOrDefault(ProjectWebtoonScriptState(projectId = projectId))
-}
+internal fun DramaRepository.relationshipStateFile(projectId: String): File =
+    relationshipStateFile(primarySidecarStoreDir(), projectId).also { it.parentFile?.mkdirs() }
+
+internal fun readProjectWebtoonScriptState(file: File, projectId: String): ProjectWebtoonScriptState =
+    ProjectSidecarRegistry.withCanonicalPathLock(file) {
+        if (!file.exists()) return@withCanonicalPathLock ProjectWebtoonScriptState(projectId = projectId)
+        try {
+            relationshipJson.decodeFromString<ProjectWebtoonScriptState>(file.readText(Charsets.UTF_8))
+        } catch (err: Exception) {
+            val bak = backupCorruptSidecarFile(file)
+            throw IllegalStateException("跨章关系状态文件损坏（已备份至 ${bak.name}）：${err.message}", err)
+        }
+    }
 
 internal fun writeProjectWebtoonScriptState(file: File, state: ProjectWebtoonScriptState) {
-    file.parentFile?.mkdirs()
-    val trimmed = state.copy(relationships = state.relationships.take(MAX_RELATIONSHIP_CARDS))
-    val tmp = File(file.parentFile, "${file.name}.tmp")
-    tmp.writeText(relationshipJson.encodeToString(trimmed), Charsets.UTF_8)
-    if (!tmp.renameTo(file)) {
-        tmp.copyTo(file, overwrite = true)
-        tmp.delete()
+    ProjectSidecarRegistry.withCanonicalPathLock(file) {
+        file.parentFile?.mkdirs()
+        val pendingKept = state.pendingProposals.take(MAX_PENDING_PROPOSALS)
+        val pendingOverflow = state.pendingProposals.drop(MAX_PENDING_PROPOSALS)
+        val mergedArchived = (pendingOverflow + state.archivedProposals)
+            .distinctBy { it.id }
+            .take(MAX_ARCHIVED_PROPOSALS)
+        val trimmed = state.copy(
+            relationships = state.relationships.take(MAX_RELATIONSHIP_CARDS),
+            pendingProposals = pendingKept,
+            archivedProposals = mergedArchived
+        )
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(relationshipJson.encodeToString(trimmed), Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            tmp.copyTo(file, overwrite = true)
+            tmp.delete()
+        }
     }
 }
+
+suspend fun DramaRepository.deleteProjectWebtoonScriptState(projectId: String): Boolean =
+    withContext(Dispatchers.IO) {
+        val file = relationshipStateFile(projectId)
+        ProjectSidecarRegistry.withCanonicalPathLock(file) {
+            val deleted = !file.exists() || file.delete()
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            if (tmp.exists()) runCatching { tmp.delete() }
+            deleted
+        }
+    }
 
 /**
  * 将双人关系状态卡格式化为剧本/单镜改写可用的强约束上下文块（不含任何敏感/禁用词）。
@@ -175,10 +211,12 @@ suspend fun DramaRepository.updateProjectTensionArcPreset(
     preset: WebtoonTensionArcPreset
 ): ProjectWebtoonScriptState = withContext(Dispatchers.IO) {
     val file = relationshipStateFile(projectId)
-    val current = readProjectWebtoonScriptState(file, projectId)
-    val updated = current.copy(tensionArcPreset = preset)
-    writeProjectWebtoonScriptState(file, updated)
-    updated
+    ProjectSidecarRegistry.withCanonicalPathLock(file) {
+        val current = readProjectWebtoonScriptState(file, projectId)
+        val updated = current.copy(tensionArcPreset = preset)
+        writeProjectWebtoonScriptState(file, updated)
+        updated
+    }
 }
 
 suspend fun DramaRepository.upsertWebtoonRelationshipCard(
@@ -186,21 +224,23 @@ suspend fun DramaRepository.upsertWebtoonRelationshipCard(
     card: WebtoonRelationshipCard
 ): List<WebtoonRelationshipCard> = withContext(Dispatchers.IO) {
     val file = relationshipStateFile(projectId)
-    val current = readProjectWebtoonScriptState(file, projectId)
-    val cleanCard = card.copy(
-        id = card.id.ifBlank { "rel_${UUID.randomUUID().toString().take(8)}" },
-        projectId = projectId,
-        characterAName = card.characterAName.trim(),
-        characterBName = card.characterBName.trim(),
-        addressAToB = card.addressAToB.trim(),
-        addressBToA = card.addressBToA.trim(),
-        crossedBoundariesNote = card.crossedBoundariesNote.trim(),
-        updatedAt = System.currentTimeMillis()
-    )
-    val remaining = current.relationships.filterNot { it.id == cleanCard.id }
-    val nextList = (listOf(cleanCard) + remaining).take(MAX_RELATIONSHIP_CARDS)
-    writeProjectWebtoonScriptState(file, current.copy(relationships = nextList))
-    nextList
+    ProjectSidecarRegistry.withCanonicalPathLock(file) {
+        val current = readProjectWebtoonScriptState(file, projectId)
+        val cleanCard = card.copy(
+            id = card.id.ifBlank { "rel_${UUID.randomUUID().toString().take(8)}" },
+            projectId = projectId,
+            characterAName = card.characterAName.trim(),
+            characterBName = card.characterBName.trim(),
+            addressAToB = card.addressAToB.trim(),
+            addressBToA = card.addressBToA.trim(),
+            crossedBoundariesNote = card.crossedBoundariesNote.trim(),
+            updatedAt = System.currentTimeMillis()
+        )
+        val remaining = current.relationships.filterNot { it.id == cleanCard.id }
+        val nextList = (listOf(cleanCard) + remaining).take(MAX_RELATIONSHIP_CARDS)
+        writeProjectWebtoonScriptState(file, current.copy(relationships = nextList))
+        nextList
+    }
 }
 
 suspend fun DramaRepository.deleteWebtoonRelationshipCard(
@@ -208,24 +248,31 @@ suspend fun DramaRepository.deleteWebtoonRelationshipCard(
     cardId: String
 ): List<WebtoonRelationshipCard> = withContext(Dispatchers.IO) {
     val file = relationshipStateFile(projectId)
-    val current = readProjectWebtoonScriptState(file, projectId)
-    val nextList = current.relationships.filterNot { it.id == cardId }
-    writeProjectWebtoonScriptState(file, current.copy(relationships = nextList))
-    nextList
+    ProjectSidecarRegistry.withCanonicalPathLock(file) {
+        val current = readProjectWebtoonScriptState(file, projectId)
+        val nextList = current.relationships.filterNot { it.id == cardId }
+        writeProjectWebtoonScriptState(file, current.copy(relationships = nextList))
+        nextList
+    }
 }
 
 suspend fun DramaRepository.appendRelationshipUpdateProposals(
     projectId: String,
     proposals: List<RelationshipUpdateProposal>
 ): List<RelationshipUpdateProposal> = withContext(Dispatchers.IO) {
-    if (proposals.isEmpty()) return@withContext getProjectWebtoonScriptState(projectId).pendingProposals
     val file = relationshipStateFile(projectId)
-    val current = readProjectWebtoonScriptState(file, projectId)
-    val existingKeys = current.pendingProposals.map { "${it.sourceEpisodeNumber}|${it.characterAName}|${it.characterBName}|${it.reason}" }.toSet()
-    val fresh = proposals.filter { "${it.sourceEpisodeNumber}|${it.characterAName}|${it.characterBName}|${it.reason}" !in existingKeys }
-    val merged = (fresh + current.pendingProposals).take(16)
-    writeProjectWebtoonScriptState(file, current.copy(pendingProposals = merged))
-    merged
+    if (proposals.isEmpty()) return@withContext readProjectWebtoonScriptState(file, projectId).pendingProposals
+    ProjectSidecarRegistry.withCanonicalPathLock(file) {
+        val current = readProjectWebtoonScriptState(file, projectId)
+        val existingKeys = current.pendingProposals.map { "${it.sourceEpisodeNumber}|${it.characterAName}|${it.characterBName}|${it.reason}" }.toSet()
+        val fresh = proposals.filter { "${it.sourceEpisodeNumber}|${it.characterAName}|${it.characterBName}|${it.reason}" !in existingKeys }
+        val combined = fresh + current.pendingProposals
+        val nextPending = combined.take(MAX_PENDING_PROPOSALS)
+        val overflow = combined.drop(MAX_PENDING_PROPOSALS)
+        val nextArchived = (overflow + current.archivedProposals).distinctBy { it.id }.take(MAX_ARCHIVED_PROPOSALS)
+        writeProjectWebtoonScriptState(file, current.copy(pendingProposals = nextPending, archivedProposals = nextArchived))
+        nextPending
+    }
 }
 
 suspend fun DramaRepository.acceptRelationshipProposal(
@@ -233,102 +280,28 @@ suspend fun DramaRepository.acceptRelationshipProposal(
     proposalId: String
 ): ProjectWebtoonScriptState = withContext(Dispatchers.IO) {
     val file = relationshipStateFile(projectId)
-    val current = readProjectWebtoonScriptState(file, projectId)
-    val proposal = current.pendingProposals.firstOrNull { it.id == proposalId } ?: return@withContext current
-    val matchIdx = current.relationships.indexOfFirst { card ->
-        (card.characterAName.equals(proposal.characterAName, true) && card.characterBName.equals(proposal.characterBName, true)) ||
-            (card.characterAName.equals(proposal.characterBName, true) && card.characterBName.equals(proposal.characterAName, true))
-    }
-    val updatedCards = if (matchIdx >= 0) {
-        val old = current.relationships[matchIdx]
-        val swapped = !old.characterAName.equals(proposal.characterAName, true)
-        val merged = old.copy(
-            intimacyStage = proposal.suggestedStage ?: old.intimacyStage,
-            powerDynamic = proposal.suggestedPowerDynamic ?: old.powerDynamic,
-            addressAToB = (if (swapped) proposal.suggestedAddressBToA else proposal.suggestedAddressAToB).ifBlank { old.addressAToB },
-            addressBToA = (if (swapped) proposal.suggestedAddressAToB else proposal.suggestedAddressBToA).ifBlank { old.addressBToA },
-            crossedBoundariesNote = listOf(old.crossedBoundariesNote.trim(), "第${proposal.sourceEpisodeNumber}话：${proposal.reason}")
-                .filter { it.isNotBlank() }.distinct().joinToString("；").take(160),
-            updatedAt = System.currentTimeMillis()
-        )
-        current.relationships.toMutableList().apply { set(matchIdx, merged) }
-    } else {
-        listOf(
-            WebtoonRelationshipCard(
-                projectId = projectId,
-                characterAId = proposal.characterAId,
-                characterAName = proposal.characterAName,
-                characterBId = proposal.characterBId,
-                characterBName = proposal.characterBName,
-                intimacyStage = proposal.suggestedStage ?: RelationshipIntimacyStage.AMBIGUOUS_HEAT,
-                powerDynamic = proposal.suggestedPowerDynamic ?: RelationshipPowerDynamic.EQUAL,
-                addressAToB = proposal.suggestedAddressAToB,
-                addressBToA = proposal.suggestedAddressBToA,
-                crossedBoundariesNote = "第${proposal.sourceEpisodeNumber}话：${proposal.reason}"
-            )
-        ) + current.relationships
-    }.take(MAX_RELATIONSHIP_CARDS)
-    val nextState = current.copy(
-        relationships = updatedCards,
-        pendingProposals = current.pendingProposals.filterNot { it.id == proposalId }
-    )
-    writeProjectWebtoonScriptState(file, nextState)
-    nextState
-}
-
-suspend fun DramaRepository.updateProjectAutoLockRelationships(
-    projectId: String,
-    enabled: Boolean
-): ProjectWebtoonScriptState = withContext(Dispatchers.IO) {
-    val file = relationshipStateFile(projectId)
-    val current = readProjectWebtoonScriptState(file, projectId)
-    val updated = current.copy(autoLockProposals = enabled)
-    writeProjectWebtoonScriptState(file, updated)
-    updated
-}
-
-/**
- * 批量连载模式下自动锁死高置信度关系更新提案（仅单调升级亲密阶段、写入明确称呼变化，绝不倒退）。
- */
-suspend fun DramaRepository.autoApplyHighConfidenceProposals(
-    projectId: String,
-    proposals: List<RelationshipUpdateProposal>
-): ProjectWebtoonScriptState = withContext(Dispatchers.IO) {
-    val file = relationshipStateFile(projectId)
-    var current = readProjectWebtoonScriptState(file, projectId)
-    if (proposals.isEmpty()) return@withContext current
-    val cards = current.relationships.toMutableList()
-    val leftovers = mutableListOf<RelationshipUpdateProposal>()
-    for (proposal in proposals) {
-        val hasAddressChange = proposal.suggestedAddressAToB.isNotBlank() || proposal.suggestedAddressBToA.isNotBlank()
-        val matchIdx = cards.indexOfFirst { card ->
+    ProjectSidecarRegistry.withCanonicalPathLock(file) {
+        val current = readProjectWebtoonScriptState(file, projectId)
+        val proposal = current.pendingProposals.firstOrNull { it.id == proposalId } ?: return@withCanonicalPathLock current
+        val matchIdx = current.relationships.indexOfFirst { card ->
             (card.characterAName.equals(proposal.characterAName, true) && card.characterBName.equals(proposal.characterBName, true)) ||
                 (card.characterAName.equals(proposal.characterBName, true) && card.characterBName.equals(proposal.characterAName, true))
         }
-        val isMonotonicUpgrade = proposal.suggestedStage != null &&
-            (matchIdx < 0 || proposal.suggestedStage.ordinal > cards[matchIdx].intimacyStage.ordinal)
-        if (!hasAddressChange && !isMonotonicUpgrade) {
-            leftovers += proposal
-            continue
-        }
-        if (matchIdx >= 0) {
-            val old = cards[matchIdx]
+        val updatedCards = if (matchIdx >= 0) {
+            val old = current.relationships[matchIdx]
             val swapped = !old.characterAName.equals(proposal.characterAName, true)
-            val nextStage = if (proposal.suggestedStage != null && proposal.suggestedStage.ordinal > old.intimacyStage.ordinal) {
-                proposal.suggestedStage
-            } else old.intimacyStage
-            cards[matchIdx] = old.copy(
-                intimacyStage = nextStage,
+            val merged = old.copy(
+                intimacyStage = proposal.suggestedStage ?: old.intimacyStage,
                 powerDynamic = proposal.suggestedPowerDynamic ?: old.powerDynamic,
                 addressAToB = (if (swapped) proposal.suggestedAddressBToA else proposal.suggestedAddressAToB).ifBlank { old.addressAToB },
                 addressBToA = (if (swapped) proposal.suggestedAddressAToB else proposal.suggestedAddressBToA).ifBlank { old.addressBToA },
-                crossedBoundariesNote = listOf(old.crossedBoundariesNote.trim(), "第${proposal.sourceEpisodeNumber}话(自动)：${proposal.reason}")
+                crossedBoundariesNote = listOf(old.crossedBoundariesNote.trim(), "第${proposal.sourceEpisodeNumber}话：${proposal.reason}")
                     .filter { it.isNotBlank() }.distinct().joinToString("；").take(160),
                 updatedAt = System.currentTimeMillis()
             )
+            current.relationships.toMutableList().apply { set(matchIdx, merged) }
         } else {
-            cards.add(
-                0,
+            listOf(
                 WebtoonRelationshipCard(
                     projectId = projectId,
                     characterAId = proposal.characterAId,
@@ -339,19 +312,103 @@ suspend fun DramaRepository.autoApplyHighConfidenceProposals(
                     powerDynamic = proposal.suggestedPowerDynamic ?: RelationshipPowerDynamic.EQUAL,
                     addressAToB = proposal.suggestedAddressAToB,
                     addressBToA = proposal.suggestedAddressBToA,
-                    crossedBoundariesNote = "第${proposal.sourceEpisodeNumber}话(自动)：${proposal.reason}"
+                    crossedBoundariesNote = "第${proposal.sourceEpisodeNumber}话：${proposal.reason}"
                 )
-            )
-        }
+            ) + current.relationships
+        }.take(MAX_RELATIONSHIP_CARDS)
+        val nextState = current.copy(
+            relationships = updatedCards,
+            pendingProposals = current.pendingProposals.filterNot { it.id == proposalId }
+        )
+        writeProjectWebtoonScriptState(file, nextState)
+        nextState
     }
-    val existingKeys = current.pendingProposals.map { "${it.sourceEpisodeNumber}|${it.characterAName}|${it.characterBName}|${it.reason}" }.toSet()
-    val freshLeftovers = leftovers.filter { "${it.sourceEpisodeNumber}|${it.characterAName}|${it.characterBName}|${it.reason}" !in existingKeys }
-    current = current.copy(
-        relationships = cards.take(MAX_RELATIONSHIP_CARDS),
-        pendingProposals = (freshLeftovers + current.pendingProposals).take(16)
-    )
-    writeProjectWebtoonScriptState(file, current)
-    current
+}
+
+suspend fun DramaRepository.updateProjectAutoLockRelationships(
+    projectId: String,
+    enabled: Boolean
+): ProjectWebtoonScriptState = withContext(Dispatchers.IO) {
+    val file = relationshipStateFile(projectId)
+    ProjectSidecarRegistry.withCanonicalPathLock(file) {
+        val current = readProjectWebtoonScriptState(file, projectId)
+        val updated = current.copy(autoLockProposals = enabled)
+        writeProjectWebtoonScriptState(file, updated)
+        updated
+    }
+}
+
+/**
+ * 批量连载模式下自动锁死高置信度关系更新提案（仅单调升级亲密阶段、写入明确称呼变化，绝不倒退）。
+ */
+suspend fun DramaRepository.autoApplyHighConfidenceProposals(
+    projectId: String,
+    proposals: List<RelationshipUpdateProposal>
+): ProjectWebtoonScriptState = withContext(Dispatchers.IO) {
+    val file = relationshipStateFile(projectId)
+    ProjectSidecarRegistry.withCanonicalPathLock(file) {
+        var current = readProjectWebtoonScriptState(file, projectId)
+        if (proposals.isEmpty()) return@withCanonicalPathLock current
+        val cards = current.relationships.toMutableList()
+        val leftovers = mutableListOf<RelationshipUpdateProposal>()
+        for (proposal in proposals) {
+            val hasAddressChange = proposal.suggestedAddressAToB.isNotBlank() || proposal.suggestedAddressBToA.isNotBlank()
+            val matchIdx = cards.indexOfFirst { card ->
+                (card.characterAName.equals(proposal.characterAName, true) && card.characterBName.equals(proposal.characterBName, true)) ||
+                    (card.characterAName.equals(proposal.characterBName, true) && card.characterBName.equals(proposal.characterAName, true))
+            }
+            val isMonotonicUpgrade = proposal.suggestedStage != null &&
+                (matchIdx < 0 || proposal.suggestedStage.ordinal > cards[matchIdx].intimacyStage.ordinal)
+            if (!hasAddressChange && !isMonotonicUpgrade) {
+                leftovers += proposal
+                continue
+            }
+            if (matchIdx >= 0) {
+                val old = cards[matchIdx]
+                val swapped = !old.characterAName.equals(proposal.characterAName, true)
+                val nextStage = if (proposal.suggestedStage != null && proposal.suggestedStage.ordinal > old.intimacyStage.ordinal) {
+                    proposal.suggestedStage
+                } else old.intimacyStage
+                cards[matchIdx] = old.copy(
+                    intimacyStage = nextStage,
+                    powerDynamic = proposal.suggestedPowerDynamic ?: old.powerDynamic,
+                    addressAToB = (if (swapped) proposal.suggestedAddressBToA else proposal.suggestedAddressAToB).ifBlank { old.addressAToB },
+                    addressBToA = (if (swapped) proposal.suggestedAddressAToB else proposal.suggestedAddressBToA).ifBlank { old.addressBToA },
+                    crossedBoundariesNote = listOf(old.crossedBoundariesNote.trim(), "第${proposal.sourceEpisodeNumber}话(自动)：${proposal.reason}")
+                        .filter { it.isNotBlank() }.distinct().joinToString("；").take(160),
+                    updatedAt = System.currentTimeMillis()
+                )
+            } else {
+                cards.add(
+                    0,
+                    WebtoonRelationshipCard(
+                        projectId = projectId,
+                        characterAId = proposal.characterAId,
+                        characterAName = proposal.characterAName,
+                        characterBId = proposal.characterBId,
+                        characterBName = proposal.characterBName,
+                        intimacyStage = proposal.suggestedStage ?: RelationshipIntimacyStage.AMBIGUOUS_HEAT,
+                        powerDynamic = proposal.suggestedPowerDynamic ?: RelationshipPowerDynamic.EQUAL,
+                        addressAToB = proposal.suggestedAddressAToB,
+                        addressBToA = proposal.suggestedAddressBToA,
+                        crossedBoundariesNote = "第${proposal.sourceEpisodeNumber}话(自动)：${proposal.reason}"
+                    )
+                )
+            }
+        }
+        val existingKeys = current.pendingProposals.map { "${it.sourceEpisodeNumber}|${it.characterAName}|${it.characterBName}|${it.reason}" }.toSet()
+        val freshLeftovers = leftovers.filter { "${it.sourceEpisodeNumber}|${it.characterAName}|${it.characterBName}|${it.reason}" !in existingKeys }
+        val combinedPending = freshLeftovers + current.pendingProposals
+        current = current.copy(
+            relationships = cards.take(MAX_RELATIONSHIP_CARDS),
+            pendingProposals = combinedPending.take(MAX_PENDING_PROPOSALS),
+            archivedProposals = (combinedPending.drop(MAX_PENDING_PROPOSALS) + current.archivedProposals)
+                .distinctBy { it.id }
+                .take(MAX_ARCHIVED_PROPOSALS)
+        )
+        writeProjectWebtoonScriptState(file, current)
+        current
+    }
 }
 
 suspend fun DramaRepository.dismissRelationshipProposal(
@@ -359,10 +416,18 @@ suspend fun DramaRepository.dismissRelationshipProposal(
     proposalId: String
 ): ProjectWebtoonScriptState = withContext(Dispatchers.IO) {
     val file = relationshipStateFile(projectId)
-    val current = readProjectWebtoonScriptState(file, projectId)
-    val nextState = current.copy(pendingProposals = current.pendingProposals.filterNot { it.id == proposalId })
-    writeProjectWebtoonScriptState(file, nextState)
-    nextState
+    ProjectSidecarRegistry.withCanonicalPathLock(file) {
+        val current = readProjectWebtoonScriptState(file, projectId)
+        val dismissed = current.pendingProposals.firstOrNull { it.id == proposalId }
+        val nextState = current.copy(
+            pendingProposals = current.pendingProposals.filterNot { it.id == proposalId },
+            archivedProposals = (listOfNotNull(dismissed) + current.archivedProposals)
+                .distinctBy { it.id }
+                .take(MAX_ARCHIVED_PROPOSALS)
+        )
+        writeProjectWebtoonScriptState(file, nextState)
+        nextState
+    }
 }
 
 /**

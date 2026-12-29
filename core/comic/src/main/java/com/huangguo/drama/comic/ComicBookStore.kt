@@ -1617,6 +1617,9 @@ class ComicBookStore(
             if (panel.renderedPath.isNotBlank()) {
                 protectedCanonicalPaths += canonicalPathOrRaw(panel.renderedPath)
             }
+            if (panel.secondaryImagePath.isNotBlank()) {
+                protectedCanonicalPaths += canonicalPathOrRaw(panel.secondaryImagePath)
+            }
             panel.candidates.forEach { cand ->
                 if (cand.imagePath.isNotBlank()) {
                     protectedCanonicalPaths += canonicalPathOrRaw(cand.imagePath)

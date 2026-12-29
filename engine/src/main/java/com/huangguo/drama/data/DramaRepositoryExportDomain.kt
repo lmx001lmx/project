@@ -442,6 +442,19 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
             .firstOrNull { it.arcs.isNotEmpty() }
             ?.let { repoJson.encodeToString(it) }
 
+        val webtoonRelationshipsJson = sidecarCandidateDirs
+            .map { dir -> relationshipStateFile(dir, projectId) }
+            .firstOrNull { it.isFile }
+            ?.let { file -> readProjectWebtoonScriptState(file, projectId) }
+            ?.let { repoJson.encodeToString(it) }
+
+        val webtoonPoseTemplatesJson = sidecarCandidateDirs
+            .flatMap { dir -> listOf(poseTemplateManifestFile(dir, projectId)) }
+            .firstOrNull { it.isFile }
+            ?.let { file -> readPoseTemplateList(file) }
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { repoJson.encodeToString(it) }
+
         val comics = comicBookStore
         SidecarExportBundle(
             comicChapters = comics.archiveChapters(projectId),
@@ -463,7 +476,9 @@ internal suspend fun DramaRepository.exportPortableProjectArchiveImpl(
             modelRoutingJson = modelRoutingJson,
             lifecycleRecordJson = lifecycleRecordJson,
             characterVariantsJson = characterVariantsJson,
-            projectArcJson = projectArcJson
+            projectArcJson = projectArcJson,
+            webtoonRelationshipsJson = webtoonRelationshipsJson,
+            webtoonPoseTemplatesJson = webtoonPoseTemplatesJson
         )
     }
 
@@ -1067,6 +1082,48 @@ suspend fun DramaRepository.restoreImportedSidecar(
             if (decoded.arcs.isNotEmpty()) {
                 withContext(Dispatchers.IO) {
                     ProjectArcStore(sidecarRootDir).saveArcConfig(decoded.copy(projectId = newProjectId))
+                }
+            }
+        }
+
+    // 18. Restore imported webtoon relationship cards & proposals
+    sidecar.webtoonRelationshipsJson
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { rawRel ->
+            val decoded = repoJson.decodeFromString<ProjectWebtoonScriptState>(rawRel)
+            withContext(Dispatchers.IO) {
+                writeProjectWebtoonScriptState(
+                    relationshipStateFile(newProjectId),
+                    decoded.copy(projectId = newProjectId)
+                )
+            }
+        }
+
+    // 19. Restore imported webtoon pose templates (copying images into project-scoped images/)
+    sidecar.webtoonPoseTemplatesJson
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { rawTemplates ->
+            val decoded = repoJson.decodeFromString<List<WebtoonPoseTemplate>>(rawTemplates)
+            if (decoded.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    val targetImagesDir = poseTemplateImagesDir(primarySidecarStoreDir(), newProjectId).apply { mkdirs() }
+                    val restored = decoded.mapNotNull { tpl ->
+                        val src = File(tpl.imagePath)
+                        if (!src.isFile || src.length() <= 0L) return@mapNotNull null
+                        val ext = src.extension.lowercase().ifBlank { "png" }
+                        val safeTplId = tpl.id.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "pose_${UUID.randomUUID().toString().take(8)}" }
+                        val dest = File(targetImagesDir, "$safeTplId.$ext")
+                        src.copyTo(dest, overwrite = true)
+                        tpl.copy(projectId = newProjectId, imagePath = dest.absolutePath)
+                    }
+                    if (restored.isNotEmpty()) {
+                        writePoseTemplateList(
+                            poseTemplateManifestFile(primarySidecarStoreDir(), newProjectId),
+                            restored
+                        )
+                    }
                 }
             }
         }

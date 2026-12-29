@@ -1031,7 +1031,9 @@ class ImageGenerationService(
             cleanPositive = strippedPositive,
             cleanNegative = strippedNegative,
             structuredPositiveTags = panelCtx?.structuredDirectorTags.orEmpty(),
-            structuredNegativeTags = panelCtx?.structuredDirectorNegatives.orEmpty()
+            structuredNegativeTags = panelCtx?.structuredDirectorNegatives.orEmpty(),
+            includeLightCensoring = config.comfyUi.includeLightCensoringTags,
+            characterNames = panelCtx?.characterNames.orEmpty()
         )
         val compiled = ComfyUiWorkflowBuilder.compile(
             ComfyUiPromptRequest(

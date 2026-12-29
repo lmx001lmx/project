@@ -834,6 +834,9 @@ object ComicPublishPreflightChecker {
             val aspectMismatchPanels = mutableListOf<Int>()
             val bubbleOverflowPanels = mutableListOf<Int>()
             val bubbleCollisionPanels = mutableListOf<Int>()
+            val missingSecondaryPanels = mutableListOf<Int>()
+            val invalidSecondaryPanels = mutableListOf<Int>()
+            val secondaryAspectMismatchPanels = mutableListOf<Int>()
             ch.panels.sortedBy { it.panelIndex }.forEach { panel ->
                 val file = panel.imagePath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile }
                 if (file != null) {
@@ -847,6 +850,39 @@ object ComicPublishPreflightChecker {
                         val actualRatio = w.toFloat() / h.toFloat()
                         if (expectedRatio > 0f && abs(actualRatio - expectedRatio) / expectedRatio > 0.35f) {
                             aspectMismatchPanels += panel.panelIndex + 1
+                        }
+                    }
+                }
+                val activeComposite = panel.compositeLayout?.takeIf {
+                    it != com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE
+                }
+                if (activeComposite != null) {
+                    val secPath = panel.secondaryImagePath.trim()
+                    if (secPath.isEmpty()) {
+                        missingSecondaryPanels += panel.panelIndex + 1
+                    } else {
+                        val secFile = File(secPath)
+                        if (!secFile.isFile || !ComicExporter.isDecodableImage(secFile)) {
+                            invalidSecondaryPanels += panel.panelIndex + 1
+                        } else {
+                            val secDims = probeImageDimensions(secFile)
+                            if (secDims != null) {
+                                val (sw, sh) = secDims
+                                val secRatio = sw.toFloat() / sh.toFloat()
+                                val targetRatio = when (activeComposite) {
+                                    com.huangguo.drama.domain.model.WebtoonCompositeLayout.INSET_BOTTOM_RIGHT,
+                                    com.huangguo.drama.domain.model.WebtoonCompositeLayout.INSET_BOTTOM_LEFT ->
+                                        (panel.aspect.aspectRatio * (0.36f / 0.30f))
+                                    com.huangguo.drama.domain.model.WebtoonCompositeLayout.SPLIT_VERTICAL_LR ->
+                                        panel.aspect.aspectRatio * 0.5f
+                                    com.huangguo.drama.domain.model.WebtoonCompositeLayout.DIAGONAL_SPLIT_LR ->
+                                        panel.aspect.aspectRatio
+                                    com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE -> panel.aspect.aspectRatio
+                                }
+                                if (targetRatio > 0f && abs(secRatio - targetRatio) / targetRatio > 0.50f) {
+                                    secondaryAspectMismatchPanels += panel.panelIndex + 1
+                                }
+                            }
                         }
                     }
                 }
@@ -905,6 +941,27 @@ object ComicPublishPreflightChecker {
                     ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
                     "BUBBLE_COLLISION",
                     "第 ${ch.chapterNumber} 话有 ${bubbleCollisionPanels.size} 格存在多个气泡位置过近可能重叠（如第 ${bubbleCollisionPanels.take(3).joinToString("、")} 格）"
+                )
+            }
+            if (invalidSecondaryPanels.isNotEmpty()) {
+                findings += ComicPreflightFinding(
+                    ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.ERROR,
+                    "INVALID_SECONDARY_IMAGE",
+                    "第 ${ch.chapterNumber} 话有 ${invalidSecondaryPanels.size} 格复合副格图缺失或无法解码（如第 ${invalidSecondaryPanels.take(3).joinToString("、")} 格）"
+                )
+            }
+            if (missingSecondaryPanels.isNotEmpty()) {
+                findings += ComicPreflightFinding(
+                    ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
+                    "MISSING_SECONDARY_IMAGE",
+                    "第 ${ch.chapterNumber} 话有 ${missingSecondaryPanels.size} 格复合分镜尚未绑定副格图（如第 ${missingSecondaryPanels.take(3).joinToString("、")} 格），导出时将绘制占位框"
+                )
+            }
+            if (secondaryAspectMismatchPanels.isNotEmpty()) {
+                findings += ComicPreflightFinding(
+                    ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
+                    "SECONDARY_ASPECT_MISMATCH",
+                    "第 ${ch.chapterNumber} 话有 ${secondaryAspectMismatchPanels.size} 格复合副格图宽高比与插格/分屏槽位偏差较大（如第 ${secondaryAspectMismatchPanels.take(3).joinToString("、")} 格），CenterCrop 裁切可能损失细节"
                 )
             }
             ch.fidelityReport?.let { fid ->
@@ -1143,9 +1200,23 @@ object ComicPublishExporter {
                 val rawEntryByPanelIndex = rawFiles.mapIndexed { panelPos, f ->
                     panelPos to "raw_panels/${f.name}"
                 }.toMap()
+                val secondaryEntryByPanelIndex = linkedMapOf<Int, String>()
+                ch.panels.sortedBy { it.panelIndex }.forEachIndexed { panelPos, panel ->
+                    val secPath = panel.secondaryImagePath.trim()
+                    if (secPath.isNotEmpty()) {
+                        val secFile = File(secPath)
+                        if (secFile.isFile && ComicExporter.isDecodableImage(secFile)) {
+                            val ext = secFile.extension.lowercase(Locale.ROOT).takeIf { isImageMediaName("x.$it") } ?: "png"
+                            val entryName = String.format(Locale.ROOT, "secondary_panels/sec_%s_p%03d.%s", seqTag, panelPos + 1, ext)
+                            addZipFileEntry(entries, entryName, secFile)
+                            secondaryEntryByPanelIndex[panelPos] = entryName
+                        }
+                    }
+                }
                 layeredChapters += ch.toLayeredExportDto(
                     rawEntryByPanelIndex = rawEntryByPanelIndex,
-                    pageEntryNames = pageEntryNames
+                    pageEntryNames = pageEntryNames,
+                    secondaryEntryByPanelIndex = secondaryEntryByPanelIndex
                 )
             }
             val metaBytes = bundleJson.encodeToString(
@@ -1698,6 +1769,7 @@ object ComicPublishExporter {
                     val importedRendered = rewritePath(panel.renderedPath, rawCh.id, mediaDir, requireImage = true) {
                         legacyExportsIncomplete = true
                     }
+                    val importedSecondary = rewritePath(panel.secondaryImagePath, rawCh.id, mediaDir, requireImage = true)
                     val importedHistory = panel.historyImagePaths.mapIndexedNotNull { index, path ->
                         rewritePath(path, rawCh.id, mediaDir, requireImage = true).takeIf { it.isNotBlank() }
                             ?.let { it to panel.historyStyles.getOrNull(index) }
@@ -1709,6 +1781,7 @@ object ComicPublishExporter {
                     panel.copy(
                         imagePath = importedImage,
                         renderedPath = importedRendered,
+                        secondaryImagePath = importedSecondary,
                         historyImagePaths = importedHistory.map { it.first },
                         historyStyles = importedHistory.map { it.second }.dropLastWhile { it == null },
                         candidates = importedCandidates,
@@ -1807,6 +1880,15 @@ object ComicPublishExporter {
         val pageIndex: Int = 0,
         val aspect: ComicPanelAspect = ComicPanelAspect.WIDE_16_9,
         val relativeRawFile: String = "",
+        val relativeSecondaryFile: String = "",
+        val gutterTransition: String? = null,
+        val gutterHeightMultiplier: Float = 1.0f,
+        val compositeLayout: String? = null,
+        val actionBeat: String? = null,
+        val eyeLine: String? = null,
+        val poseTemplateTag: String = "",
+        val lightingKey: String? = null,
+        val accentColorHint: String = "",
         val bubbles: List<ComicLayeredBubbleExport> = emptyList()
     )
 
@@ -1834,6 +1916,7 @@ object ComicPublishExporter {
         val format: ComicFormat = ComicFormat.WEBTOON_STRIP,
         val readingDirection: ComicReadingDirection = ComicReadingDirection.LTR,
         val defaultAspect: ComicPanelAspect = ComicPanelAspect.WIDE_16_9,
+        val layers: List<String> = listOf("raw_panels", "pages", "bubbles_and_chapters.json"),
         val relativePageFiles: List<String> = emptyList(),
         val panels: List<ComicLayeredPanelExport> = emptyList(),
         val pages: List<ComicLayeredPageExport> = emptyList()
@@ -1841,7 +1924,8 @@ object ComicPublishExporter {
 
     private fun ComicChapter.toLayeredExportDto(
         rawEntryByPanelIndex: Map<Int, String>,
-        pageEntryNames: List<String>
+        pageEntryNames: List<String>,
+        secondaryEntryByPanelIndex: Map<Int, String> = emptyMap()
     ): ComicLayeredChapterExport {
         val sortedPanels = panels.sortedBy { it.panelIndex }
         val exportedPanels = sortedPanels.mapIndexed { idx, panel ->
@@ -1851,6 +1935,15 @@ object ComicPublishExporter {
                 pageIndex = panel.pageIndex,
                 aspect = panel.aspect,
                 relativeRawFile = rawEntryByPanelIndex[idx].orEmpty(),
+                relativeSecondaryFile = secondaryEntryByPanelIndex[idx].orEmpty(),
+                gutterTransition = panel.gutterTransition?.name,
+                gutterHeightMultiplier = panel.gutterHeightMultiplier,
+                compositeLayout = panel.compositeLayout?.name,
+                actionBeat = panel.actionBeat.name.takeIf { it != "NONE" },
+                eyeLine = panel.eyeLine.name.takeIf { it != "NONE" },
+                poseTemplateTag = panel.poseTemplateTag,
+                lightingKey = panel.lightingKey?.name,
+                accentColorHint = panel.accentColorHint,
                 bubbles = panel.bubbles.map { bubble ->
                     ComicLayeredBubbleExport(
                         id = bubble.id,
@@ -1887,6 +1980,12 @@ object ComicPublishExporter {
         } else {
             emptyList()
         }
+        val layers = buildList {
+            add("raw_panels")
+            if (secondaryEntryByPanelIndex.isNotEmpty()) add("secondary_panels")
+            add("pages")
+            add("bubbles_and_chapters.json")
+        }
         return ComicLayeredChapterExport(
             chapterNumber = chapterNumber,
             parentChapterNumber = parentChapterNumber,
@@ -1896,6 +1995,7 @@ object ComicPublishExporter {
             format = format,
             readingDirection = readingDirection,
             defaultAspect = defaultAspect,
+            layers = layers,
             relativePageFiles = pageEntryNames,
             panels = exportedPanels,
             pages = exportedPages

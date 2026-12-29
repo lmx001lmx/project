@@ -319,5 +319,9 @@ object ToptoonScriptRules {
     const val COMIC_DIRECTOR_SCHEMA_HINT =
         """                      "gutter_transition": "DEFAULT|COMPACT|BREATHING_WHITE|SILENT_PAUSE_WHITE|FADE_TO_DARK|DARK_SOLID|FADE_FROM_DARK|SOFT_MIST_FLASHBACK（可选，控制本镜后留白与渐变转场带）",
                       "gutter_height_multiplier": 1.0,
-                      "composite_layout": "NONE|INSET_BOTTOM_RIGHT|INSET_BOTTOM_LEFT|SPLIT_VERTICAL_LR|DIAGONAL_SPLIT_LR（可选，画中画小插格/斜切对峙）","""
+                      "composite_layout": "NONE|INSET_BOTTOM_RIGHT|INSET_BOTTOM_LEFT|SPLIT_VERTICAL_LR|DIAGONAL_SPLIT_LR（可选，画中画小插格/斜切对峙）",
+                      "inset_focus_prompt": "画中画或对切副格聚焦描述（可选，用于独立副格生图）",
+                      "action_beat": "NONE|ANTICIPATION|CONTACT|PEAK|AFTERGLOW（可选，动作相位）",
+                      "eye_line": "NONE|LOOKING_LEFT|LOOKING_RIGHT|LOOKING_UP|LOOKING_DOWN|EYE_CONTACT_LOCKED|AVERTED_SHY（可选，视线引导）",
+                      "pose_template_tag": "姿势标签（如壁咚/背后环抱/俯身压制，可选）","""
 }

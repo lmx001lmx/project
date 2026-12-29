@@ -661,6 +661,60 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                         deleter(tpl.id).onSuccess { onStatusMessage("已删除姿势模板「${tpl.name}」") }
                     }
                 }
+            },
+            onApplyTemplateWithPreprocessor = wave8Actions.onApplyPoseTemplateWithPreprocessor?.let { applier ->
+                { tpl, prep ->
+                    poseBusy = true
+                    onWave8BusyChange(true)
+                    scope.launch {
+                        try {
+                            applier(shot.id, tpl.id, prep).fold(
+                                onSuccess = { msg ->
+                                    showPosePickerDialog = false
+                                    onStatusMessage(msg)
+                                },
+                                onFailure = { err ->
+                                    onStatusMessage("套用姿势模板失败：${err.message ?: "未知错误"}")
+                                }
+                            )
+                        } finally {
+                            poseBusy = false
+                            onWave8BusyChange(false)
+                        }
+                    }
+                }
+            },
+            onApplyTemplateWithOptions = wave8Actions.onApplyPoseTemplateWithOptions?.let { applier ->
+                { tpl, prep, poseImageOnly ->
+                    poseBusy = true
+                    onWave8BusyChange(true)
+                    scope.launch {
+                        try {
+                            applier(shot.id, tpl.id, prep, poseImageOnly).fold(
+                                onSuccess = { msg ->
+                                    showPosePickerDialog = false
+                                    onStatusMessage(msg)
+                                },
+                                onFailure = { err ->
+                                    onStatusMessage("套用姿势模板失败：${err.message ?: "未知错误"}")
+                                }
+                            )
+                        } finally {
+                            poseBusy = false
+                            onWave8BusyChange(false)
+                        }
+                    }
+                }
+            },
+            onRenameTemplate = wave8Actions.onRenamePoseTemplate?.let { renamer ->
+                { tpl, newName, newTag ->
+                    scope.launch {
+                        renamer(tpl.id, newName, newTag).fold(
+                            onSuccess = { updated -> onStatusMessage("已更新姿势模板「${updated.name}」（${updated.categoryTag}）") },
+                            onFailure = { err -> onStatusMessage("更新姿势模板失败：${err.message ?: "未知错误"}") }
+                        )
+                    }
+                }
             }
         )
     }
