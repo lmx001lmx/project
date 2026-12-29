@@ -137,7 +137,7 @@ private fun StoryboardWallTile(
     modifier: Modifier = Modifier
 ) {
     val hasKeyframe = shot.keyframeLocalPath.isNotBlank() && File(shot.keyframeLocalPath).exists()
-    val isBusy = shot.status == ShotStatus.GENERATING || shot.status == ShotStatus.QUEUED
+    val isBusy = shot.status == ShotStatus.QUEUED || shot.status == ShotStatus.SUBMITTING || shot.status == ShotStatus.POLLING || shot.status == ShotStatus.DOWNLOADING
     val isFailed = shot.status == ShotStatus.FAILED
     val borderColor = when {
         isSelected || isHighlighted -> HuangguoColors.MangoGold
@@ -297,7 +297,7 @@ internal fun StoryboardCompactShotRow(
     onClick: () -> Unit
 ) {
     val hasKeyframe = shot.keyframeLocalPath.isNotBlank() && File(shot.keyframeLocalPath).exists()
-    val isBusy = shot.status == ShotStatus.GENERATING || shot.status == ShotStatus.QUEUED
+    val isBusy = shot.status == ShotStatus.QUEUED || shot.status == ShotStatus.SUBMITTING || shot.status == ShotStatus.POLLING || shot.status == ShotStatus.DOWNLOADING
     val isFailed = shot.status == ShotStatus.FAILED
     val borderColor = when {
         isSelected || isHighlighted -> HuangguoColors.MangoGold
