@@ -61,7 +61,8 @@ class WebtoonEightDeepFixesTest {
         val lookahead = plan.planFor(1)?.lookaheadPropsOrCostumes.orEmpty()
         assertTrue(lookahead.contains("领带"))
         assertTrue(lookahead.contains("房卡"))
-        assertTrue(lookahead.contains("酒杯"))
+        assertTrue(lookahead.contains("离婚协议"))
+        assertTrue(lookahead.contains("红酒"))
     }
 
     @Test

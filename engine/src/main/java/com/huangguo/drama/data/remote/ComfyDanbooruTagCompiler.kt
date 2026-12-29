@@ -135,8 +135,12 @@ object ComfyDanbooruTagCompiler {
         for (raw in structuredNegativeTags) {
             raw.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }.forEach(matchedNegTags::add)
         }
+        val negLookupSource = buildList {
+            if (cleanNegative.isNotBlank()) add(cleanNegative)
+            if (structuredNegativeTags.isNotEmpty()) add(structuredNegativeTags.joinToString(", "))
+        }.joinToString(", ")
         for ((regex, tags) in NEGATIVE_CN_TO_EN) {
-            if (regex.containsMatchIn(cleanNegative)) {
+            if (regex.containsMatchIn(negLookupSource)) {
                 tags.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach(matchedNegTags::add)
             }
         }

@@ -1026,12 +1026,13 @@ object WebtoonRhythmAuditor {
                     s.panelRhythm == WebtoonPanelRhythm.FULL_BLEED_HERO ||
                     s.gutterTransition != WebtoonGutterTransition.DEFAULT
             }
-            val hookCueRegex = Regex("""[？?！!…]$|悬念|回头|门外|撞破|心跳|别走|停下|声音""")
+            val hookCueRegex = Regex("""[？?！!…]$|回头|门外|撞破|心跳|别走|停下|声音|反转|爆发|高潮""")
             val hasHookCue = tailTwo.any { sh ->
                 val s = settingsByShotId[sh.id] ?: ShotImageSettings()
+                val effectiveMood = sh.emotionMood.trim().takeUnless { it == "紧张悬念" || it == "沉静叙事" }.orEmpty()
                 s.actionBeat == WebtoonActionBeat.PEAK ||
                     s.actionBeat == WebtoonActionBeat.AFTERGLOW ||
-                    hookCueRegex.containsMatchIn("${sh.dialogue.trim()} ${sh.narration.trim()} ${sh.emotionMood}")
+                    hookCueRegex.containsMatchIn("${sh.dialogue.trim()} ${sh.narration.trim()} $effectiveMood")
             }
             if (!hasBigTailPanel && !hasHookCue) {
                 val firstTail = tailTwo.first()
