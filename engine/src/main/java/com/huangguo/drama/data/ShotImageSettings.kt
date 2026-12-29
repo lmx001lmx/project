@@ -5,6 +5,7 @@ import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicExporter
 import com.huangguo.drama.copyBounded
 import com.huangguo.drama.data.local.toDomain
+import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.IMAGE_LIMIT
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.Dispatchers
