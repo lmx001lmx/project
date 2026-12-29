@@ -331,69 +331,6 @@ internal fun StoryboardPipelineTab(
             dismissButton = { TextButton(onClick = { confirmUnlock = false }) { Text("取消") } }
         )
     }
-    if (showBatchSceneDirectorDialog && wave8Actions.onBatchApplySceneDirection != null && selectedEpisodeId.isNotBlank()) {
-        val batchTargets = remember(shots, filteredShots, wave8Selection) {
-            if (wave8Selection.selectedCount > 0) {
-                shots.filter { wave8Selection.isSelected(it.id) }
-            } else {
-                filteredShots
-            }
-        }
-        BatchSceneDirectorDialog(
-            targetShots = batchTargets,
-            busy = wave8Busy,
-            onDismiss = { showBatchSceneDirectorDialog = false },
-            onApply = { copyFromId, lighting, aspect, chainPrev, applyProgression ->
-                wave8Busy = true
-                scope.launch {
-                    try {
-                        wave8Actions.onBatchApplySceneDirection.invoke(
-                            selectedEpisodeId,
-                            batchTargets.map { it.id },
-                            copyFromId,
-                            lighting,
-                            aspect,
-                            chainPrev,
-                            applyProgression
-                        ).fold(
-                            onSuccess = { msg ->
-                                showBatchSceneDirectorDialog = false
-                                modelActions?.loadChapterDirections?.invoke(selectedEpisodeId)
-                                    ?.onSuccess { chapterDirections = it }
-                                onStatusMessage(msg)
-                            },
-                            onFailure = { err ->
-                                onStatusMessage(err.message ?: "同场批量导演配置失败")
-                            }
-                        )
-                    } finally {
-                        wave8Busy = false
-                    }
-                }
-            },
-            onBatchRefineFaces = wave8Actions.onBatchRefineShotFaces?.let { batchRefiner ->
-                {
-                    wave8Busy = true
-                    scope.launch {
-                        try {
-                            batchRefiner(batchTargets.map { it.id }).fold(
-                                onSuccess = { (ok, fail) ->
-                                    showBatchSceneDirectorDialog = false
-                                    onStatusMessage(
-                                        if (fail == 0) "批量修脸完成：成功精修 $ok 镜"
-                                        else "批量修脸完成：成功 $ok 镜，失败 $fail 镜"
-                                    )
-                                },
-                                onFailure = { err -> onStatusMessage(err.message ?: "批量修脸失败") }
-                            )
-                        } finally {
-                            wave8Busy = false
-                        }
-                    }
-                }
-            }
-        )
-    }
         val listState = rememberLazyListState()
     var highlightedShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var expandedPromptShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
@@ -462,6 +399,69 @@ internal fun StoryboardPipelineTab(
             quickFilter = reviewQuickFilter,
             sceneFilterId = reviewSceneFilterId,
             directions = chapterDirections
+        )
+    }
+    if (showBatchSceneDirectorDialog && wave8Actions.onBatchApplySceneDirection != null && selectedEpisodeId.isNotBlank()) {
+        val batchTargets = remember(shots, filteredShots, wave8Selection) {
+            if (wave8Selection.selectionCount > 0) {
+                shots.filter { wave8Selection.isSelected(it.id) }
+            } else {
+                filteredShots
+            }
+        }
+        BatchSceneDirectorDialog(
+            targetShots = batchTargets,
+            busy = wave8Busy,
+            onDismiss = { showBatchSceneDirectorDialog = false },
+            onApply = { copyFromId, lighting, aspect, chainPrev, applyProgression ->
+                wave8Busy = true
+                scope.launch {
+                    try {
+                        wave8Actions.onBatchApplySceneDirection.invoke(
+                            selectedEpisodeId,
+                            batchTargets.map { it.id },
+                            copyFromId,
+                            lighting,
+                            aspect,
+                            chainPrev,
+                            applyProgression
+                        ).fold(
+                            onSuccess = { msg ->
+                                showBatchSceneDirectorDialog = false
+                                modelActions?.loadChapterDirections?.invoke(selectedEpisodeId)
+                                    ?.onSuccess { chapterDirections = it }
+                                onStatusMessage(msg)
+                            },
+                            onFailure = { err ->
+                                onStatusMessage(err.message ?: "同场批量导演配置失败")
+                            }
+                        )
+                    } finally {
+                        wave8Busy = false
+                    }
+                }
+            },
+            onBatchRefineFaces = wave8Actions.onBatchRefineShotFaces?.let { batchRefiner ->
+                {
+                    wave8Busy = true
+                    scope.launch {
+                        try {
+                            batchRefiner(batchTargets.map { it.id }).fold(
+                                onSuccess = { (ok, fail) ->
+                                    showBatchSceneDirectorDialog = false
+                                    onStatusMessage(
+                                        if (fail == 0) "批量修脸完成：成功精修 $ok 镜"
+                                        else "批量修脸完成：成功 $ok 镜，失败 $fail 镜"
+                                    )
+                                },
+                                onFailure = { err -> onStatusMessage(err.message ?: "批量修脸失败") }
+                            )
+                        } finally {
+                            wave8Busy = false
+                        }
+                    }
+                }
+            }
         )
     }
     var viewMode by remember { mutableStateOf(StoryboardViewMode.WALL) }
@@ -836,7 +836,7 @@ internal fun StoryboardPipelineTab(
                         activeSceneFilterId = reviewSceneFilterId,
                         onSelectSceneFilterId = { reviewSceneFilterId = it },
                         canBatchDirector = wave8Actions.onBatchApplySceneDirection != null && chapterSettingsEnabled,
-                        selectedCount = wave8Selection.selectedCount,
+                        selectedCount = wave8Selection.selectionCount,
                         onOpenBatchDirector = { showBatchSceneDirectorDialog = true }
                     )
                 }

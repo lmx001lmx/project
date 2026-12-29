@@ -8,6 +8,7 @@ import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.data.remote.SingleShotAiRewriter
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -23,12 +24,15 @@ class ToptoonDualCharAndSlowMotionTest {
     private val project = DramaProject(
         id = "proj_1",
         title = "顶通测试",
+        genre = DramaGenre.DOMINEERING_CEO,
+        logline = "测试剧情",
         visualStyle = "韩国顶通半写实厚涂"
     )
     private val charA = CharacterAsset(
         id = "c_a",
         projectId = "proj_1",
         name = "陈墨",
+        roleTag = "男主",
         aliases = listOf("墨哥"),
         appearancePrompt = "黑发窄腰深邃眼眸",
         wardrobePrompt = "黑色修身西装"
@@ -37,6 +41,7 @@ class ToptoonDualCharAndSlowMotionTest {
         id = "c_b",
         projectId = "proj_1",
         name = "林栀",
+        roleTag = "女主",
         appearancePrompt = "酒红微卷长发白皙肌肤",
         wardrobePrompt = "米白真丝衬衫"
     )

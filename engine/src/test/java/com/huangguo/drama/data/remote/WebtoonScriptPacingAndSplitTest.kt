@@ -216,7 +216,7 @@ class WebtoonScriptPacingAndSplitTest {
 
     @Test
     fun dialogueProofreaderChecksExtraBubblesAndFlagsLongBubbles() {
-        val ep = Episode(id = "ep1", projectId = project.id, episodeNumber = 1, title = "测试话")
+        val ep = Episode(id = "ep1", projectId = project.id, episodeNumber = 1, title = "测试话", synopsis = "")
         val shot = StoryboardShot(
             id = "s1", episodeId = ep.id, projectId = project.id, shotIndex = 1,
             visualPrompt = "双人对视",
