@@ -52,7 +52,8 @@ object ComicBubblePlacement {
                 val pixels = IntArray(sample.width * sample.height)
                 sample.getPixels(pixels, 0, sample.width, 0, 0, sample.width, sample.height)
                 val density = detailMap(pixels, sample.width, sample.height)
-                result[panel.id] = place(panel.bubbles, width, height, faces, density)
+                val skin = skinToneMap(pixels, sample.width, sample.height)
+                result[panel.id] = place(panel.bubbles, width, height, faces, density, skin)
             } finally { sample.recycle() }
         }
         return result
@@ -90,10 +91,37 @@ object ComicBubblePlacement {
         return FloatArray(map.size) { map[it] / max(1, counts[it]) }
     }
 
+    /**
+     * 针对韩漫/顶通厚涂柔和肤质的简易肤色惩罚热力图：
+     * 避免原对比度避让算法误把光滑脸颊、肩颈与胸腹皮肤判为“低细节干净留白区”而贴上气泡。
+     */
+    internal fun skinToneMap(pixels: IntArray, w: Int, h: Int): FloatArray {
+        val map = FloatArray(GRID * GRID)
+        val counts = IntArray(map.size)
+        for (y in 0 until h) for (x in 0 until w) {
+            val p = pixels[y * w + x]
+            val r = (p shr 16) and 255
+            val g = (p shr 8) and 255
+            val b = p and 255
+            val delta = r - b
+            val isWarmSkin = r >= 145 && g >= 100 && b >= 75 && r > g && g >= b && delta in 18..110
+            val cell = (y * GRID / h) * GRID + x * GRID / w
+            if (isWarmSkin) map[cell] += 1f
+            counts[cell]++
+        }
+        return FloatArray(map.size) { map[it] / max(1, counts[it]) }
+    }
+
     /** Face boxes are normalized to the visible crop. Keep the real collision solver as final authority. */
-    fun place(bubbles: List<ComicSpeechBubble>, width: Float, height: Float, faces: List<PanelRectF>,
-              detail: FloatArray = FloatArray(GRID * GRID)): List<ComicSpeechBubble> {
-        require(width > 0 && height > 0 && detail.size == GRID * GRID)
+    fun place(
+        bubbles: List<ComicSpeechBubble>,
+        width: Float,
+        height: Float,
+        faces: List<PanelRectF>,
+        detail: FloatArray = FloatArray(GRID * GRID),
+        skinPenalty: FloatArray = FloatArray(GRID * GRID)
+    ): List<ComicSpeechBubble> {
+        require(width > 0 && height > 0 && detail.size == GRID * GRID && skinPenalty.size == GRID * GRID)
         val rects = ComicLayoutEngine.resolveBubbleRects(bubbles, width, height)
         fun normalized(r: PanelRectF) = PanelRectF(r.left / width, r.top / height, r.right / width, r.bottom / height)
         val occupied = bubbles.indices.filterNot { movable(bubbles[it]) }.map { normalized(rects[it]) }.toMutableList()
@@ -121,14 +149,16 @@ object ComicBubblePlacement {
                     if (overlap > 0f) cost += 50f + 100f * overlap
                 }
                 var busy = 0f
+                var skin = 0f
                 var cells = 0
                 for (cy in (rect.top * GRID).toInt().coerceAtLeast(0)..(rect.bottom * GRID).toInt().coerceAtMost(GRID - 1)) {
                     for (cx in (rect.left * GRID).toInt().coerceAtLeast(0)..(rect.right * GRID).toInt().coerceAtMost(GRID - 1)) {
                         busy += detail[cy * GRID + cx]
+                        skin += skinPenalty[cy * GRID + cx]
                         cells++
                     }
                 }
-                cost += 10f * busy / max(1, cells)
+                cost += 10f * busy / max(1, cells) + 24f * skin / max(1, cells)
                 if (cost < lowest) { best = rect; lowest = cost }
             }
             occupied += best

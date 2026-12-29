@@ -1022,12 +1022,18 @@ class ImageGenerationService(
         }
 
         val styleSnap = panelCtx?.styleSnapshot
+        val (strippedPositive, strippedNegative) = PromptCompiler.splitInlineNegativeForComfy(prompt, negativePrompt)
+        val (effectivePositive, effectiveNegative) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
+            modelName = config.modelName,
+            cleanPositive = strippedPositive,
+            cleanNegative = strippedNegative
+        )
         val compiled = ComfyUiWorkflowBuilder.compile(
             ComfyUiPromptRequest(
                 config = config.comfyUi,
                 modelName = config.modelName,
-                positivePrompt = prompt,
-                negativePrompt = negativePrompt,
+                positivePrompt = effectivePositive,
+                negativePrompt = effectiveNegative,
                 size = config.size,
                 seed = seed,
                 panelIndex = panelCtx?.panelIndex ?: 0,

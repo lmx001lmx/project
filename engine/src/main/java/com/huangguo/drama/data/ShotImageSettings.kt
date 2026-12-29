@@ -807,6 +807,70 @@ internal suspend fun DramaRepository.enrichWebtoonPanelsFromShotSettings(
     chapter.copy(panels = updatedPanels)
 }
 
+/**
+ * 为 AI 漫改主流程（ComicGenerationPipeline）统一提取分镜线保存的顶通导演增强约束，
+ * 防止「复合排版 / 场景陈设锚点 / 7 阶褪衣防穿回锁 / 微表情 / 机位 / 光影」只在 Studio 线生效而漫改线空转。
+ * 若分格无关联分镜或所有导演字段均为默认值，返回 null（保持原有 prompt 与缓存键不变）。
+ */
+internal suspend fun DramaRepository.readDirectorOverlayForComicPanel(
+    chapter: ComicChapter,
+    panel: com.huangguo.drama.comic.ComicPanel
+): Pair<String, String>? = withContext(Dispatchers.IO) {
+    val shotId = chapter.shotLinks[panel.id] ?: return@withContext null
+    val shot = dao.getShot(shotId)?.toDomain() ?: return@withContext null
+    val settings = runCatching { readShotImageSettings(shot) }.getOrNull() ?: return@withContext null
+    val sceneAnchor = if (shot.sceneId.isNotBlank() && continuityV2Store.hasSnapshot(chapter.projectId)) {
+        runCatching {
+            continuityV2Store.loadSnapshot(chapter.projectId)
+                .sceneSpatialAnchors.firstOrNull { it.sceneId == shot.sceneId }
+        }.getOrNull()
+    } else null
+    val positives = buildList {
+        if (settings.cameraAngle.promptDirective.isNotBlank()) add(settings.cameraAngle.promptDirective)
+        if (settings.povMode.promptDirective.isNotBlank()) add(settings.povMode.promptDirective)
+        if (settings.panelRhythm.promptDirective.isNotBlank()) add(settings.panelRhythm.promptDirective)
+        val effLayout = panel.compositeLayout ?: settings.compositeLayout
+        if (effLayout.promptDirective.isNotBlank()) {
+            val focus = settings.insetFocusPrompt.trim().takeIf { it.isNotEmpty() }?.let { "（副格聚焦：$it）" }.orEmpty()
+            add("${effLayout.promptDirective}$focus")
+        }
+        if (settings.twoShotStaging.promptDirective.isNotBlank()) add(settings.twoShotStaging.promptDirective)
+        if (settings.heightContrast.promptDirective.isNotBlank() && shot.characterIds.size >= 2) add(settings.heightContrast.promptDirective)
+        if (settings.microExpression.promptDirective.isNotBlank()) add(settings.microExpression.promptDirective)
+        if (settings.detailInsertFocus.promptDirective.isNotBlank()) add(settings.detailInsertFocus.promptDirective)
+        if (settings.triadLayering.promptDirective.isNotBlank()) add(settings.triadLayering.promptDirective)
+        if (settings.wardrobeState.promptDirective.isNotBlank()) {
+            val lockTag = if (settings.wardrobeState.suppressesBaseWardrobe) "（已清空基础服饰锚点，严禁画回原衣物）" else ""
+            add("${settings.wardrobeState.promptDirective}$lockTag")
+        }
+        if (settings.characterWardrobeStates.isNotEmpty()) {
+            val charNames = dao.getCharacters(chapter.projectId).associate { it.id to it.name }
+            settings.characterWardrobeStates.forEach { (cid, st) ->
+                if (st.promptDirective.isNotBlank()) {
+                    val cname = charNames[cid] ?: cid
+                    val lockTag = if (st.suppressesBaseWardrobe) "（严禁画回原衣物）" else ""
+                    add("${cname}：${st.promptDirective}$lockTag")
+                }
+            }
+        }
+        if (settings.lightingPreset.positiveDirective.isNotBlank()) add(settings.lightingPreset.positiveDirective)
+        sceneAnchor?.formatPromptHint()?.takeIf { it.isNotBlank() }?.let(this::add)
+        settings.sceneAnchorOverride.trim().takeIf { it.isNotEmpty() }?.let { add("本镜空间锚点覆盖：$it") }
+    }
+    val negatives = buildList {
+        if (settings.negativePreset.negativeTerms.isNotBlank()) add(settings.negativePreset.negativeTerms)
+        if (settings.detailInsertFocus.negativeDirective.isNotBlank()) add(settings.detailInsertFocus.negativeDirective)
+        if (settings.lightingPreset.antiDriftNegativeTokens.isNotBlank()) add(settings.lightingPreset.antiDriftNegativeTokens)
+        if (settings.wardrobeState.suppressesBaseWardrobe &&
+            settings.characterWardrobeStates.values.none { !it.suppressesBaseWardrobe }
+        ) {
+            add(settings.wardrobeState.antiReclothingNegativeTokens)
+        }
+    }.filter { it.isNotBlank() }
+    if (positives.isEmpty() && negatives.isEmpty()) return@withContext null
+    positives.joinToString("；") to negatives.joinToString(", ")
+}
+
 
 /**
  * 计算连续多镜的仪态/脱卸阶梯递进序列：

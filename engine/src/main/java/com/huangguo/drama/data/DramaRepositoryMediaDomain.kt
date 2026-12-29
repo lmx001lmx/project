@@ -130,7 +130,8 @@ internal suspend fun DramaRepository.prepareShotImage(
         compositeLayout = settings.compositeLayout,
         insetFocusPrompt = settings.insetFocusPrompt,
         sceneSpatialAnchor = v2SceneAnchor,
-        sceneAnchorOverride = settings.sceneAnchorOverride
+        sceneAnchorOverride = settings.sceneAnchorOverride,
+        includeInlineNegativeClause = imgCfg.providerType != ImageProviderType.COMFYUI
     )
     val sources = linkedSetOf<String>()
     fun include(raw: String?) {

@@ -252,7 +252,8 @@ data class ComicShotReport(
         gutterTransition: WebtoonGutterTransition? = null,
         gutterHeightMultiplier: Float = 1.0f,
         compositeLayout: WebtoonCompositeLayout? = null,
-        secondaryImagePath: String = ""
+        secondaryImagePath: String = "",
+        clearSecondaryIfBlank: Boolean = false
     ): ComicPanel {
         val basePanel = when (field) {
             SyncField.CAST -> {
@@ -285,7 +286,7 @@ data class ComicShotReport(
                 basePanel.gutterHeightMultiplier
             },
             compositeLayout = compositeLayout ?: basePanel.compositeLayout,
-            secondaryImagePath = secondaryImagePath.ifBlank { basePanel.secondaryImagePath }
+            secondaryImagePath = if (clearSecondaryIfBlank) secondaryImagePath.trim() else secondaryImagePath.ifBlank { basePanel.secondaryImagePath }
         )
         return panel.mergeEditorDraft(panel, draft)
     }
@@ -367,7 +368,8 @@ suspend fun DramaRepository.syncComicShot(expected: ComicChapter, report: ComicS
                         gutterTransition = shotSettings?.gutterTransition?.takeIf { it != WebtoonGutterTransition.DEFAULT },
                         gutterHeightMultiplier = shotSettings?.gutterHeightMultiplier ?: 1.0f,
                         compositeLayout = shotSettings?.compositeLayout?.takeIf { it != WebtoonCompositeLayout.NONE },
-                        secondaryImagePath = shotSettings?.secondaryImagePath.orEmpty()
+                        secondaryImagePath = shotSettings?.secondaryImagePath.orEmpty(),
+                        clearSecondaryIfBlank = shotSettings != null
                     )
                 )
             }

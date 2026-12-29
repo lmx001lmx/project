@@ -111,6 +111,46 @@ object PromptCompiler {
     internal fun mergeNegativeTokens(base: String, extra: String): String =
         mergeNegativePrompts(base, extra)
 
+    private val INLINE_NEGATIVE_CLAUSE_REGEX = Regex("""[，,]\s*避免元素[：:]\s*([^。]*)""")
+    private val INLINE_NO_DEFECT_TOKENS = listOf(
+        "无任何水印", "无水印", "无字幕", "无文字", "无Logo", "无logo",
+        "无多余肢体畸变", "无多余路人", "无人物占位", "无人影"
+    )
+
+    /**
+     * 将自然语言云端提示词中的 `，避免元素：...` 与常见否定短语从正向提示词中剥离，
+     * 并合并进 `negativePrompt`，避免 ComfyUI SDXL/Illustrious/Pony CLIP 注意力反向污染。
+     */
+    fun splitInlineNegativeForComfy(
+        positivePrompt: String,
+        negativePrompt: String
+    ): Pair<String, String> {
+        val extracted = mutableListOf<String>()
+        var cleanedPos = INLINE_NEGATIVE_CLAUSE_REGEX.replace(positivePrompt) { m ->
+            val raw = m.groupValues[1].trim()
+            if (raw.isNotEmpty()) extracted += raw
+            ""
+        }
+        for (token in INLINE_NO_DEFECT_TOKENS) {
+            cleanedPos = cleanedPos
+                .replace("，$token", "")
+                .replace("、$token", "")
+                .replace(", $token", "")
+                .replace(token, "")
+        }
+        cleanedPos = cleanedPos
+            .replace(Regex("""[，,、；;]\s*([。；;])"""), "$1")
+            .replace(Regex("""画质与约束[：:]\s*细节清晰[，,]\s*造型与画风统一\s*[。]?"""), "细节清晰，造型与画风统一。")
+            .replace(Regex("""[，,]{2,}"""), "，")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+            .trimEnd('，', ',', '、')
+        val mergedNeg = extracted.fold(negativePrompt.trim()) { acc, part ->
+            if (acc.isEmpty()) part else mergeNegativePrompts(acc, part)
+        }
+        return cleanedPos to mergedNeg
+    }
+
     fun compileShotPrompt(
         project: DramaProject,
         shot: StoryboardShot,
@@ -490,7 +530,8 @@ object PromptCompiler {
         compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
         insetFocusPrompt: String = "",
         sceneSpatialAnchor: SceneSpatialAnchor? = null,
-        sceneAnchorOverride: String = ""
+        sceneAnchorOverride: String = "",
+        includeInlineNegativeClause: Boolean = true
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val primaryCharacters = activeCharacters.filter { it.roleTier != CharacterRoleTier.MINOR }
@@ -680,9 +721,13 @@ object PromptCompiler {
             charNegatives.forEach { add(it) }
         }.joinToString(", ")
         val cleanedNegative = mergeNegativePrompts("", combinedNegativeExtras)
-        val negativeClause = if (cleanedNegative.isNotEmpty()) "，避免元素：$cleanedNegative" else ""
         val quality = "细节清晰，造型与画风统一"
-        parts += "画质与约束：$quality，无文字，无字幕，无水印，无Logo，无多余肢体畸变$negativeClause"
+        if (includeInlineNegativeClause) {
+            val negativeClause = if (cleanedNegative.isNotEmpty()) "，避免元素：$cleanedNegative" else ""
+            parts += "画质与约束：$quality，无文字，无字幕，无水印，无Logo，无多余肢体畸变$negativeClause"
+        } else {
+            parts += "画质与约束：$quality"
+        }
         return parts.joinToString("。")
     }
 

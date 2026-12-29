@@ -41,7 +41,28 @@ private fun fitSize(w: Int, h: Int, target: Double, grid: Int, min: Long, max: L
 internal fun modelCompatibleImageSize(config: ImageModelConfig, requestedSize: String): String =
     sizedForAspect(config, requestedSize, null)
 
+internal fun comfySdxlBucketSize(w: Int, h: Int): String {
+    if (w <= 0 || h <= 0) return "1024x1024"
+    val ratio = w.toDouble() / h.toDouble()
+    return when {
+        ratio < 0.52 -> "640x1280"   // 1:2 / 超长竖格条漫
+        ratio < 0.60 -> "768x1344"   // 9:16
+        ratio < 0.70 -> "832x1216"   // 2:3
+        ratio < 0.90 -> "896x1152"   // 3:4 / 4:5
+        ratio <= 1.12 -> "1024x1024" // 1:1
+        ratio <= 1.42 -> "1152x896"  // 4:3 / 5:4
+        ratio <= 1.65 -> "1216x832"  // 3:2
+        ratio <= 2.05 -> "1344x768"  // 16:9
+        else -> "1536x640"           // 21:9
+    }
+}
+
 internal fun sizedForAspect(config: ImageModelConfig, requestedSize: String, panelSize: String?): String {
+    if (config.providerType == ImageProviderType.COMFYUI) {
+        val raw = panelSize ?: requestedSize
+        val (w, h) = pixels(raw) ?: return raw
+        return comfySdxlBucketSize(w, h)
+    }
     if (config.providerType != ImageProviderType.OPENAI_COMPAT) return panelSize ?: requestedSize
     val model = config.modelName.trim().lowercase().replace('.', '-')
     val version = seedream.find(model)?.groupValues?.get(1)

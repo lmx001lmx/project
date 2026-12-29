@@ -12,6 +12,7 @@ import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.data.estimateModelRequestCny
 import com.huangguo.drama.data.enrichWebtoonPanelsFromShotSettings
+import com.huangguo.drama.data.readDirectorOverlayForComicPanel
 import com.huangguo.drama.data.readWebtoonLayoutHintsForChapter
 import com.huangguo.drama.data.requireProductionAllowed
 import com.huangguo.drama.data.withMediaBudgetReservation
@@ -115,6 +116,10 @@ private class ComicRenderSeedElement(val seed: Long) : AbstractCoroutineContextE
 
 private class ComicImageRoute(val config: ImageModelConfig) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ComicImageRoute>
+}
+
+private class ComicDirectorNegativeElement(val extraNegative: String) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ComicDirectorNegativeElement>
 }
 
 private fun Float.finiteOrDefault(default: Float): Float = if (isFinite()) this else default
@@ -1500,13 +1505,26 @@ class ComicGenerationPipeline(
             regionEditOverride: ComicRegionEditElement? = null
         ): ComicPanel {
             val activeRegionEdit = regionEditOverride ?: regionEdit
-            val input = visual.annotate(applyAppearanceAnchors(panel, anchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors))
+            val baseInput = visual.annotate(applyAppearanceAnchors(panel, anchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors))
+            val directorOverlay = budgetRepository?.let { repo ->
+                runCatching { repo.readDirectorOverlayForComicPanel(chapter, baseInput) }.getOrNull()
+            }
+            val input = if (directorOverlay != null && directorOverlay.first.isNotBlank()) {
+                baseInput.copy(
+                    visualPrompt = listOf(baseInput.visualPrompt.trim(), directorOverlay.first.trim())
+                        .filter { it.isNotEmpty() }.joinToString("；")
+                )
+            } else {
+                baseInput
+            }
+            val extraDirectorNegative = directorOverlay?.second.orEmpty()
             val requestDigest = withContext(Dispatchers.IO) {
                 comicRequestDigest(projectId, chapter.id, panel.id, chapter.createdAtMs.toString(),
                     original.revision.toString(), original.imagePath.takeIf { File(it).isFile }?.let {
                         ComicPublishManifest.sha256Hex(File(it))
                     }, chapter.artStyle.name, chapter.artStyle.compilePanelPrompt(input), input.aspect.name,
-                    chapter.artStyle.effectiveNegativePrompt(input),
+                    listOf(chapter.artStyle.effectiveNegativePrompt(input), extraDirectorNegative)
+                        .filter { it.isNotBlank() }.joinToString(", "),
                     input.drawnStyle?.loraName.orEmpty(),
                     input.drawnStyle?.loraWeight?.toString().orEmpty(),
                     input.drawnStyle?.styleWeight?.toString().orEmpty(),
@@ -1573,8 +1591,15 @@ class ComicGenerationPipeline(
                         }, verifyTarget = { comicStore.verifyPanel(task, original) }) {
                         suspend fun invoke() = invokePanelGenerator(input, chapter.artStyle, refs, bindings, target, panel.seed,
                             activeRegionEdit, onGenerated = { preserve(it) })
+                        val routeCtx: kotlin.coroutines.CoroutineContext = when {
+                            config != null && extraDirectorNegative.isNotBlank() ->
+                                ComicImageRoute(config) + ComicDirectorNegativeElement(extraDirectorNegative)
+                            config != null -> ComicImageRoute(config)
+                            extraDirectorNegative.isNotBlank() -> ComicDirectorNegativeElement(extraDirectorNegative)
+                            else -> kotlin.coroutines.EmptyCoroutineContext
+                        }
                         try {
-                            if (config == null) invoke() else withContext(ComicImageRoute(config)) { invoke() }
+                            if (routeCtx === kotlin.coroutines.EmptyCoroutineContext) invoke() else withContext(routeCtx) { invoke() }
                         } catch (error: Exception) {
                             if (!paidImageSaved) {
                                 withContext(NonCancellable + Dispatchers.IO) {
@@ -2687,7 +2712,10 @@ class ComicGenerationPipeline(
                 val isComfyUi = effective.providerType == ImageProviderType.COMFYUI
                 val regionEdit = currentCoroutineContext()[ComicRegionEditElement]
                 val order = currentCoroutineContext()[ComicReferenceOrder]
-                val negative = artStyle.effectiveNegativePrompt(panel)
+                val extraDirectorNeg = currentCoroutineContext()[ComicDirectorNegativeElement]?.extraNegative.orEmpty()
+                val baseNegative = artStyle.effectiveNegativePrompt(panel)
+                val negative = if (extraDirectorNeg.isBlank()) baseNegative
+                    else com.huangguo.drama.data.remote.PromptCompiler.mergeNegativeTokens(baseNegative, extraDirectorNeg)
                 val aspectRatio = mapPanelAspectToRatio(panel.aspect)
                 val stagingService = imageGenerationService.forComicStaging(dir)
                 val comfyContext = if (isComfyUi) {
