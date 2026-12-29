@@ -164,10 +164,17 @@ internal suspend fun DramaRepository.prepareShotImage(
     }
     include(preferred(scene?.localImagePath, scene?.referenceImageUrl))
     include(styleControls.moodboardUrl)
+    val primaryShotChars = chars.filter { it.id in shot.characterIds && it.roleTier != com.huangguo.drama.domain.model.CharacterRoleTier.MINOR }
+    val antiReclothingNeg = PromptCompiler.resolveSharedAntiReclothingNegative(
+        primaryCharacters = primaryShotChars,
+        defaultWardrobe = settings.wardrobeState,
+        characterWardrobeStates = settings.characterWardrobeStates
+    )
     val automaticNegative = listOf(
         glossary.customNegativePrompt,
         settings.negativePreset.negativeTerms,
-        settings.lightingPreset.antiDriftNegativeTokens
+        settings.lightingPreset.antiDriftNegativeTokens,
+        antiReclothingNeg
     ).filter { it.isNotBlank() }.fold("") { acc, tokens ->
         if (acc.isEmpty()) tokens else PromptCompiler.mergeNegativeTokens(acc, tokens)
     }

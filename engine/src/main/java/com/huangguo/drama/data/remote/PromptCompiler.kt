@@ -64,19 +64,49 @@ object PromptCompiler {
         worldForbiddenTokens: String = "",
         lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO,
         negativePreset: ToptoonNegativePreset = ToptoonNegativePreset.NONE,
-        detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE
+        detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
+        antiReclothingNegative: String = ""
     ): String {
         val base = "畸变手指, 多余肢体, 串脸, 画面模糊, 水印, 字幕, 文字, Logo"
         val extras = buildList {
             if (negativePreset.negativeTerms.isNotBlank()) add(negativePreset.negativeTerms)
             if (detailInsertFocus.negativeDirective.isNotBlank()) add(detailInsertFocus.negativeDirective)
             if (lightingPreset.antiDriftNegativeTokens.isNotBlank()) add(lightingPreset.antiDriftNegativeTokens)
+            if (antiReclothingNegative.isNotBlank()) add(antiReclothingNegative)
             if (customNegativePrompt.isNotBlank()) add(customNegativePrompt)
             if (worldForbiddenTokens.isNotBlank()) add(worldForbiddenTokens)
             characterNegativeAnchors.filter { it.isNotBlank() }.forEach { add(it) }
         }.joinToString(", ")
         return mergeNegativePrompts(base, extras)
     }
+
+    internal fun resolveEffectiveWardrobeState(
+        charId: String,
+        defaultWardrobe: WardrobeDishevelment,
+        characterWardrobeStates: Map<String, WardrobeDishevelment>
+    ): WardrobeDishevelment =
+        characterWardrobeStates[charId] ?: characterWardrobeStates[charId.trim()] ?: defaultWardrobe
+
+    /**
+     * 计算整镜可安全放入全局负向词的防穿回约束：
+     * 仅当镜头内所有主要角色都处于褪衣阶（suppressesBaseWardrobe）时才输出负向词，
+     * 且取最低阶负向词集合，避免在不对称双人镜中误擦除另一方仍穿着的衣物。
+     */
+    internal fun resolveSharedAntiReclothingNegative(
+        primaryCharacters: List<CharacterAsset>,
+        defaultWardrobe: WardrobeDishevelment,
+        characterWardrobeStates: Map<String, WardrobeDishevelment>
+    ): String {
+        if (primaryCharacters.isEmpty()) return defaultWardrobe.antiReclothingNegativeTokens
+        val states = primaryCharacters.map { resolveEffectiveWardrobeState(it.id, defaultWardrobe, characterWardrobeStates) }
+        if (states.any { !it.suppressesBaseWardrobe }) return ""
+        return states.minByOrNull { it.ordinal }?.antiReclothingNegativeTokens.orEmpty()
+    }
+
+    private fun stripCostumeLines(directives: String): String =
+        directives.lineSequence()
+            .filterNot { COSTUME_DIRECTIVE_LINE_REGEX.containsMatchIn(it) }
+            .joinToString("\n")
 
     internal fun mergeNegativeTokens(base: String, extra: String): String =
         mergeNegativePrompts(base, extra)
@@ -149,6 +179,12 @@ object PromptCompiler {
             sceneAnchorOverride = sceneAnchorOverride
         )
         val charNegatives = collectCharacterNegativeAnchors(activeCharacters, characterProfiles)
+        val primaryForNeg = activeCharacters.filter { it.roleTier != CharacterRoleTier.MINOR }
+        val antiReclothingNeg = resolveSharedAntiReclothingNegative(
+            primaryCharacters = primaryForNeg,
+            defaultWardrobe = wardrobeState,
+            characterWardrobeStates = characterWardrobeStates
+        )
         val negativePrompt = compileNegativePrompt(
             project = project,
             customNegativePrompt = customNegativePrompt,
@@ -156,7 +192,8 @@ object PromptCompiler {
             worldForbiddenTokens = visualStandards?.worldForbiddenTokens.orEmpty(),
             lightingPreset = lightingPreset,
             negativePreset = negativePreset,
-            detailInsertFocus = detailInsertFocus
+            detailInsertFocus = detailInsertFocus,
+            antiReclothingNegative = antiReclothingNeg
         )
         return CompiledShotPrompt(
             prompt = prompt,
@@ -188,7 +225,8 @@ object PromptCompiler {
         turnaroundCharacterIds: Set<String>,
         continuityDirectives: String = "",
         resolvedCharacterVariants: Map<String, ResolvedCharacterVariant> = emptyMap(),
-        includeOutfit: Boolean = true
+        includeOutfit: Boolean = true,
+        ignoreWardrobeDetails: Boolean = false
     ): String {
         if (characters.isEmpty() || turnaroundCharacterIds.isEmpty()) return ""
         val normalizedIds = turnaroundCharacterIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -199,7 +237,7 @@ object PromptCompiler {
 
         val cnTargets = matched.joinToString("、") { char ->
             val displayName = char.name.trim().ifBlank { char.id.trim().ifBlank { "未命名角色" } }
-            if (!includeOutfit) return@joinToString displayName
+            if (!includeOutfit || ignoreWardrobeDetails) return@joinToString displayName
             val variant = lookupVariant(char, resolvedCharacterVariants)
             val suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant)
             val outfit = when {
@@ -212,8 +250,13 @@ object PromptCompiler {
         val enTargets = matched.joinToString(", ") { char ->
             char.name.trim().ifBlank { char.id.trim().ifBlank { "Character" } }
         }
-        return "多角度三视图一致性锚定（$cnTargets）：严格锁定正面、3/4侧、侧面及背影的面部特征、发型轮廓与服装细节，避免跨机位换脸或服装突变 " +
-            "(Multi-angle turnaround consistency lock for $enTargets: strictly preserve facial features, hairstyle, and wardrobe details across front, three-quarter, side profile, and back camera angles; no face swapping or outfit drift)"
+        return if (ignoreWardrobeDetails) {
+            "多角度三视图面部与发型锚定（$cnTargets）：仅锁定正面、3/4侧、侧面及背影的面部特征与发型轮廓，不画回已褪去的基础服装 " +
+                "(Multi-angle turnaround face/hair lock for $enTargets: preserve facial features and hairstyle only; do not restore removed clothing)"
+        } else {
+            "多角度三视图一致性锚定（$cnTargets）：严格锁定正面、3/4侧、侧面及背影的面部特征、发型轮廓与服装细节，避免跨机位换脸或服装突变 " +
+                "(Multi-angle turnaround consistency lock for $enTargets: strictly preserve facial features, hairstyle, and wardrobe details across front, three-quarter, side profile, and back camera angles; no face swapping or outfit drift)"
+        }
     }
 
     /**
@@ -320,7 +363,9 @@ object PromptCompiler {
         resolvedContinuity: ResolvedShotContinuity?,
         activeCharacters: List<CharacterAsset>,
         scene: SceneAsset?,
-        isImageToImage: Boolean
+        isImageToImage: Boolean,
+        suppressedCostumeCharIds: Set<String> = emptySet(),
+        suppressAllGlobalCostumes: Boolean = false
     ): String {
         if (resolvedContinuity == null) return ""
         val sourceStates = if (isImageToImage) {
@@ -336,6 +381,13 @@ object PromptCompiler {
                 return@filter false
             }
             if (st.category == ContinuityV2Category.RELATIONSHIP_ADDRESS) {
+                return@filter false
+            }
+            if (st.category == ContinuityV2Category.COSTUME && (
+                    st.subjectId in suppressedCostumeCharIds ||
+                        (suppressAllGlobalCostumes && st.subjectId == "GLOBAL")
+                )
+            ) {
                 return@filter false
             }
             when (st.category) {
@@ -492,23 +544,31 @@ object PromptCompiler {
         }
         parts += subject
 
+        val suppressedCostumeCharIds = primaryCharacters
+            .filter { resolveEffectiveWardrobeState(it.id, wardrobeState, characterWardrobeStates).suppressesBaseWardrobe }
+            .mapTo(mutableSetOf()) { it.id }
+        val allPrimarySuppressed = primaryCharacters.isNotEmpty() && suppressedCostumeCharIds.size == primaryCharacters.size
+        val effectiveContinuityDirectives = if (allPrimarySuppressed) stripCostumeLines(continuityDirectives) else continuityDirectives
+
         val slotLabelsByCharId = resolveTwoShotSlotLabels(primaryCharacters, dominantCharacterId, spatialAnchor, twoShotStaging)
         if (activeCharacters.isNotEmpty()) {
             val charEntries = mutableListOf<String>()
             for (char in primaryCharacters) {
                 val variant = lookupVariant(char, resolvedCharacterVariants)
                 val profile = lookupProfile(char, characterProfiles)
-                val suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant, resolvedContinuity)
-                val perCharWardrobe = characterWardrobeStates[char.id]
-                    ?: characterWardrobeStates[char.id.trim()]
-                    ?: if (hasPerCharWardrobe) null else null
+                val perCharWardrobe = characterWardrobeStates[char.id] ?: characterWardrobeStates[char.id.trim()]
+                val effectiveCharWardrobe = perCharWardrobe ?: wardrobeState
+                val suppressWardrobe = effectiveCharWardrobe.suppressesBaseWardrobe ||
+                    shouldSuppressWardrobe(char, effectiveContinuityDirectives, variant, resolvedContinuity)
                 charEntries += buildCharacterChineseAnchor(
                     char = char,
                     suppressWardrobe = suppressWardrobe,
                     resolvedVariant = variant,
                     profile = profile,
                     slotLabel = slotLabelsByCharId[char.id].orEmpty(),
-                    perCharacterWardrobe = perCharWardrobe
+                    perCharacterWardrobe = perCharWardrobe,
+                    effectiveWardrobe = effectiveCharWardrobe,
+                    forceClearVariantWardrobe = effectiveCharWardrobe.suppressesBaseWardrobe
                 )
             }
             for (minor in minorCharacters) {
@@ -533,9 +593,10 @@ object PromptCompiler {
         val turnaroundHint = buildTurnaroundConsistencyHint(
             characters = primaryCharacters,
             turnaroundCharacterIds = turnaroundCharacterIds,
-            continuityDirectives = continuityDirectives,
+            continuityDirectives = effectiveContinuityDirectives,
             resolvedCharacterVariants = resolvedCharacterVariants,
-            includeOutfit = false
+            includeOutfit = false,
+            ignoreWardrobeDetails = allPrimarySuppressed
         )
         if (turnaroundHint.isNotEmpty()) {
             parts += turnaroundHint
@@ -545,12 +606,14 @@ object PromptCompiler {
             resolvedContinuity = resolvedContinuity,
             activeCharacters = primaryCharacters,
             scene = scene,
-            isImageToImage = isImageToImage
+            isImageToImage = isImageToImage,
+            suppressedCostumeCharIds = suppressedCostumeCharIds,
+            suppressAllGlobalCostumes = allPrimarySuppressed
         )
         if (structuredContinuityHint.isNotEmpty()) {
             parts += structuredContinuityHint
         } else if (resolvedContinuity == null) {
-            val continuityHint = buildContinuityConstraintHint(continuityDirectives)
+            val continuityHint = buildContinuityConstraintHint(effectiveContinuityDirectives)
             if (continuityHint.isNotEmpty()) {
                 parts += continuityHint
             }
@@ -602,10 +665,16 @@ object PromptCompiler {
         }
 
         val charNegatives = collectCharacterNegativeAnchors(primaryCharacters, characterProfiles)
+        val antiReclothingNeg = resolveSharedAntiReclothingNegative(
+            primaryCharacters = primaryCharacters,
+            defaultWardrobe = wardrobeState,
+            characterWardrobeStates = characterWardrobeStates
+        )
         val combinedNegativeExtras = buildList {
             if (negativePreset.negativeTerms.isNotBlank()) add(negativePreset.negativeTerms)
             if (detailInsertFocus.negativeDirective.isNotBlank()) add(detailInsertFocus.negativeDirective)
             if (lightingPreset.antiDriftNegativeTokens.isNotBlank()) add(lightingPreset.antiDriftNegativeTokens)
+            if (antiReclothingNeg.isNotBlank()) add(antiReclothingNeg)
             if (customNegativePrompt.isNotBlank()) add(customNegativePrompt)
             visualStandards?.worldForbiddenTokens?.takeIf { it.isNotBlank() }?.let { add(it) }
             charNegatives.forEach { add(it) }
@@ -709,6 +778,12 @@ object PromptCompiler {
         }
         sections += "【主体画面】$subjectContent"
 
+        val suppressedCostumeCharIdsDir = primaryCharacters
+            .filter { resolveEffectiveWardrobeState(it.id, wardrobeState, characterWardrobeStates).suppressesBaseWardrobe }
+            .mapTo(mutableSetOf()) { it.id }
+        val allPrimarySuppressedDir = primaryCharacters.isNotEmpty() && suppressedCostumeCharIdsDir.size == primaryCharacters.size
+        val effectiveContinuityDir = if (allPrimarySuppressedDir) stripCostumeLines(continuityDirectives) else continuityDirectives
+
         val slotLabelsByCharId = resolveTwoShotSlotLabels(primaryCharacters, dominantCharacterId, spatialAnchor, twoShotStaging)
         val characterContent = if (characters.isNotEmpty()) {
             val entries = mutableListOf<String>()
@@ -716,13 +791,18 @@ object PromptCompiler {
                 val variant = lookupVariant(char, resolvedCharacterVariants)
                 val profile = lookupProfile(char, characterProfiles)
                 val perCharWardrobe = characterWardrobeStates[char.id] ?: characterWardrobeStates[char.id.trim()]
+                val effectiveCharWardrobe = perCharWardrobe ?: wardrobeState
+                val suppressWardrobe = effectiveCharWardrobe.suppressesBaseWardrobe ||
+                    shouldSuppressWardrobe(char, effectiveContinuityDir, variant, resolvedContinuity)
                 entries += buildCharacterChineseAnchor(
                     char = char,
-                    suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant, resolvedContinuity),
+                    suppressWardrobe = suppressWardrobe,
                     resolvedVariant = variant,
                     profile = profile,
                     slotLabel = slotLabelsByCharId[char.id].orEmpty(),
-                    perCharacterWardrobe = perCharWardrobe
+                    perCharacterWardrobe = perCharWardrobe,
+                    effectiveWardrobe = effectiveCharWardrobe,
+                    forceClearVariantWardrobe = effectiveCharWardrobe.suppressesBaseWardrobe
                 )
             }
             for (minor in minorCharacters) {
@@ -750,9 +830,10 @@ object PromptCompiler {
         val turnaroundHint = buildTurnaroundConsistencyHint(
             characters = primaryCharacters,
             turnaroundCharacterIds = turnaroundCharacterIds,
-            continuityDirectives = continuityDirectives,
+            continuityDirectives = effectiveContinuityDir,
             resolvedCharacterVariants = resolvedCharacterVariants,
-            includeOutfit = false
+            includeOutfit = false,
+            ignoreWardrobeDetails = allPrimarySuppressedDir
         )
         if (turnaroundHint.isNotEmpty()) {
             sections += "【角色三视图多角度锚定】$turnaroundHint"
@@ -762,12 +843,14 @@ object PromptCompiler {
             resolvedContinuity = resolvedContinuity,
             activeCharacters = primaryCharacters,
             scene = scene,
-            isImageToImage = isImageToImage
+            isImageToImage = isImageToImage,
+            suppressedCostumeCharIds = suppressedCostumeCharIdsDir,
+            suppressAllGlobalCostumes = allPrimarySuppressedDir
         )
         if (structuredContinuityHint.isNotEmpty()) {
             sections += "【跨集连续性约束】$structuredContinuityHint"
         } else if (resolvedContinuity == null) {
-            val continuityHint = buildContinuityConstraintHint(continuityDirectives)
+            val continuityHint = buildContinuityConstraintHint(effectiveContinuityDir)
             if (continuityHint.isNotEmpty()) {
                 sections += "【跨集连续性约束】$continuityHint"
             }
@@ -870,7 +953,9 @@ object PromptCompiler {
         resolvedVariant: ResolvedCharacterVariant? = null,
         profile: CharacterContinuityProfile? = null,
         slotLabel: String = "",
-        perCharacterWardrobe: WardrobeDishevelment? = null
+        perCharacterWardrobe: WardrobeDishevelment? = null,
+        effectiveWardrobe: WardrobeDishevelment = perCharacterWardrobe ?: WardrobeDishevelment.NEAT,
+        forceClearVariantWardrobe: Boolean = effectiveWardrobe.suppressesBaseWardrobe
     ): String = buildString {
         if (slotLabel.isNotBlank()) {
             append("[$slotLabel] ")
@@ -900,7 +985,9 @@ object PromptCompiler {
             append("，外观变化/阶段：")
             append(resolvedVariant.appearanceDelta.trim())
         }
-        if (resolvedVariant != null && resolvedVariant.wardrobeOverride.isNotBlank()) {
+        if (forceClearVariantWardrobe) {
+            append("，服饰状态锁：${effectiveWardrobe.shortBadge}（已清空基础服饰锚点，严禁画回原衣物）")
+        } else if (resolvedVariant != null && resolvedVariant.wardrobeOverride.isNotBlank()) {
             append("，当前覆盖服饰：")
             append(resolvedVariant.wardrobeOverride.trim())
         } else if (!suppressWardrobe) {

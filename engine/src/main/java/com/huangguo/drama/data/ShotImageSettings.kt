@@ -521,19 +521,60 @@ internal suspend fun DramaRepository.autoPopulateShotDirectionSettings(
     directionHintsByShotId: Map<String, ShotImageSettings> = emptyMap()
 ) = withContext(Dispatchers.IO) {
     val defaultSettings = ShotImageSettings()
-    for (shot in shots) {
+    val ordered = shots.sortedBy { it.shotIndex }
+    var prevSceneId = ""
+    var prevCharIds: Set<String> = emptySet()
+    var prevWardrobe = WardrobeDishevelment.NEAT
+    var prevCharWardrobes: Map<String, WardrobeDishevelment> = emptyMap()
+    for (shot in ordered) {
         val manifest = File(imageSettingsDir(shot), "settings.json")
-        if (manifest.exists()) continue
+        if (manifest.exists()) {
+            val existing = runCatching { readShotImageSettings(shot) }.getOrNull()
+            if (existing != null) {
+                prevSceneId = shot.sceneId
+                prevCharIds = shot.characterIds.toSet()
+                prevWardrobe = existing.wardrobeState
+                prevCharWardrobes = existing.characterWardrobeStates
+            }
+            continue
+        }
         val inferred = ShotDirectionAutoTagger.inferForShot(shot, projectVisualStyle)
         val hint = directionHintsByShotId[shot.id]
         val extraBubbles = extraBubblesByShotId[shot.id].orEmpty()
             .filter { it.text.isNotBlank() }
+        val sameSceneOverlap = shot.sceneId.isNotBlank() && shot.sceneId == prevSceneId &&
+            (shot.characterIds.isEmpty() || prevCharIds.isEmpty() || shot.characterIds.any { it in prevCharIds })
+        val isRedressing = ShotDirectionAutoTagger.REDRESS_REGEX.containsMatchIn(
+            "${shot.visualPrompt} ${shot.emotionMood} ${shot.dialogue} ${shot.narration}"
+        )
+        val baseWardrobe = hint?.wardrobeState?.takeIf { it != WardrobeDishevelment.NEAT } ?: inferred.wardrobeState
+        val stickyWardrobe = if (sameSceneOverlap && !isRedressing &&
+            prevWardrobe.suppressesBaseWardrobe && baseWardrobe.ordinal < prevWardrobe.ordinal
+        ) {
+            prevWardrobe
+        } else {
+            baseWardrobe
+        }
+        val baseCharWardrobes = hint?.characterWardrobeStates?.takeIf { it.isNotEmpty() } ?: inferred.characterWardrobeStates
+        val stickyCharWardrobes = if (sameSceneOverlap && !isRedressing && prevCharWardrobes.isNotEmpty()) {
+            val mergedMap = baseCharWardrobes.toMutableMap()
+            shot.characterIds.forEach { cid ->
+                val prevSt = prevCharWardrobes[cid]
+                val curSt = mergedMap[cid] ?: stickyWardrobe
+                if (prevSt != null && prevSt.suppressesBaseWardrobe && curSt.ordinal < prevSt.ordinal) {
+                    mergedMap[cid] = prevSt
+                }
+            }
+            mergedMap
+        } else {
+            baseCharWardrobes
+        }
         val merged = inferred.copy(
             cameraAngle = hint?.cameraAngle?.takeIf { it != ShotCameraAngle.EYE_LEVEL } ?: inferred.cameraAngle,
             panelRhythm = hint?.panelRhythm?.takeIf { it != WebtoonPanelRhythm.STANDARD } ?: inferred.panelRhythm,
             twoShotStaging = hint?.twoShotStaging?.takeIf { it != TwoShotStaging.NONE } ?: inferred.twoShotStaging,
-            wardrobeState = hint?.wardrobeState?.takeIf { it != WardrobeDishevelment.NEAT } ?: inferred.wardrobeState,
-            characterWardrobeStates = hint?.characterWardrobeStates?.takeIf { it.isNotEmpty() } ?: inferred.characterWardrobeStates,
+            wardrobeState = stickyWardrobe,
+            characterWardrobeStates = stickyCharWardrobes,
             dominantCharacterId = hint?.dominantCharacterId?.takeIf { it.isNotBlank() } ?: inferred.dominantCharacterId,
             spatialAnchor = hint?.spatialAnchor?.takeIf { it != TwoShotSpatialAnchor.AUTO } ?: inferred.spatialAnchor,
             negativePreset = hint?.negativePreset?.takeIf { it != ToptoonNegativePreset.NONE } ?: inferred.negativePreset,
@@ -553,6 +594,10 @@ internal suspend fun DramaRepository.autoPopulateShotDirectionSettings(
         if (merged != defaultSettings) {
             runCatching { writeShotImageSettings(shot, merged) }
         }
+        prevSceneId = shot.sceneId
+        prevCharIds = shot.characterIds.toSet()
+        prevWardrobe = merged.wardrobeState
+        prevCharWardrobes = merged.characterWardrobeStates
     }
 }
 
@@ -764,12 +809,20 @@ internal suspend fun DramaRepository.enrichWebtoonPanelsFromShotSettings(
 
 
 /**
- * 计算连续多镜的仪态阶梯递进序列：
- * 从整理完好（NEAT）平滑过渡到领口松散（SLIGHTLY_LOOSE）、微乱泛红（DISHEVELED_FLUSHED）直至凌乱高张力（HEAVY_TENSION）。
+ * 计算连续多镜的仪态/脱卸阶梯递进序列：
+ * - 默认（[includeUndressing] = false）：前 4 阶情绪张力递进（整洁 → 领口微散 → 衣衫微乱 → 水光微喘）；
+ * - 开启褪衣递进（[includeUndressing] = true）：完整 7 阶渐进状态机（… → 褪去外套 → 半褪内搭 → 被褥遮挡）。
  */
-internal fun computeWardrobeProgressionStages(count: Int): List<WardrobeDishevelment> {
+internal fun computeWardrobeProgressionStages(
+    count: Int,
+    includeUndressing: Boolean = false
+): List<WardrobeDishevelment> {
     if (count <= 0) return emptyList()
-    val stages = WardrobeDishevelment.entries
+    val stages = if (includeUndressing) {
+        WardrobeDishevelment.FULL_UNDRESS_PROGRESSION
+    } else {
+        WardrobeDishevelment.TENSION_PROGRESSION
+    }
     if (count == 1) return listOf(WardrobeDishevelment.SLIGHTLY_LOOSE)
     return List(count) { idx ->
         val stageIndex = ((idx * stages.size) / count).coerceIn(0, stages.lastIndex)
@@ -779,7 +832,7 @@ internal fun computeWardrobeProgressionStages(count: Int): List<WardrobeDishevel
 
 /**
  * 同场戏多镜批量导演配置：支持将选中分镜（或整场同场景分镜）一键套用光影、链式图生图、画幅比例、
- * 复制首镜导演/LoRA/ControlNet，或自动套用「仪态阶梯递进」。
+ * 复制首镜导演/LoRA/ControlNet，或自动套用「仪态/褪衣阶梯递进」。
  */
 suspend fun DramaRepository.batchApplyShotDirection(
     episodeId: String,
@@ -792,7 +845,8 @@ suspend fun DramaRepository.batchApplyShotDirection(
     applyWardrobeProgression: Boolean = false,
     negativePreset: ToptoonNegativePreset? = null,
     wardrobeProgressionCharacterId: String? = null,
-    microExpression: WebtoonMicroExpression? = null
+    microExpression: WebtoonMicroExpression? = null,
+    includeUndressingStages: Boolean = false
 ): Result<String> = runSuspendCatching {
     withContext(Dispatchers.IO) {
         val targetIdSet = shotIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -808,7 +862,7 @@ suspend fun DramaRepository.batchApplyShotDirection(
             dao.getShot(seedId)?.toDomain()?.let { readShotImageSettings(it) }
         }
         val progression = if (applyWardrobeProgression) {
-            computeWardrobeProgressionStages(orderedTargets.size)
+            computeWardrobeProgressionStages(orderedTargets.size, includeUndressing = includeUndressingStages)
         } else {
             emptyList()
         }
@@ -889,7 +943,9 @@ suspend fun DramaRepository.batchApplyShotDirection(
         val skippedLocked = targetIdSet.size - orderedTargets.size
         buildString {
             append("已为 ${orderedTargets.size} 个同场分镜批量套用导演配置")
-            if (applyWardrobeProgression) append("（含仪态阶梯递进）")
+            if (applyWardrobeProgression) {
+                append(if (includeUndressingStages) "（含 7 阶褪衣递进）" else "（含仪态阶梯递进）")
+            }
             if (skippedLocked > 0) append("，跳过 $skippedLocked 个已锁定分镜")
         }
     }

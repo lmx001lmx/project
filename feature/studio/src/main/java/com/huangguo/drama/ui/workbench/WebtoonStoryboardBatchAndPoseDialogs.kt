@@ -215,7 +215,15 @@ internal fun BatchSceneDirectorDialog(
         chainPreviousKeyframe: Boolean?,
         applyWardrobeProgression: Boolean
     ) -> Unit,
-    onBatchRefineFaces: (() -> Unit)? = null
+    onBatchRefineFaces: (() -> Unit)? = null,
+    onApplyWithUndressing: ((
+        copyFromShotId: String?,
+        lightingPreset: WebtoonLightingPreset?,
+        aspectRatioOverride: String?,
+        chainPreviousKeyframe: Boolean?,
+        applyWardrobeProgression: Boolean,
+        includeUndressing: Boolean
+    ) -> Unit)? = null
 ) {
     val ordered = remember(targetShots) { targetShots.sortedBy { it.shotIndex } }
     val firstShot = ordered.firstOrNull()
@@ -224,6 +232,7 @@ internal fun BatchSceneDirectorDialog(
     var selectedAspect by remember { mutableStateOf<String?>(null) }
     var enableChainI2I by remember { mutableStateOf(false) }
     var applyWardrobeStepUp by remember { mutableStateOf(true) }
+    var includeUndressing by remember { mutableStateOf(false) }
 
     val aspectChoices = listOf(
         null to "不改动",
@@ -270,9 +279,27 @@ internal fun BatchSceneDirectorDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("自动套用仪态阶梯递进", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text("整理完好 → 领口松散 → 微乱泛红 → 汗湿凌乱", fontSize = 11.sp, color = HuangguoColors.TextMuted)
+                        Text(
+                            if (includeUndressing) "7 阶：整洁 → 领口微散 → … → 褪去外套 → 半褪内搭 → 被褥遮挡"
+                            else "4 阶：整理完好 → 领口松散 → 微乱泛红 → 汗湿凌乱",
+                            fontSize = 11.sp,
+                            color = HuangguoColors.TextMuted
+                        )
                     }
                     Switch(checked = applyWardrobeStepUp, onCheckedChange = { applyWardrobeStepUp = it })
+                }
+                if (applyWardrobeStepUp && onApplyWithUndressing != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("启用褪衣防穿回递进（后 3 阶）", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = HuangguoColors.MangoGold)
+                            Text("到达褪衣阶后自动清空基础服饰锚点，防跨格画回原衣物", fontSize = 10.5.sp, color = HuangguoColors.TextMuted)
+                        }
+                        Switch(checked = includeUndressing, onCheckedChange = { includeUndressing = it })
+                    }
                 }
 
                 Row(
@@ -319,13 +346,25 @@ internal fun BatchSceneDirectorDialog(
             TextButton(
                 enabled = !busy && ordered.isNotEmpty(),
                 onClick = {
-                    onApply(
-                        if (copyFromFirst) firstShot?.id else null,
-                        selectedLighting,
-                        selectedAspect,
-                        if (enableChainI2I) true else null,
-                        applyWardrobeStepUp
-                    )
+                    val undressHandler = onApplyWithUndressing
+                    if (undressHandler != null) {
+                        undressHandler(
+                            if (copyFromFirst) firstShot?.id else null,
+                            selectedLighting,
+                            selectedAspect,
+                            if (enableChainI2I) true else null,
+                            applyWardrobeStepUp,
+                            applyWardrobeStepUp && includeUndressing
+                        )
+                    } else {
+                        onApply(
+                            if (copyFromFirst) firstShot?.id else null,
+                            selectedLighting,
+                            selectedAspect,
+                            if (enableChainI2I) true else null,
+                            applyWardrobeStepUp
+                        )
+                    }
                 }
             ) {
                 Text(if (busy) "应用中..." else "批量应用")

@@ -85,6 +85,7 @@ data class StudioWave8Actions(
     val onRefineShotFace: (suspend (shotId: String) -> Result<StoryboardShot>)? = null,
     val onQuickUpdateWebtoonPreview: (suspend (shot: StoryboardShot, rhythm: WebtoonPanelRhythm?, placement: WebtoonBubblePlacement?) -> Result<String>)? = null,
     val onBatchApplySceneDirection: (suspend (episodeId: String, shotIds: Collection<String>, copyFromShotId: String?, lightingPreset: WebtoonLightingPreset?, aspectRatioOverride: String?, chainPreviousKeyframe: Boolean?, applyWardrobeProgression: Boolean) -> Result<String>)? = null,
+    val onBatchApplySceneDirectionWithUndress: (suspend (episodeId: String, shotIds: Collection<String>, copyFromShotId: String?, lightingPreset: WebtoonLightingPreset?, aspectRatioOverride: String?, chainPreviousKeyframe: Boolean?, applyWardrobeProgression: Boolean, includeUndressing: Boolean) -> Result<String>)? = null,
     val onLoadPoseTemplates: (suspend () -> Result<List<WebtoonPoseTemplate>>)? = null,
     val onSavePoseTemplate: (suspend (shotId: String, name: String, categoryTag: String) -> Result<WebtoonPoseTemplate>)? = null,
     val onApplyPoseTemplate: (suspend (shotId: String, templateId: String) -> Result<String>)? = null,
@@ -106,7 +107,7 @@ data class StudioWave8Actions(
      * 诊断辅助：检查当前动作包是否挂载了至少一个非默认（非 noop）的自定义业务回调。
      */
     fun hasAnyCustomHandler(): Boolean =
-        onRepairShotRegion != null || onRestoreKeyframeVersion != null || onGenerateShotCandidates != null || onRefineShotFace != null || onQuickUpdateWebtoonPreview != null || onBatchApplySceneDirection != null || onApplyPoseTemplate != null || onBatchRefineShotFaces != null || onInsertEmotionBeatAfter != null || onExpandShotToSlowMotion != null || onAcceptRelationshipProposal != null || onDismissRelationshipProposal != null || onRefineShotByPreset != null || onApplySilentBreathingTrim != null || continuityV2 != null || onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
+        onRepairShotRegion != null || onRestoreKeyframeVersion != null || onGenerateShotCandidates != null || onRefineShotFace != null || onQuickUpdateWebtoonPreview != null || onBatchApplySceneDirection != null || onBatchApplySceneDirectionWithUndress != null || onApplyPoseTemplate != null || onBatchRefineShotFaces != null || onInsertEmotionBeatAfter != null || onExpandShotToSlowMotion != null || onAcceptRelationshipProposal != null || onDismissRelationshipProposal != null || onRefineShotByPreset != null || onApplySilentBreathingTrim != null || continuityV2 != null || onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
             onSplitShot !== NOOP_SPLIT_SHOT ||
             onMergeWithNextShot !== NOOP_MERGE_WITH_NEXT_SHOT ||
             onMoveShot !== NOOP_MOVE_SHOT ||

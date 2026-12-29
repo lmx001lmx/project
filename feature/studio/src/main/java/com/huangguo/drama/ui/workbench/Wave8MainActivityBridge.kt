@@ -237,6 +237,20 @@ fun buildStudioWave8Actions(
             )
         }
     },
+    onBatchApplySceneDirectionWithUndress = { episodeId, shotIds, copyFromShotId, lightingPreset, aspectRatioOverride, chainPrev, applyProgression, includeUndressing ->
+        withContext(Dispatchers.IO) {
+            repo.batchApplyShotDirection(
+                episodeId = episodeId,
+                shotIds = shotIds,
+                copyFromShotId = copyFromShotId,
+                lightingPreset = lightingPreset,
+                aspectRatioOverride = aspectRatioOverride,
+                chainPreviousKeyframe = chainPrev,
+                applyWardrobeProgression = applyProgression,
+                includeUndressingStages = includeUndressing
+            )
+        }
+    },
     onLoadPoseTemplates = {
         withContext(Dispatchers.IO) { runCatchingCancellable { repo.listWebtoonPoseTemplates() } }
     },

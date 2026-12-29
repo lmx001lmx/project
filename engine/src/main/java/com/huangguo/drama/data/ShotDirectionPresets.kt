@@ -165,13 +165,17 @@ enum class TwoShotStaging(
 }
 
 /**
- * 角色衣着凌乱度与神态微表情渐进标签，用于跨镜情绪升温。
+ * 角色衣着褪卸与神态微表情渐进状态机（7 阶），支持跨格防自动穿回强约束。
+ * 前 4 阶（0..3）保留原枚举名与顺序，兼容历史 settings.json 与默认节奏递进；
+ * 后 3 阶（4..6）会自动清空角色基础服饰锚点、变体换装覆盖及连续性服饰状态，防止画回原衣物。
  */
 @Serializable
 enum class WardrobeDishevelment(
     val label: String,
     val shortBadge: String,
-    val promptDirective: String
+    val promptDirective: String,
+    val suppressesBaseWardrobe: Boolean = false,
+    val antiReclothingNegativeTokens: String = ""
 ) {
     NEAT(
         label = "整洁常态",
@@ -192,7 +196,35 @@ enum class WardrobeDishevelment(
         label = "发丝凌乱/水光喘息",
         shortBadge = "水光微喘",
         promptDirective = "人物发丝凌乱微湿贴于颈侧，双眸含水光微颤、双颊与耳根绯红晕染，衣褶凌乱紧贴身形轮廓，情绪张力拉满"
-    )
+    ),
+    OUTERWEAR_REMOVED(
+        label = "外套/配饰褪去",
+        shortBadge = "褪去外套",
+        promptDirective = "人物外套、大衣与外层配饰（领带/披风等）已褪去置于一旁，仅保留内层贴身服饰，肩颈与手臂线条更利落，严禁画回外套或系好领带",
+        suppressesBaseWardrobe = true,
+        antiReclothingNegativeTokens = "穿回外套, 完整西装外套, 大衣, 披风, 领带已系好"
+    ),
+    INNERWEAR_HALF_OFF(
+        label = "内衣/半褪状态",
+        shortBadge = "半褪内搭",
+        promptDirective = "人物外衣已褪去，仅保留贴身内搭或肩带轻滑半褪状态，以碎发、柔光与构图遮挡保持韩漫高级感，严禁画回原外衣或完整着装",
+        suppressesBaseWardrobe = true,
+        antiReclothingNegativeTokens = "穿回外衣, 完整西装, 扣紧衬衫, 完整连衣裙, 完整礼服, 穿戴整齐"
+    ),
+    FULLY_UNDRESSED_DRAPED(
+        label = "全褪/被褥遮挡",
+        shortBadge = "被褥遮挡",
+        promptDirective = "人物已褪去衣物，画面以柔软被褥、床单褶皱、雾气或逆光剪影自然遮挡，发丝微湿散落肩头，严禁画回基础服装、衬衫、外套或礼服",
+        suppressesBaseWardrobe = true,
+        antiReclothingNegativeTokens = "穿回衣服, 穿戴整齐, 完整西装, 衬衫, 连衣裙, 外套, 礼服, 完整着装"
+    );
+
+    companion object {
+        val TENSION_PROGRESSION: List<WardrobeDishevelment> = listOf(
+            NEAT, SLIGHTLY_LOOSE, DISHEVELED_FLUSHED, HEAVY_TENSION
+        )
+        val FULL_UNDRESS_PROGRESSION: List<WardrobeDishevelment> = entries
+    }
 }
 
 /**
@@ -233,9 +265,15 @@ object ShotDirectionAutoTagger {
     private val BACK_HUG_REGEX = Regex("背后|从后|环抱|搂住腰|耳畔|贴在背")
     private val FACE_TO_FACE_REGEX = Regex("鼻尖|咫尺|额头相抵|唇边|四目相对|呼吸交错")
 
+    private val FULLY_UNDRESSED_DRAPED_REGEX = Regex("全褪|褪尽|赤裸|不着寸缕|被褥遮挡|床单遮盖|只盖着被子|被单下|裹着被单|裹着床单")
+    private val INNERWEAR_HALF_OFF_REGEX = Regex("内衣|半褪|褪去衬衫|褪去上衣|吊带滑落|贴身内搭|胸衣|衬裙|裸肩|赤膊")
+    private val OUTERWEAR_REMOVED_REGEX = Regex("脱下外套|褪下外套|脱掉西装|扔掉外套|外套滑落|解开领带|解开皮带|摘下配饰|褪去配饰")
     private val HEAVY_TENSION_REGEX = Regex("凌乱|微湿|喘息|水光|汗湿|衣衫不整|失神")
     private val DISHEVELED_REGEX = Regex("微乱|绯红|汗珠|松散|滑落|潮红|泛红")
     private val LOOSE_REGEX = Regex("解扣|领口|微红|脸红|发丝微乱|吊带")
+
+    /** 显式穿回/整理衣物的动作关键词，用于阻止粘性褪衣状态误覆盖。 */
+    internal val REDRESS_REGEX = Regex("穿回|穿上|换回|整理好衣|穿戴整齐|系好领带|重新系好|裹上外套|拉好拉链")
 
     private val WHISPER_REGEX = Regex("低语|轻声|呢喃|耳语|气音|小声|哈…|呼…|嗯…")
     private val TREMBLING_REGEX = Regex("颤|抖|哽咽|哭腔|不要|住手|求|惊呼|喘")
@@ -287,6 +325,9 @@ object ShotDirectionAutoTagger {
         }
 
         val wardrobeState = when {
+            FULLY_UNDRESSED_DRAPED_REGEX.containsMatchIn(text) -> WardrobeDishevelment.FULLY_UNDRESSED_DRAPED
+            INNERWEAR_HALF_OFF_REGEX.containsMatchIn(text) -> WardrobeDishevelment.INNERWEAR_HALF_OFF
+            OUTERWEAR_REMOVED_REGEX.containsMatchIn(text) -> WardrobeDishevelment.OUTERWEAR_REMOVED
             HEAVY_TENSION_REGEX.containsMatchIn(text) -> WardrobeDishevelment.HEAVY_TENSION
             DISHEVELED_REGEX.containsMatchIn(text) -> WardrobeDishevelment.DISHEVELED_FLUSHED
             LOOSE_REGEX.containsMatchIn(text) -> WardrobeDishevelment.SLIGHTLY_LOOSE
@@ -798,27 +839,37 @@ object WebtoonRhythmAuditor {
                     )
                 }
             }
-            // 5. Detect within-scene wardrobe state regression (e.g., DISHEVELED_FLUSHED suddenly dropping back to NEAT)
+            // 5. Detect within-scene wardrobe state regression (e.g., undressed or DISHEVELED_FLUSHED dropping back)
             val checkedIds = sharedChars.ifEmpty { cur.characterIds.toSet() }
             if (checkedIds.isNotEmpty()) {
-                var regressed = false
+                var regressedPair: Pair<WardrobeDishevelment, WardrobeDishevelment>? = null
                 for (cid in checkedIds) {
                     val prevState = prevS.characterWardrobeStates[cid] ?: prevS.wardrobeState
                     val curState = curS.characterWardrobeStates[cid] ?: curS.wardrobeState
                     if (prevState.ordinal >= WardrobeDishevelment.DISHEVELED_FLUSHED.ordinal &&
                         curState.ordinal < prevState.ordinal) {
-                        regressed = true
+                        regressedPair = prevState to curState
                         break
                     }
                 }
-                if (regressed) {
+                if (regressedPair != null) {
+                    val (prevSt, curSt) = regressedPair
+                    val isReclothBug = prevSt.suppressesBaseWardrobe
                     issues += WebtoonRhythmIssue(
                         kind = WebtoonRhythmIssueKind.WARDROBE_REGRESSION,
                         startShotIndex = prev.shotIndex,
                         endShotIndex = cur.shotIndex,
                         firstShotId = cur.id,
-                        summary = "镜 #${prev.shotIndex}→#${cur.shotIndex} 同一场戏内着装凌乱度突然倒退（疑似穿帮）",
-                        suggestion = "建议在镜 #${cur.shotIndex} 承接上一镜仪态阶段，或显式注明整理衣领动作"
+                        summary = if (isReclothBug) {
+                            "镜 #${prev.shotIndex}→#${cur.shotIndex} 同一场戏内已达「${prevSt.shortBadge}」却回退为「${curSt.shortBadge}」（自动穿回穿帮）"
+                        } else {
+                            "镜 #${prev.shotIndex}→#${cur.shotIndex} 同一场戏内着装凌乱度突然倒退（疑似穿帮）"
+                        },
+                        suggestion = if (isReclothBug) {
+                            "建议在镜 #${cur.shotIndex} 承接「${prevSt.shortBadge}」（会自动清空基础服饰锚点），或显式注明穿回衣物动作"
+                        } else {
+                            "建议在镜 #${cur.shotIndex} 承接上一镜仪态阶段，或显式注明整理衣领动作"
+                        }
                     )
                 }
             }

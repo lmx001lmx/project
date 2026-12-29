@@ -581,6 +581,15 @@ internal fun ShotImageEditorDialog(
                                 }
                             }
                         }
+                        if (draft.wardrobeState.suppressesBaseWardrobe ||
+                            draft.characterWardrobeStates.values.any { it.suppressesBaseWardrobe }
+                        ) {
+                            Text(
+                                text = "已启用褪衣防穿回锁：自动清空对应角色基础服饰、变体换装与连续性服饰锚点，防止跨格画回原衣物。",
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 11.sp
+                            )
+                        }
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),

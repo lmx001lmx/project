@@ -492,6 +492,37 @@ internal fun StoryboardPipelineTab(
                     }
                 }
             },
+            onApplyWithUndressing = wave8Actions.onBatchApplySceneDirectionWithUndress?.let { applyUndress ->
+                { copyFromId, lighting, aspect, chainPrev, applyProgression, includeUndressing ->
+                    wave8Busy = true
+                    scope.launch {
+                        try {
+                            applyUndress(
+                                selectedEpisodeId,
+                                batchTargets.map { it.id },
+                                copyFromId,
+                                lighting,
+                                aspect,
+                                chainPrev,
+                                applyProgression,
+                                includeUndressing
+                            ).fold(
+                                onSuccess = { msg ->
+                                    showBatchSceneDirectorDialog = false
+                                    modelActions?.loadChapterDirections?.invoke(selectedEpisodeId)
+                                        ?.onSuccess { chapterDirections = it }
+                                    onStatusMessage(msg)
+                                },
+                                onFailure = { err ->
+                                    onStatusMessage(err.message ?: "同场批量导演配置失败")
+                                }
+                            )
+                        } finally {
+                            wave8Busy = false
+                        }
+                    }
+                }
+            },
             onBatchRefineFaces = wave8Actions.onBatchRefineShotFaces?.let { batchRefiner ->
                 {
                     wave8Busy = true
