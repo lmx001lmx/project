@@ -242,13 +242,13 @@ class ShotImageSettingsTest {
         }
         val report = WebtoonRhythmAuditor.audit(monotonousShots, emptyMap())
         assertTrue(report.hasIssues)
-        assertTrue(report.issues.any { it.kind == WebtoonRhythmIssueKind.MONOTONOUS_EYE_LEVEL_STREAK })
-        assertTrue(report.issues.any { it.kind == WebtoonRhythmIssueKind.MISSING_CLIMAX_BREATHING })
+        assertTrue(report.issues.any { it.kind == WebtoonRhythmIssueKind.MONOTONOUS_STREAK })
+        assertTrue(report.issues.any { it.kind == WebtoonRhythmIssueKind.MISSING_BREATHING_CLIMAX })
 
-        val patches = WebtoonRhythmAuditor.buildAutoOptimizePatches(monotonousShots, emptyMap(), emptySet())
+        val patches = WebtoonRhythmAuditor.buildAutoOptimizePatches(monotonousShots, emptyMap())
         assertTrue(patches.isNotEmpty())
         val afterAudit = WebtoonRhythmAuditor.audit(monotonousShots, patches)
-        assertFalse(afterAudit.issues.any { it.kind == WebtoonRhythmIssueKind.MISSING_CLIMAX_BREATHING })
+        assertFalse(afterAudit.issues.any { it.kind == WebtoonRhythmIssueKind.MISSING_BREATHING_CLIMAX })
     }
 
     @Test fun shotLoraAndControlNetOverridesMergeIntoComfyConfigWithoutBreakingLegacyJson() {

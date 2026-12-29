@@ -981,7 +981,7 @@ private fun WebtoonRhythmAuditCard(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = if (expanded) "点击单条预警可直接打开该镜精修抽屉" else "${report.issues.first().title}（点此展开详情）",
+                    text = if (expanded) "点击单条预警可直接打开该镜精修抽屉" else "${report.issues.first().summary}（点此展开详情）",
                     color = HuangguoColors.TextSecondary,
                     fontSize = 11.sp
                 )
@@ -1011,13 +1011,13 @@ private fun WebtoonRhythmAuditCard(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = issue.title,
+                        text = issue.summary,
                         color = HuangguoColors.TextPrimary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = issue.detail,
+                        text = issue.suggestion,
                         color = HuangguoColors.TextMuted,
                         fontSize = 10.5.sp
                     )
