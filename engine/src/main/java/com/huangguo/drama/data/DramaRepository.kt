@@ -1438,6 +1438,11 @@ class DramaRepository(
         maskLocalPath: String? = null
     ): Result<StoryboardShot> = repairShotRegionImpl(shotId, instruction, denoiseStrength, maskLocalPath)
 
+    suspend fun generateShotKeyframeCandidates(
+        shotId: String,
+        count: Int
+    ): Result<Int> = generateShotKeyframeCandidatesImpl(shotId, count)
+
     suspend fun uploadLocalImageToHost(imageFile: File): Result<String> = runSuspendCatching {
         val uploader = imageHostUploader ?: error("图床上传服务未初始化")
         val fileValid = withContext(Dispatchers.IO) {

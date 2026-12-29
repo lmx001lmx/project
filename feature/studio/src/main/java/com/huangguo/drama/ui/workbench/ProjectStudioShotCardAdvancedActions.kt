@@ -131,6 +131,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     val promptPreviewBusy = "prompt_preview:${shot.id}" in busyShotActions
     var showRepairDialog by remember(shot.id) { mutableStateOf(false) }
     var repairingRegion by remember(shot.id) { mutableStateOf(false) }
+    var drawingCandidates by remember(shot.id) { mutableStateOf(false) }
 
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -161,6 +162,29 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 enabled = !isBusy && !wave8Busy && !repairingRegion && shot.id !in lockedShotIds
             ) {
                 showRepairDialog = true
+            }
+        }
+        if (wave8Actions.onGenerateShotCandidates != null) {
+            listOf(2, 4).forEach { count ->
+                ChipButton(
+                    label = if (drawingCandidates) "连抽中..." else "连抽$count",
+                    selected = false,
+                    enabled = !isBusy && !wave8Busy && !drawingCandidates && modelLabel != null && shot.id !in lockedShotIds
+                ) {
+                    drawingCandidates = true
+                    onWave8BusyChange(true)
+                    scope.launch {
+                        try {
+                            wave8Actions.onGenerateShotCandidates.invoke(shot.id, count).fold(
+                                onSuccess = { n -> onStatusMessage("镜 #${shot.shotIndex} 已连抽 $n 张候选图，点开「编辑图与提示词」即可并排挑选") },
+                                onFailure = { err -> onStatusMessage("镜 #${shot.shotIndex} 连抽失败：${err.message ?: "未知错误"}") }
+                            )
+                        } finally {
+                            drawingCandidates = false
+                            onWave8BusyChange(false)
+                        }
+                    }
+                }
             }
         }
         ChipButton(
@@ -355,6 +379,15 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 previousShotKeyframePath = previousKeyframePath,
                 previousShotSeed = previousShotSeed,
                 previousShotSettings = previousShotSettings,
+                onGenerateCandidates = wave8Actions.onGenerateShotCandidates?.let { draw ->
+                    { count ->
+                        draw(shot.id, count).onSuccess { n ->
+                            onStatusMessage("镜 #${shot.shotIndex} 已连抽 $n 张候选图，下方历史条已更新")
+                        }.onFailure { err ->
+                            onStatusMessage("镜 #${shot.shotIndex} 连抽失败：${err.message ?: "未知错误"}")
+                        }
+                    }
+                },
                 onRestoreVersion = wave8Actions.onRestoreKeyframeVersion?.let { restore ->
                     { historyPath ->
                         restore(shot.id, historyPath).onSuccess {

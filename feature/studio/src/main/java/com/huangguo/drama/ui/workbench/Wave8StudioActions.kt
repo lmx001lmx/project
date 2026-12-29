@@ -69,13 +69,14 @@ data class StudioWave8Actions(
     val continuityV2: ContinuityV2UiActions? = null,
     val onRepairShotRegion: (suspend (shotId: String, instruction: String, denoiseStrength: Float?, maskLocalPath: String?) -> Result<StoryboardShot>)? = null,
     val onRestoreKeyframeVersion: (suspend (shotId: String, historyPath: String) -> Result<StoryboardShot>)? = null,
+    val onGenerateShotCandidates: (suspend (shotId: String, count: Int) -> Result<Int>)? = null,
 ) {
 
     /**
      * 诊断辅助：检查当前动作包是否挂载了至少一个非默认（非 noop）的自定义业务回调。
      */
     fun hasAnyCustomHandler(): Boolean =
-        onRepairShotRegion != null || onRestoreKeyframeVersion != null || continuityV2 != null || onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
+        onRepairShotRegion != null || onRestoreKeyframeVersion != null || onGenerateShotCandidates != null || continuityV2 != null || onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
             onSplitShot !== NOOP_SPLIT_SHOT ||
             onMergeWithNextShot !== NOOP_MERGE_WITH_NEXT_SHOT ||
             onMoveShot !== NOOP_MOVE_SHOT ||

@@ -183,6 +183,9 @@ fun buildStudioWave8Actions(
     onRestoreKeyframeVersion = { shotId, historyPath ->
         withContext(Dispatchers.IO) { repo.restoreShotKeyframeVersion(shotId, historyPath) }
     },
+    onGenerateShotCandidates = { shotId, count ->
+        withContext(Dispatchers.IO) { repo.generateShotKeyframeCandidates(shotId, count) }
+    },
 )
 
 /**

@@ -58,6 +58,7 @@ internal fun ShotImageEditorDialog(
     previousShotKeyframePath: String? = null,
     previousShotSeed: Long? = null,
     previousShotSettings: ShotImageSettings? = null,
+    onGenerateCandidates: (suspend (count: Int) -> Result<Int>)? = null,
     onRestoreVersion: (suspend (historyPath: String) -> Result<Unit>)? = null,
     onSave: (suspend (CompiledPromptPreview, ShotImageSettings) -> Result<Unit>)?,
     chapter: ChapterPromptTarget,
@@ -642,6 +643,32 @@ internal fun ShotImageEditorDialog(
                                 ) {
                                     draft = draft.copy(seed = previousShotSeed)
                                     error = null
+                                }
+                            }
+                        }
+                        if (enabled && onGenerateCandidates != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("多图抽卡", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                                listOf(2, 4).forEach { count ->
+                                    ChipButton("连抽 $count 张(递增Seed)", false, !saving && !missingI2IRefs) {
+                                        saving = true
+                                        error = null
+                                        scope.launch {
+                                            try {
+                                                onGenerateCandidates(count).onSuccess {
+                                                    onDismiss()
+                                                }.onFailure { err ->
+                                                    error = err.message ?: "连抽候选图失败"
+                                                }
+                                            } finally {
+                                                saving = false
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

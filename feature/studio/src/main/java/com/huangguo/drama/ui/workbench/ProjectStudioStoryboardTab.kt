@@ -349,6 +349,14 @@ internal fun ProjectStudioStoryboardTabHost(
                     }
                 }
             },
+            onGenerateShotCandidates = wave8Actions.onGenerateShotCandidates?.let { draw ->
+                { shotId, count ->
+                    draw(shotId, count).onSuccess {
+                        session.compiledPromptsByShot = session.compiledPromptsByShot - shotId
+                        modelRevision++
+                    }
+                }
+            },
             onSetChapterImagePrompt = wave8Actions.onSetChapterImagePrompt?.let { apply ->
                 { episodeId, ids, locked, prompt, source, targetMode ->
                     apply(episodeId, ids, locked, prompt, source, targetMode).onSuccess { modelRevision++ }

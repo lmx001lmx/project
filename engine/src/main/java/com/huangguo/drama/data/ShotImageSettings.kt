@@ -106,7 +106,7 @@ data class ShotImageSettings(
 
     companion object {
         const val ASPECT_RATIO_AUTO_BY_RHYTHM = "AUTO_BY_RHYTHM"
-        const val MAX_KEYFRAME_HISTORY = 6
+        const val MAX_KEYFRAME_HISTORY = 8
 
         fun appendKeyframeHistory(
             existingHistory: List<String>,

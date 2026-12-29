@@ -734,3 +734,119 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
     }
     updated
 }
+/**
+ * 单镜一键连抽多张候选图（自动递增 Seed），结果全部存入 keyframeHistory 供并排对比挑选。
+ */
+internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl(
+    shotId: String,
+    count: Int
+): Result<Int> = withShotImageAction(shotId) {
+    val drawCount = count.coerceIn(2, 4)
+    val svc = imageService ?: error("文生图服务未初始化")
+    val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
+    requireShotEditable(shot)
+    val prepared = prepareShotImage(shot)
+    val imgCfg = prepared.config
+    if (imgCfg.providerType != ImageProviderType.LOCAL_KEYFRAME && !imgCfg.isReadyForRemote()) {
+        error("绘图模型未就绪（${imgCfg.providerType.displayName} 缺少接口地址或 API Key）")
+    }
+    val project = prepared.project
+    val preview = prepared.preview
+    val refUrls = withContext(Dispatchers.IO) {
+        val sources = preview.settings.selectReferences(prepared.automaticReferences, preview.referenceLimit)
+        sources.map { path ->
+            if (imgCfg.usesLocalAssetUpload() || path.startsWith("https://", true) || path.startsWith("http://", true)) path
+            else {
+                val file = resolveExistingLocalFile(path) ?: error("分镜参考图缺失，请重新绑定")
+                uploadLocalImageToHost(file).getOrThrow().trim().also {
+                    require(it.startsWith("https://", true) || it.startsWith("http://", true)) { "分镜参考图上传失败，未提交连抽" }
+                }
+            }
+        }.distinct()
+    }
+    val effectiveImgCfg = preview.settings.applyComfyOverrides(imgCfg)
+    val controlNetPath = preview.settings.controlNetOverride?.referenceImagePath?.trim()?.takeIf(String::isNotEmpty)
+    val effectiveAspectRatio = preview.settings.effectiveAspectRatio(project.aspectRatio)
+    val baseSeed = preview.settings.seed ?: prepared.seed ?: (kotlin.math.abs(System.nanoTime() % 2_000_000_000L).coerceAtLeast(1L))
+    val estSingleCost = estimateImageCallCostCny(imgCfg)
+
+    val producedPaths = mutableListOf<String>()
+    for (idx in 0 until drawCount) {
+        val drawSeed = baseSeed + idx
+        val generated = withMediaBudgetReservation(
+            projectId = project.id,
+            estimatedCostCny = estSingleCost,
+            stageLabel = "分镜连抽 ${idx + 1}/$drawCount(${imgCfg.providerType.displayName})",
+            beforeDispatch = {
+                check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
+                    "分镜已变化或锁定，已取消后续连抽"
+                }
+            }
+        ) { charge ->
+            val result = svc.generateKeyframe(
+                config = effectiveImgCfg,
+                prompt = preview.positivePrompt,
+                shotLabel = "镜#${shot.shotIndex} · 候选${idx + 1}",
+                outputName = "kf_${shot.id}_c${idx + 1}_${System.currentTimeMillis()}",
+                accentColor = project.coverColorStart,
+                secondaryColor = project.coverColorEnd,
+                referenceImageUrls = refUrls,
+                aspectRatio = effectiveAspectRatio,
+                seed = drawSeed,
+                negativePrompt = preview.negativePrompt,
+                strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE,
+                denoise = preview.settings.denoiseStrength?.toDouble(),
+                controlNetImagePath = controlNetPath
+            )
+            if (result.usedRemote && estSingleCost > 0.0) {
+                charge(
+                    ActualCostLedgerEntry(
+                        id = UUID.randomUUID().toString(),
+                        timestamp = System.currentTimeMillis(),
+                        shotId = shot.id,
+                        providerId = imgCfg.providerType.id,
+                        providerName = imgCfg.providerType.displayName,
+                        modelName = imgCfg.modelName,
+                        action = "IMAGE_KEYFRAME_CANDIDATE",
+                        durationSeconds = 0,
+                        amountCny = estSingleCost,
+                        outcome = "SUCCEEDED",
+                        costBasis = "provider_rate_estimate",
+                        stage = "IMAGE",
+                        projectId = project.id,
+                        episodeId = shot.episodeId,
+                        quantity = 1.0,
+                        unit = "image"
+                    )
+                )
+            }
+            result
+        }
+        producedPaths += generated.localFile.absolutePath
+    }
+
+    val latest = dao.getShot(shotId)?.toDomain() ?: error("分镜已删除")
+    val newActive = producedPaths.first()
+    val previousActive = latest.keyframeLocalPath.trim()
+    val curSettings = readShotImageSettings(latest)
+    var updatedHistory = curSettings.keyframeHistory
+    if (previousActive.isNotEmpty() && previousActive != newActive && resolveExistingLocalFile(previousActive) != null) {
+        updatedHistory = ShotImageSettings.appendKeyframeHistory(updatedHistory, previousActive)
+    }
+    for (candidate in producedPaths.drop(1).asReversed()) {
+        updatedHistory = ShotImageSettings.appendKeyframeHistory(updatedHistory, candidate)
+    }
+    val updatedShot = latest.copy(
+        keyframeLocalPath = newActive,
+        status = ShotStatus.COMPLETED,
+        progressPercent = 100,
+        errorMessage = "",
+        updatedAt = System.currentTimeMillis()
+    )
+    runInRoomTransaction {
+        writeShotImageSettings(latest, curSettings.copy(keyframeHistory = updatedHistory))
+        dao.invalidateEpisodeExport(latest.episodeId)
+        dao.upsertShot(updatedShot.toEntity())
+    }
+    producedPaths.size
+}
