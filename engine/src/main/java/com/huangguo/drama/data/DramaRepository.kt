@@ -43,6 +43,7 @@ import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.TaskLogEntry

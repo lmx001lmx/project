@@ -284,7 +284,7 @@ suspend fun DramaRepository.saveShotImageSettings(
     saveShotImageInputs(shot, preview.settings, edited, preview.referenceLimit)
 }
 
-private suspend fun DramaRepository.commitShotImageSettings(
+internal suspend fun DramaRepository.commitShotImageSettings(
     shot: StoryboardShot, previous: ShotImageSettings, saved: ShotImageSettings, onCommit: () -> Unit = {}
 ) = lockedShotsMutex.withLock {
     runInRoomTransaction {
