@@ -653,3 +653,147 @@ internal suspend fun DramaRepository.readWebtoonLayoutHintsForChapter(
     }
     scales to bleeds
 }
+
+
+/**
+ * 计算连续多镜的仪态阶梯递进序列：
+ * 从整理完好（NEAT）平滑过渡到领口松散（SLIGHTLY_LOOSE）、微乱泛红（DISHEVELED_FLUSHED）直至凌乱高张力（HEAVY_TENSION）。
+ */
+internal fun computeWardrobeProgressionStages(count: Int): List<WardrobeDishevelment> {
+    if (count <= 0) return emptyList()
+    val stages = WardrobeDishevelment.entries
+    if (count == 1) return listOf(WardrobeDishevelment.SLIGHTLY_LOOSE)
+    return List(count) { idx ->
+        val stageIndex = ((idx * stages.size) / count).coerceIn(0, stages.lastIndex)
+        stages[stageIndex]
+    }
+}
+
+/**
+ * 同场戏多镜批量导演配置：支持将选中分镜（或整场同场景分镜）一键套用光影、链式图生图、画幅比例、
+ * 复制首镜导演/LoRA/ControlNet，或自动套用「仪态阶梯递进」。
+ */
+suspend fun DramaRepository.batchApplyShotDirection(
+    episodeId: String,
+    shotIds: Collection<String>,
+    copyFromShotId: String? = null,
+    lightingPreset: WebtoonLightingPreset? = null,
+    aspectRatioOverride: String? = null,
+    chainPreviousKeyframe: Boolean? = null,
+    denoiseStrength: Float? = null,
+    applyWardrobeProgression: Boolean = false
+): Result<String> = runSuspendCatching {
+    withContext(Dispatchers.IO) {
+        val targetIdSet = shotIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        require(episodeId.isNotBlank() && targetIdSet.isNotEmpty()) { "请先选择要批量设置的同场分镜" }
+        val lockedIds = getLockedShotIds()
+        val orderedTargets = dao.getEpisodeShots(episodeId)
+            .map { it.toDomain() }
+            .filter { it.id in targetIdSet && it.id !in lockedIds }
+            .sortedBy { it.shotIndex }
+        require(orderedTargets.isNotEmpty()) { "选中的分镜均已锁定或不存在" }
+
+        val seedSettings = copyFromShotId?.trim()?.takeIf { it.isNotEmpty() }?.let { seedId ->
+            dao.getShot(seedId)?.toDomain()?.let { readShotImageSettings(it) }
+        }
+        val progression = if (applyWardrobeProgression) {
+            computeWardrobeProgressionStages(orderedTargets.size)
+        } else {
+            emptyList()
+        }
+
+        val reserved = mutableListOf<String>()
+        val written = mutableListOf<Pair<StoryboardShot, ShotImageSettings>>()
+        lockedShotsMutex.withLock {
+            try {
+                for (shot in orderedTargets) {
+                    requireNoActiveShotWork(shot)
+                    check(activeShotImageActions.add(shot.id)) { "镜 #${shot.shotIndex} 正在保存或生图，请稍后重试" }
+                    reserved.add(shot.id)
+                }
+                orderedTargets.forEachIndexed { idx, shot ->
+                    val previous = readShotImageSettings(shot)
+                    var updated = previous
+                    if (seedSettings != null) {
+                        updated = updated.copy(
+                            cameraAngle = seedSettings.cameraAngle,
+                            lightingPreset = seedSettings.lightingPreset,
+                            twoShotStaging = seedSettings.twoShotStaging,
+                            aspectRatioOverride = seedSettings.aspectRatioOverride,
+                            chainPreviousKeyframe = seedSettings.chainPreviousKeyframe,
+                            denoiseStrength = seedSettings.denoiseStrength,
+                            loraOverrides = seedSettings.loraOverrides,
+                            controlNetOverride = seedSettings.controlNetOverride
+                        )
+                    }
+                    if (lightingPreset != null) {
+                        updated = updated.copy(lightingPreset = lightingPreset)
+                    }
+                    if (aspectRatioOverride != null) {
+                        updated = updated.copy(aspectRatioOverride = aspectRatioOverride.trim())
+                    }
+                    if (chainPreviousKeyframe != null) {
+                        updated = updated.copy(
+                            chainPreviousKeyframe = if (idx == 0 && copyFromShotId == null && chainPreviousKeyframe) {
+                                // 选区首镜保留自身起手状态，从第 2 镜起链式接续上一镜成图
+                                previous.chainPreviousKeyframe
+                            } else {
+                                chainPreviousKeyframe
+                            }
+                        )
+                    }
+                    if (denoiseStrength != null) {
+                        updated = updated.copy(denoiseStrength = denoiseStrength.coerceIn(0.15f, 0.95f))
+                    }
+                    if (applyWardrobeProgression && idx < progression.size) {
+                        updated = updated.copy(wardrobeState = progression[idx])
+                    }
+                    if (updated != previous) {
+                        writeShotImageSettings(shot, updated)
+                        written.add(shot to previous)
+                    }
+                }
+            } catch (failure: Throwable) {
+                for ((shot, previous) in written.asReversed()) {
+                    runCatching { writeShotImageSettings(shot, previous) }.onFailure { failure.addSuppressed(it) }
+                }
+                throw failure
+            } finally {
+                reserved.forEach { activeShotImageActions.remove(it) }
+            }
+        }
+        val skippedLocked = targetIdSet.size - orderedTargets.size
+        buildString {
+            append("已为 ${orderedTargets.size} 个同场分镜批量套用导演配置")
+            if (applyWardrobeProgression) append("（含仪态阶梯递进）")
+            if (skippedLocked > 0) append("，跳过 $skippedLocked 个已锁定分镜")
+        }
+    }
+}
+
+/**
+ * 竖屏条漫预演流中的轻量级单镜快捷微调（格高节奏 / 气泡停靠区）。
+ */
+suspend fun DramaRepository.quickUpdateShotWebtoonPreview(
+    shot: StoryboardShot,
+    panelRhythm: WebtoonPanelRhythm? = null,
+    bubblePlacement: WebtoonBubblePlacement? = null
+): Result<String> = withShotImageAction(shot.id) {
+    withContext(Dispatchers.IO) {
+        val latest = dao.getShot(shot.id)?.toDomain() ?: error("未找到分镜")
+        requireShotEditable(latest)
+        val previous = readShotImageSettings(latest)
+        val updated = previous.copy(
+            panelRhythm = panelRhythm ?: previous.panelRhythm,
+            bubblePlacement = bubblePlacement ?: previous.bubblePlacement
+        )
+        if (updated != previous) {
+            commitShotImageSettings(latest, previous, updated)
+        }
+        buildString {
+            append("镜 #${latest.shotIndex} 已更新")
+            if (panelRhythm != null) append(" · ${panelRhythm.label}")
+            if (bubblePlacement != null) append(" · 气泡${bubblePlacement.label}")
+        }
+    }
+}

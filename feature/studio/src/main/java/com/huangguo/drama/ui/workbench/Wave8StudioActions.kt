@@ -12,6 +12,8 @@ import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.TwoShotStaging
 import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonBubbleStyle
+import com.huangguo.drama.data.WebtoonBubblePlacement
+import com.huangguo.drama.data.WebtoonPoseTemplate
 import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.data.local.ShotImageModel
 import com.huangguo.drama.domain.model.ArcBaselineCheckpoint
@@ -70,13 +72,20 @@ data class StudioWave8Actions(
     val onRepairShotRegion: (suspend (shotId: String, instruction: String, denoiseStrength: Float?, maskLocalPath: String?) -> Result<StoryboardShot>)? = null,
     val onRestoreKeyframeVersion: (suspend (shotId: String, historyPath: String) -> Result<StoryboardShot>)? = null,
     val onGenerateShotCandidates: (suspend (shotId: String, count: Int) -> Result<Int>)? = null,
+    val onRefineShotFace: (suspend (shotId: String) -> Result<StoryboardShot>)? = null,
+    val onQuickUpdateWebtoonPreview: (suspend (shot: StoryboardShot, rhythm: WebtoonPanelRhythm?, placement: WebtoonBubblePlacement?) -> Result<String>)? = null,
+    val onBatchApplySceneDirection: (suspend (episodeId: String, shotIds: Collection<String>, copyFromShotId: String?, lightingPreset: WebtoonLightingPreset?, aspectRatioOverride: String?, chainPreviousKeyframe: Boolean?, applyWardrobeProgression: Boolean) -> Result<String>)? = null,
+    val onLoadPoseTemplates: (suspend () -> Result<List<WebtoonPoseTemplate>>)? = null,
+    val onSavePoseTemplate: (suspend (shotId: String, name: String, categoryTag: String) -> Result<WebtoonPoseTemplate>)? = null,
+    val onApplyPoseTemplate: (suspend (shotId: String, templateId: String) -> Result<String>)? = null,
+    val onDeletePoseTemplate: (suspend (templateId: String) -> Result<Unit>)? = null,
 ) {
 
     /**
      * 诊断辅助：检查当前动作包是否挂载了至少一个非默认（非 noop）的自定义业务回调。
      */
     fun hasAnyCustomHandler(): Boolean =
-        onRepairShotRegion != null || onRestoreKeyframeVersion != null || onGenerateShotCandidates != null || continuityV2 != null || onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
+        onRepairShotRegion != null || onRestoreKeyframeVersion != null || onGenerateShotCandidates != null || onRefineShotFace != null || onQuickUpdateWebtoonPreview != null || onBatchApplySceneDirection != null || onApplyPoseTemplate != null || continuityV2 != null || onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
             onSplitShot !== NOOP_SPLIT_SHOT ||
             onMergeWithNextShot !== NOOP_MERGE_WITH_NEXT_SHOT ||
             onMoveShot !== NOOP_MOVE_SHOT ||

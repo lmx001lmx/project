@@ -25,6 +25,12 @@ import com.huangguo.drama.data.selectChapterImageMode
 import com.huangguo.drama.data.autoOptimizeChapterWebtoonRhythm
 import com.huangguo.drama.data.loadChapterDirectionSettings
 import com.huangguo.drama.data.restoreShotKeyframeVersion
+import com.huangguo.drama.data.applyWebtoonPoseTemplate
+import com.huangguo.drama.data.batchApplyShotDirection
+import com.huangguo.drama.data.deleteWebtoonPoseTemplate
+import com.huangguo.drama.data.listWebtoonPoseTemplates
+import com.huangguo.drama.data.quickUpdateShotWebtoonPreview
+import com.huangguo.drama.data.saveShotAsWebtoonPoseTemplate
 import com.huangguo.drama.data.selectChapterLightingPreset
 import com.huangguo.drama.data.selectChapterImageProfile
 import com.huangguo.drama.data.selectShotDirection
@@ -185,6 +191,37 @@ fun buildStudioWave8Actions(
     },
     onGenerateShotCandidates = { shotId, count ->
         withContext(Dispatchers.IO) { repo.generateShotKeyframeCandidates(shotId, count) }
+    },
+    onRefineShotFace = { shotId ->
+        withContext(Dispatchers.IO) { repo.refineShotFaceDetail(shotId) }
+    },
+    onQuickUpdateWebtoonPreview = { shot, rhythm, placement ->
+        withContext(Dispatchers.IO) { repo.quickUpdateShotWebtoonPreview(shot, rhythm, placement) }
+    },
+    onBatchApplySceneDirection = { episodeId, shotIds, copyFromShotId, lightingPreset, aspectRatioOverride, chainPrev, applyProgression ->
+        withContext(Dispatchers.IO) {
+            repo.batchApplyShotDirection(
+                episodeId = episodeId,
+                shotIds = shotIds,
+                copyFromShotId = copyFromShotId,
+                lightingPreset = lightingPreset,
+                aspectRatioOverride = aspectRatioOverride,
+                chainPreviousKeyframe = chainPrev,
+                applyWardrobeProgression = applyProgression
+            )
+        }
+    },
+    onLoadPoseTemplates = {
+        withContext(Dispatchers.IO) { runCatchingCancellable { repo.listWebtoonPoseTemplates() } }
+    },
+    onSavePoseTemplate = { shotId, name, tag ->
+        withContext(Dispatchers.IO) { repo.saveShotAsWebtoonPoseTemplate(shotId, name, tag) }
+    },
+    onApplyPoseTemplate = { shotId, templateId ->
+        withContext(Dispatchers.IO) { repo.applyWebtoonPoseTemplate(shotId, templateId) }
+    },
+    onDeletePoseTemplate = { templateId ->
+        withContext(Dispatchers.IO) { repo.deleteWebtoonPoseTemplate(templateId) }
     },
 )
 

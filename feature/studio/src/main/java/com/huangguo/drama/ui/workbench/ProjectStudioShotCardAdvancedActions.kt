@@ -131,7 +131,11 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     val promptPreviewBusy = "prompt_preview:${shot.id}" in busyShotActions
     var showRepairDialog by remember(shot.id) { mutableStateOf(false) }
     var repairingRegion by remember(shot.id) { mutableStateOf(false) }
+    var refiningFace by remember(shot.id) { mutableStateOf(false) }
     var drawingCandidates by remember(shot.id) { mutableStateOf(false) }
+    var showSavePoseDialog by remember(shot.id) { mutableStateOf(false) }
+    var showPosePickerDialog by remember(shot.id) { mutableStateOf(false) }
+    var poseBusy by remember(shot.id) { mutableStateOf(false) }
 
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -163,6 +167,41 @@ internal fun ShotAdvancedActionsAndDrawersSection(
             ) {
                 showRepairDialog = true
             }
+        }
+        if (hasKeyframe && wave8Actions.onRefineShotFace != null) {
+            ChipButton(
+                label = if (refiningFace) "修脸中..." else "一键修脸",
+                selected = false,
+                enabled = !isBusy && !wave8Busy && !refiningFace && shot.id !in lockedShotIds
+            ) {
+                refiningFace = true
+                onWave8BusyChange(true)
+                scope.launch {
+                    try {
+                        wave8Actions.onRefineShotFace.invoke(shot.id).fold(
+                            onSuccess = { onStatusMessage("镜 #${shot.shotIndex} 人脸与眼神精修完成（旧图已存入历史可回退）") },
+                            onFailure = { err -> onStatusMessage("镜 #${shot.shotIndex} 修脸失败：${err.message ?: "未知错误"}") }
+                        )
+                    } finally {
+                        refiningFace = false
+                        onWave8BusyChange(false)
+                    }
+                }
+            }
+        }
+        if (hasKeyframe && wave8Actions.onSavePoseTemplate != null) {
+            ChipButton(
+                label = "藏姿势",
+                selected = false,
+                enabled = !isBusy && !wave8Busy && !poseBusy
+            ) { showSavePoseDialog = true }
+        }
+        if (wave8Actions.onApplyPoseTemplate != null && wave8Actions.onLoadPoseTemplates != null) {
+            ChipButton(
+                label = "姿势库",
+                selected = false,
+                enabled = !isBusy && !wave8Busy && !poseBusy && shot.id !in lockedShotIds
+            ) { showPosePickerDialog = true }
         }
         if (wave8Actions.onGenerateShotCandidates != null) {
             listOf(2, 4).forEach { count ->
@@ -481,7 +520,67 @@ internal fun ShotAdvancedActionsAndDrawersSection(
         StudioDeleteButton(shot.id, "分镜", "镜 #${shot.shotIndex}", onDeleteShot)
     }
 
-    if (showRepairDialog && wave8Actions.onRepairShotRegion != null) {
+    if (showSavePoseDialog && wave8Actions.onSavePoseTemplate != null) {
+        SavePoseTemplateDialog(
+            shotIndex = shot.shotIndex,
+            busy = poseBusy,
+            onDismiss = { showSavePoseDialog = false },
+            onConfirm = { tplName, tplTag ->
+                poseBusy = true
+                scope.launch {
+                    try {
+                        wave8Actions.onSavePoseTemplate.invoke(shot.id, tplName, tplTag).fold(
+                            onSuccess = { saved ->
+                                showSavePoseDialog = false
+                                onStatusMessage("已收藏姿势模板「${saved.name}」（${saved.categoryTag}）")
+                            },
+                            onFailure = { err ->
+                                onStatusMessage("收藏姿势模板失败：${err.message ?: "未知错误"}")
+                            }
+                        )
+                    } finally {
+                        poseBusy = false
+                    }
+                }
+            }
+        )
+    }
+    if (showPosePickerDialog && wave8Actions.onLoadPoseTemplates != null && wave8Actions.onApplyPoseTemplate != null) {
+        WebtoonPoseTemplatePickerDialog(
+            shotIndex = shot.shotIndex,
+            loadTemplates = wave8Actions.onLoadPoseTemplates,
+            busy = poseBusy,
+            onDismiss = { showPosePickerDialog = false },
+            onApplyTemplate = { tpl ->
+                poseBusy = true
+                onWave8BusyChange(true)
+                scope.launch {
+                    try {
+                        wave8Actions.onApplyPoseTemplate.invoke(shot.id, tpl.id).fold(
+                            onSuccess = { msg ->
+                                showPosePickerDialog = false
+                                onStatusMessage(msg)
+                            },
+                            onFailure = { err ->
+                                onStatusMessage("套用姿势模板失败：${err.message ?: "未知错误"}")
+                            }
+                        )
+                    } finally {
+                        poseBusy = false
+                        onWave8BusyChange(false)
+                    }
+                }
+            },
+            onDeleteTemplate = wave8Actions.onDeletePoseTemplate?.let { deleter ->
+                { tpl ->
+                    scope.launch {
+                        deleter(tpl.id).onSuccess { onStatusMessage("已删除姿势模板「${tpl.name}」") }
+                    }
+                }
+            }
+        )
+    }
+        if (showRepairDialog && wave8Actions.onRepairShotRegion != null) {
         val repairContext = LocalContext.current
         ShotRegionRepairDialog(
             shotId = shot.id,

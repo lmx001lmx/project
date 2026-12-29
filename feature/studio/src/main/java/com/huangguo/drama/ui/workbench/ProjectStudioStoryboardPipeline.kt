@@ -159,6 +159,9 @@ internal fun StoryboardPipelineTab(
     var newShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var creatingShot by remember(selectedEpisodeId) { mutableStateOf(false) }
     var shotStatusFilter by remember(selectedEpisodeId) { mutableStateOf("ALL") }
+    var reviewQuickFilter by remember(selectedEpisodeId) { mutableStateOf(StoryboardReviewQuickFilter.ALL) }
+    var reviewSceneFilterId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
+    var showBatchSceneDirectorDialog by remember(selectedEpisodeId) { mutableStateOf(false) }
     var wave8MultiSelectMode by remember(selectedEpisodeId) { mutableStateOf(false) }
     var wave8Selection by remember(selectedEpisodeId) { mutableStateOf(Wave8StoryboardSelectionState()) }
     var wave8Busy by remember(selectedEpisodeId) { mutableStateOf(false) }
@@ -328,7 +331,49 @@ internal fun StoryboardPipelineTab(
             dismissButton = { TextButton(onClick = { confirmUnlock = false }) { Text("取消") } }
         )
     }
-    val listState = rememberLazyListState()
+    if (showBatchSceneDirectorDialog && wave8Actions.onBatchApplySceneDirection != null && selectedEpisodeId.isNotBlank()) {
+        val batchTargets = remember(shots, filteredShots, wave8Selection) {
+            if (wave8Selection.selectedCount > 0) {
+                shots.filter { wave8Selection.isSelected(it.id) }
+            } else {
+                filteredShots
+            }
+        }
+        BatchSceneDirectorDialog(
+            targetShots = batchTargets,
+            busy = wave8Busy,
+            onDismiss = { showBatchSceneDirectorDialog = false },
+            onApply = { copyFromId, lighting, aspect, chainPrev, applyProgression ->
+                wave8Busy = true
+                scope.launch {
+                    try {
+                        wave8Actions.onBatchApplySceneDirection.invoke(
+                            selectedEpisodeId,
+                            batchTargets.map { it.id },
+                            copyFromId,
+                            lighting,
+                            aspect,
+                            chainPrev,
+                            applyProgression
+                        ).fold(
+                            onSuccess = { msg ->
+                                showBatchSceneDirectorDialog = false
+                                modelActions?.loadChapterDirections?.invoke(selectedEpisodeId)
+                                    ?.onSuccess { chapterDirections = it }
+                                onStatusMessage(msg)
+                            },
+                            onFailure = { err ->
+                                onStatusMessage(err.message ?: "同场批量导演配置失败")
+                            }
+                        )
+                    } finally {
+                        wave8Busy = false
+                    }
+                }
+            }
+        )
+    }
+        val listState = rememberLazyListState()
     var highlightedShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var expandedPromptShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var showSnapshotsPanel by remember(selectedEpisodeId) { mutableStateOf(false) }
@@ -380,14 +425,23 @@ internal fun StoryboardPipelineTab(
     val unresolvedReviewShotIds = remember(episodeReviewNotes) {
         episodeReviewNotes.filter { !it.resolved }.map { it.shotId }.toSet()
     }
-    val filteredShots = remember(shots, shotStatusFilter, lockedShotIds, unresolvedReviewShotIds) {
-        when (shotStatusFilter) {
+    val filteredShots = remember(
+        shots, shotStatusFilter, lockedShotIds, unresolvedReviewShotIds,
+        reviewQuickFilter, reviewSceneFilterId, chapterDirections
+    ) {
+        val statusFiltered = when (shotStatusFilter) {
             "PENDING" -> shots.filter { it.status != ShotStatus.COMPLETED }
             "FAILED" -> shots.filter { it.status == ShotStatus.FAILED }
             "LOCKED" -> shots.filter { it.id in lockedShotIds }
             "NEEDS_REVIEW" -> shots.filter { it.id in unresolvedReviewShotIds }
             else -> shots
         }
+        filterShotsForReview(
+            shots = statusFiltered,
+            quickFilter = reviewQuickFilter,
+            sceneFilterId = reviewSceneFilterId,
+            directions = chapterDirections
+        )
     }
     var viewMode by remember { mutableStateOf(StoryboardViewMode.WALL) }
     var inspectedShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
@@ -409,6 +463,8 @@ internal fun StoryboardPipelineTab(
         val wasFilteredOut = filteredShots.none { it.id == targetId }
         val effectiveShots = if (wasFilteredOut) {
             shotStatusFilter = "ALL"
+            reviewQuickFilter = StoryboardReviewQuickFilter.ALL
+            reviewSceneFilterId = null
             shots
         } else {
             filteredShots
@@ -748,6 +804,23 @@ internal fun StoryboardPipelineTab(
                 }
             }
 
+            if (shots.isNotEmpty()) {
+                item(key = "storyboard_review_filter_bar_${selectedEpisodeId}") {
+                    StoryboardReviewFilterBar(
+                        shots = shots,
+                        scenes = scenes,
+                        directions = chapterDirections,
+                        activeQuickFilter = reviewQuickFilter,
+                        onSelectQuickFilter = { reviewQuickFilter = it },
+                        activeSceneFilterId = reviewSceneFilterId,
+                        onSelectSceneFilterId = { reviewSceneFilterId = it },
+                        canBatchDirector = wave8Actions.onBatchApplySceneDirection != null && chapterSettingsEnabled,
+                        selectedCount = wave8Selection.selectedCount,
+                        onOpenBatchDirector = { showBatchSceneDirectorDialog = true }
+                    )
+                }
+            }
+
             if (episodes.isEmpty()) {
                 item(key = "empty_episodes_sb") {
                     Text(
@@ -837,7 +910,53 @@ internal fun StoryboardPipelineTab(
                                     } else {
                                         inspectedShotId = shot.id
                                     }
-                                }
+                                },
+                                canQuickEdit = !wave8MultiSelectMode && !wave8Busy && shot.id !in lockedShotIds,
+                                onQuickUpdatePreview = wave8Actions.onQuickUpdateWebtoonPreview?.let { updater ->
+                                    { newRhythm, newPlacement ->
+                                        scope.launch {
+                                            updater(shot, newRhythm, newPlacement).fold(
+                                                onSuccess = { msg ->
+                                                    modelActions?.loadChapterDirections?.invoke(selectedEpisodeId)
+                                                        ?.onSuccess { chapterDirections = it }
+                                                    onStatusMessage(msg)
+                                                },
+                                                onFailure = { err -> onStatusMessage(err.message ?: "更新预演设置失败") }
+                                            )
+                                        }
+                                    }
+                                },
+                                onQuickSwitchCandidate = wave8Actions.onRestoreKeyframeVersion?.let { restorer ->
+                                    { path ->
+                                        wave8Busy = true
+                                        scope.launch {
+                                            try {
+                                                restorer(shot.id, path).fold(
+                                                    onSuccess = { onStatusMessage("镜 #${shot.shotIndex} 已切换候选图") },
+                                                    onFailure = { err -> onStatusMessage(err.message ?: "切换候选图失败") }
+                                                )
+                                            } finally {
+                                                wave8Busy = false
+                                            }
+                                        }
+                                    }
+                                },
+                                onQuickRefineFace = wave8Actions.onRefineShotFace?.let { refiner ->
+                                    {
+                                        wave8Busy = true
+                                        scope.launch {
+                                            try {
+                                                refiner(shot.id).fold(
+                                                    onSuccess = { onStatusMessage("镜 #${shot.shotIndex} 一键修脸完成") },
+                                                    onFailure = { err -> onStatusMessage(err.message ?: "修脸失败") }
+                                                )
+                                            } finally {
+                                                wave8Busy = false
+                                            }
+                                        }
+                                    }
+                                },
+                                onQuickRegenerate = { onGenerateKeyframe(shot.id) }
                             )
                         }
                     }

@@ -1443,6 +1443,19 @@ class DramaRepository(
         count: Int
     ): Result<Int> = generateShotKeyframeCandidatesImpl(shotId, count)
 
+    /**
+     * 成图后一键人脸/眼神精修（ADetailer 风格低重绘幅度精修，自动留存原图历史支持回退）。
+     */
+    suspend fun refineShotFaceDetail(
+        shotId: String,
+        denoiseStrength: Float = 0.32f
+    ): Result<StoryboardShot> = repairShotRegionImpl(
+        shotId = shotId,
+        instruction = "ADetailer face and eyes high-detail refinement: crisp expressive glossy webtoon eyes, delicate eyelashes, clean facial symmetry, refined lips and luminous soft skin shading; strictly preserve original composition, pose, camera angle, clothing, lighting and background",
+        denoiseStrength = denoiseStrength.coerceIn(0.15f, 0.50f),
+        maskLocalPath = null
+    )
+
     suspend fun uploadLocalImageToHost(imageFile: File): Result<String> = runSuspendCatching {
         val uploader = imageHostUploader ?: error("图床上传服务未初始化")
         val fileValid = withContext(Dispatchers.IO) {

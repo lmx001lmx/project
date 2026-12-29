@@ -3,6 +3,7 @@ package com.huangguo.drama.ui.workbench
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -567,10 +568,17 @@ internal fun StoryboardWebtoonPreviewPanel(
     chapterRevision: Int,
     loadSummary: (suspend (StoryboardShot) -> Result<ShotImageSummary>)?,
     isHighlighted: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    canQuickEdit: Boolean = false,
+    onQuickUpdatePreview: ((WebtoonPanelRhythm?, WebtoonBubblePlacement?) -> Unit)? = null,
+    onQuickSwitchCandidate: ((String) -> Unit)? = null,
+    onQuickRefineFace: (() -> Unit)? = null,
+    onQuickRegenerate: (() -> Unit)? = null
 ) {
-    var summary by remember(shot.id, chapterRevision) { mutableStateOf<ShotImageSummary?>(null) }
-    LaunchedEffect(shot.id, chapterRevision) {
+    var localRev by remember(shot.id) { mutableStateOf(0) }
+    var showQuickBar by remember(shot.id) { mutableStateOf(false) }
+    var summary by remember(shot.id, chapterRevision, localRev) { mutableStateOf<ShotImageSummary?>(null) }
+    LaunchedEffect(shot.id, chapterRevision, localRev) {
         loadSummary?.invoke(shot)?.onSuccess { summary = it }
     }
     val rhythm = summary?.panelRhythm ?: WebtoonPanelRhythm.STANDARD
@@ -807,6 +815,109 @@ internal fun StoryboardWebtoonPreviewPanel(
                             }
                         }
                     }
+                }
+            }
+            if (canQuickEdit && (onQuickUpdatePreview != null || onQuickRefineFace != null || onQuickRegenerate != null)) {
+                Text(
+                    text = if (showQuickBar) "收起微调" else "微调",
+                    color = Color(0xFF1A1408),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(HuangguoColors.MangoGold.copy(alpha = 0.92f))
+                        .clickable { showQuickBar = !showQuickBar }
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+        if (showQuickBar && canQuickEdit) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF1D1B24))
+                    .border(0.5.dp, HuangguoColors.MangoGold.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (onQuickUpdatePreview != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("格高:", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                        WebtoonPanelRhythm.entries.forEach { r ->
+                            ChipButton(label = r.shortBadge, selected = rhythm == r) {
+                                onQuickUpdatePreview(r, null)
+                                summary = summary?.copy(panelRhythm = r)
+                                localRev++
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("气泡:", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                        WebtoonBubblePlacement.entries.forEach { p ->
+                            ChipButton(label = p.label, selected = bubblePlacement == p) {
+                                onQuickUpdatePreview(null, p)
+                                summary = summary?.copy(bubblePlacement = p)
+                                localRev++
+                            }
+                        }
+                    }
+                }
+                val history = summary?.keyframeHistory.orEmpty().filter { File(it).exists() }
+                if (history.isNotEmpty() && onQuickSwitchCandidate != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("候选:", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                        history.take(5).forEachIndexed { idx, path ->
+                            AsyncImage(
+                                model = File(path),
+                                contentDescription = "候选图${idx + 1}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        onQuickSwitchCandidate(path)
+                                        localRev++
+                                    }
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (hasKeyframe && onQuickRefineFace != null) {
+                        ChipButton(label = "一键修脸", selected = false) { onQuickRefineFace() }
+                    }
+                    if (onQuickRegenerate != null) {
+                        ChipButton(label = "重绘本镜", selected = false) { onQuickRegenerate() }
+                    }
+                    ChipButton(label = "完整检视", selected = false) { onClick() }
                 }
             }
         }
