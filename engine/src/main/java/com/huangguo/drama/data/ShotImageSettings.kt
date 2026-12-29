@@ -148,8 +148,12 @@ private suspend fun DramaRepository.importShotReference(shot: StoryboardShot, so
     dir.mkdirs()
     val temp = File.createTempFile(".import-", ".tmp", dir)
     try {
+        val isEpisodeKeyframe = source.isNotBlank() && (
+            source == shot.keyframeLocalPath ||
+                dao.getEpisodeShots(shot.episodeId).any { it.keyframeLocalPath == source }
+        )
         val input = when {
-            source.isNotBlank() && source == shot.keyframeLocalPath -> resolveExistingLocalFile(source)?.inputStream()
+            isEpisodeKeyframe -> resolveExistingLocalFile(source)?.inputStream()
             source.startsWith("content://") -> appContext?.contentResolver?.openInputStream(Uri.parse(source))
             else -> null
         } ?: error("无法读取参考图，请重新选择")
@@ -341,6 +345,24 @@ suspend fun DramaRepository.selectChapterImageMode(
                 append("。其中 $missingRefs 镜暂无参考图且未开启自动补图，请补充后再生成")
             }
         }
+    }
+}
+
+/** Applies a Toptoon Korean webtoon lighting & anti-drift preset to all unlocked shots in the chapter. */
+suspend fun DramaRepository.selectChapterLightingPreset(
+    episodeId: String,
+    expectedIds: Set<String>,
+    expectedLocked: Set<String>,
+    lightingPreset: WebtoonLightingPreset
+): Result<String> = runSuspendCatching {
+    updateChapterImageSettings(episodeId, expectedIds, expectedLocked) { previous ->
+        previous.copy(lightingPreset = lightingPreset)
+    }
+    val editableCount = expectedIds.size - expectedLocked.size
+    buildString {
+        append("本章 $editableCount 镜已设为「${lightingPreset.label}」")
+        if (expectedLocked.isNotEmpty()) append("，跳过 ${expectedLocked.size} 个已锁定分镜")
+        if (lightingPreset != WebtoonLightingPreset.AUTO) append("（已启用韩漫防跑偏约束）")
     }
 }
 

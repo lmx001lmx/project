@@ -22,6 +22,7 @@ import com.huangguo.drama.data.removeShotContinuityOverride
 import com.huangguo.drama.data.saveForeshadowing
 import com.huangguo.drama.data.saveShotImageSettings
 import com.huangguo.drama.data.selectChapterImageMode
+import com.huangguo.drama.data.selectChapterLightingPreset
 import com.huangguo.drama.data.selectChapterImageProfile
 import com.huangguo.drama.data.selectShotDirection
 import com.huangguo.drama.data.selectShotImageMode
@@ -105,6 +106,11 @@ fun buildStudioWave8Actions(
         selectDirection = { shot, angle, rhythm, lighting ->
             withContext(Dispatchers.IO) {
                 runCatchingCancellable { repo.selectShotDirection(shot, angle, rhythm, lighting).getOrThrow() }
+            }
+        },
+        selectChapterLighting = { episodeId, ids, locked, preset ->
+            withContext(Dispatchers.IO) {
+                runCatchingCancellable { repo.selectChapterLightingPreset(episodeId, ids, locked, preset).getOrThrow() }
             }
         }
     ),

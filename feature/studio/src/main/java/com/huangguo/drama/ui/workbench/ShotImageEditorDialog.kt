@@ -43,6 +43,8 @@ internal fun ShotImageEditorDialog(
     preview: CompiledPromptPreview,
     readOnly: Boolean,
     hasKeyframe: Boolean,
+    previousShotIndex: Int? = null,
+    previousShotKeyframePath: String? = null,
     onSave: (suspend (CompiledPromptPreview, ShotImageSettings) -> Result<Unit>)?,
     chapter: ChapterPromptTarget,
     chapterIdle: Boolean,
@@ -196,6 +198,20 @@ internal fun ShotImageEditorDialog(
                                     }, modifier = Modifier.align(Alignment.TopEnd).size(36.dp).background(Color.Black.copy(alpha = .7f), CircleShape)) {
                                         Icon(Icons.Rounded.Close, "移除参考图 ${index + 1}", tint = Color.White, modifier = Modifier.size(18.dp))
                                     }
+                                }
+                            }
+                            if (!previousShotKeyframePath.isNullOrBlank() && limit > 0) {
+                                val prevLabel = previousShotIndex?.let { "用上一镜(#$it)成图" } ?: "用上一镜成图"
+                                ChipButton(
+                                    prevLabel,
+                                    false,
+                                    enabled && refs.size < limit && previousShotKeyframePath !in refs
+                                ) {
+                                    draft = draft.copy(
+                                        mode = ShotImageMode.IMAGE_TO_IMAGE,
+                                        references = refs + previousShotKeyframePath
+                                    )
+                                    error = null
                                 }
                             }
                             if (hasKeyframe && limit > 0) ChipButton("用当前成图", false,

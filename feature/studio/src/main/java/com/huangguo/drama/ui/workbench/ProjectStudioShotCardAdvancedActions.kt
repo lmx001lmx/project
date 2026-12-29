@@ -24,6 +24,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,7 +43,10 @@ import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -271,12 +279,24 @@ internal fun ShotAdvancedActionsAndDrawersSection(
 
     if (expandedPromptShotId == shot.id) {
         val compiled = compiledPromptsByShot[shot.id]
+        val previousShot = shots.getOrNull(fullIndex - 1)?.takeIf { it.episodeId == shot.episodeId }
+        var previousKeyframePath by remember(shot.id, previousShot?.id, previousShot?.keyframeLocalPath) {
+            mutableStateOf<String?>(null)
+        }
+        LaunchedEffect(shot.id, previousShot?.id, previousShot?.keyframeLocalPath) {
+            val candidate = previousShot?.keyframeLocalPath.orEmpty()
+            previousKeyframePath = if (candidate.isBlank()) null else withContext(Dispatchers.IO) {
+                candidate.takeIf { File(it).isFile }
+            }
+        }
         if (!promptPreviewBusy && compiled != null) {
             val ids = shots.filter { it.episodeId == selectedEpisodeId }.mapTo(linkedSetOf()) { it.id }
             ShotImageEditorDialog(
                 preview = compiled,
                 readOnly = shot != compiled.shot || shot.id in lockedShotIds || isBusy || wave8Busy,
                 hasKeyframe = hasKeyframe,
+                previousShotIndex = previousShot?.shotIndex,
+                previousShotKeyframePath = previousKeyframePath,
                 onSave = wave8Actions.onSaveShotImage,
                 chapter = ChapterPromptTarget(selectedEpisodeId, ids, ids.intersect(lockedShotIds)),
                 chapterIdle = shot.id in ids && busyShotActions.none { it.substringAfter(':') in ids },

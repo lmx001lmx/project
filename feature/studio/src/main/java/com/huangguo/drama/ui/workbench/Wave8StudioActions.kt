@@ -39,7 +39,8 @@ data class ShotModelActions(
     val selectMode: (suspend (StoryboardShot, ShotImageMode) -> Result<String>)? = null,
     val selectChapterMode: (suspend (episodeId: String, ids: Set<String>, locked: Set<String>, mode: ShotImageMode) -> Result<String>)? = null,
     val loadChapterModes: (suspend (episodeId: String) -> Result<Map<String, ShotImageMode>>)? = null,
-    val selectDirection: (suspend (StoryboardShot, ShotCameraAngle, WebtoonPanelRhythm, WebtoonLightingPreset) -> Result<String>)? = null
+    val selectDirection: (suspend (StoryboardShot, ShotCameraAngle, WebtoonPanelRhythm, WebtoonLightingPreset) -> Result<String>)? = null,
+    val selectChapterLighting: (suspend (episodeId: String, ids: Set<String>, locked: Set<String>, preset: WebtoonLightingPreset) -> Result<String>)? = null
 )
 
 typealias SetChapterImagePrompt = suspend (

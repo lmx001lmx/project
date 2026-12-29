@@ -35,6 +35,7 @@ import com.huangguo.drama.data.EpisodeSnapshot
 import com.huangguo.drama.data.ProofreadDialogueLine
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotImageMode
+import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.domain.ProductionCostEstimate
@@ -233,6 +234,22 @@ internal fun StoryboardPipelineTab(
                         onStatusMessage("第${number}章共 ${chapterIds.size} 镜，$action")
                     },
                     onFailure = { onStatusMessage(it.message ?: "更新本章定稿状态失败") }
+                )
+            } finally {
+                wave8Busy = false
+            }
+        }
+    }
+    val selectChapterLighting = modelActions?.selectChapterLighting
+    fun setChapterLightingPreset(preset: WebtoonLightingPreset) {
+        val update = selectChapterLighting ?: return
+        if (!chapterSettingsEnabled || wave8Busy) return
+        wave8Busy = true
+        scope.launch {
+            try {
+                update(selectedEpisodeId, chapterIds, lockedInChapter, preset).fold(
+                    onSuccess = { message -> onStatusMessage(message) },
+                    onFailure = { onStatusMessage(it.message ?: "整章套用顶通光影失败") }
                 )
             } finally {
                 wave8Busy = false
@@ -565,6 +582,7 @@ internal fun StoryboardPipelineTab(
                         onEditChapterPrompt = if (setChapterPrompt == null) null else ({ chapterPromptDialogMode = ShotImageMode.IMAGE_TO_IMAGE }),
                         onSelectChapterModel = if (modelActions == null) null else ({ showChapterModels = true }),
                         onSetChapterImageMode = if (selectChapterMode == null) null else ::setChapterImageMode,
+                        onSelectChapterLighting = if (selectChapterLighting == null) null else ::setChapterLightingPreset,
                         productionCostEstimate = productionCostEstimate,
                         isEstimatingCost = isEstimatingCost,
                         onEstimateEpisodeCost = onEstimateEpisodeCost,

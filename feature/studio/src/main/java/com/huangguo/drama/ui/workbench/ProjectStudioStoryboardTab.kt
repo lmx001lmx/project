@@ -384,6 +384,16 @@ internal fun ProjectStudioStoryboardTabHost(
                                 modelRevision++
                             }
                         }
+                    },
+                    selectChapterLighting = models.selectChapterLighting?.let { changeChapterLighting ->
+                        { episodeId, ids, locked, preset ->
+                            try {
+                                changeChapterLighting(episodeId, ids, locked, preset)
+                            } finally {
+                                session.compiledPromptsByShot = session.compiledPromptsByShot - ids
+                                modelRevision++
+                            }
+                        }
                     }
                 )
             }
