@@ -24,6 +24,7 @@ import com.huangguo.drama.data.saveShotImageSettings
 import com.huangguo.drama.data.selectChapterImageMode
 import com.huangguo.drama.data.autoOptimizeChapterWebtoonRhythm
 import com.huangguo.drama.data.loadChapterDirectionSettings
+import com.huangguo.drama.data.restoreShotKeyframeVersion
 import com.huangguo.drama.data.selectChapterLightingPreset
 import com.huangguo.drama.data.selectChapterImageProfile
 import com.huangguo.drama.data.selectShotDirection
@@ -178,6 +179,9 @@ fun buildStudioWave8Actions(
     ),
     onRepairShotRegion = { shotId, instruction, denoise, maskLocalPath ->
         withContext(Dispatchers.IO) { repo.repairShotRegion(shotId, instruction, denoise, maskLocalPath) }
+    },
+    onRestoreKeyframeVersion = { shotId, historyPath ->
+        withContext(Dispatchers.IO) { repo.restoreShotKeyframeVersion(shotId, historyPath) }
     },
 )
 

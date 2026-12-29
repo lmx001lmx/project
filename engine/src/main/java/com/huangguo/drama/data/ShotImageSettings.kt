@@ -42,7 +42,10 @@ data class ShotImageSummary(
     val sfxText: String = "",
     val denoiseStrength: Float? = null,
     val chainPreviousKeyframe: Boolean = false,
-    val extraBubbles: List<WebtoonExtraBubble> = emptyList()
+    val extraBubbles: List<WebtoonExtraBubble> = emptyList(),
+    val seed: Long? = null,
+    val aspectRatioOverride: String = "",
+    val keyframeHistory: List<String> = emptyList()
 )
 
 /**
@@ -76,8 +79,42 @@ data class ShotImageSettings(
     val chainPreviousKeyframe: Boolean = false,
     val extraBubbles: List<WebtoonExtraBubble> = emptyList(),
     val loraOverrides: List<ShotLoraOverride> = emptyList(),
-    val controlNetOverride: ShotControlNetOverride? = null
+    val controlNetOverride: ShotControlNetOverride? = null,
+    val seed: Long? = null,
+    val aspectRatioOverride: String = "",
+    val keyframeHistory: List<String> = emptyList()
 ) {
+    /**
+     * 计算本镜最终生图画幅比例：支持跟随项目、显式指定比例，或按条漫格高节奏自动切换。
+     */
+    fun effectiveAspectRatio(projectAspectRatio: String): String {
+        val raw = aspectRatioOverride.trim()
+        return when {
+            raw == ASPECT_RATIO_AUTO_BY_RHYTHM -> when (panelRhythm) {
+                WebtoonPanelRhythm.COMPACT_BEAT -> "4:3"
+                WebtoonPanelRhythm.STANDARD -> projectAspectRatio.ifBlank { "3:4" }
+                WebtoonPanelRhythm.LONG_EMOTION -> "9:16"
+                WebtoonPanelRhythm.FULL_BLEED_HERO -> "9:16"
+            }
+            raw.isNotEmpty() -> raw
+            else -> projectAspectRatio
+        }
+    }
+
+    companion object {
+        const val ASPECT_RATIO_AUTO_BY_RHYTHM = "AUTO_BY_RHYTHM"
+        const val MAX_KEYFRAME_HISTORY = 6
+
+        fun appendKeyframeHistory(
+            existingHistory: List<String>,
+            previousPath: String
+        ): List<String> {
+            val clean = previousPath.trim()
+            if (clean.isEmpty()) return existingHistory.take(MAX_KEYFRAME_HISTORY)
+            return (listOf(clean) + existingHistory.filter { it.isNotBlank() && it != clean })
+                .take(MAX_KEYFRAME_HISTORY)
+        }
+    }
     val effectiveMode: ShotImageMode
         get() = mode ?: if (references.isNotEmpty() || includeAutomatic) {
             ShotImageMode.IMAGE_TO_IMAGE
@@ -236,9 +273,46 @@ private suspend fun DramaRepository.commitShotImageSettings(
     }
 }
 
-private fun DramaRepository.writeShotImageSettings(shot: StoryboardShot, settings: ShotImageSettings) {
+internal fun DramaRepository.writeShotImageSettings(shot: StoryboardShot, settings: ShotImageSettings) {
     val stored = settings.copy(references = settings.references.map { File(it).name })
     atomicWriteText(File(imageSettingsDir(shot), "settings.json"), Json.encodeToString(stored))
+}
+
+/**
+ * 将分镜关键帧一键回退/切换为历史版本，同时把当前成图压入历史栈顶，避免误操作丢失。
+ */
+suspend fun DramaRepository.restoreShotKeyframeVersion(
+    shotId: String,
+    historyPath: String
+): Result<StoryboardShot> = withShotImageAction(shotId) {
+    val targetPath = historyPath.trim()
+    require(targetPath.isNotEmpty()) { "历史版本路径为空" }
+    val targetFile = resolveExistingLocalFile(targetPath) ?: error("历史成图文件已不存在，无法回退")
+    val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
+    requireShotEditable(shot)
+    val currentSettings = readShotImageSettings(shot)
+    val currentPath = shot.keyframeLocalPath.trim()
+    val updatedHistory = if (currentPath.isNotEmpty() && currentPath != targetFile.absolutePath) {
+        ShotImageSettings.appendKeyframeHistory(
+            currentSettings.keyframeHistory.filterNot { it == targetFile.absolutePath },
+            currentPath
+        )
+    } else {
+        currentSettings.keyframeHistory.filterNot { it == targetFile.absolutePath }
+    }
+    val updatedShot = shot.copy(
+        keyframeLocalPath = targetFile.absolutePath,
+        status = com.huangguo.drama.domain.model.ShotStatus.COMPLETED,
+        progressPercent = 100,
+        errorMessage = "",
+        updatedAt = System.currentTimeMillis()
+    )
+    runInRoomTransaction {
+        writeShotImageSettings(shot, currentSettings.copy(keyframeHistory = updatedHistory))
+        dao.invalidateEpisodeExport(shot.episodeId)
+        dao.upsertShot(updatedShot.toEntity())
+    }
+    updatedShot
 }
 
 suspend fun DramaRepository.shotImageProfileId(shot: StoryboardShot): String =
@@ -265,7 +339,10 @@ suspend fun DramaRepository.shotImageSummary(shot: StoryboardShot): ShotImageSum
             sfxText = settings.sfxText,
             denoiseStrength = settings.denoiseStrength,
             chainPreviousKeyframe = settings.chainPreviousKeyframe,
-            extraBubbles = settings.extraBubbles
+            extraBubbles = settings.extraBubbles,
+            seed = settings.seed,
+            aspectRatioOverride = settings.aspectRatioOverride,
+            keyframeHistory = settings.keyframeHistory
         )
     }
 

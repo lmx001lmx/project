@@ -215,6 +215,8 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
         ) { charge ->
         val effectiveImgCfg = preview.settings.applyComfyOverrides(imgCfg)
         val controlNetPath = preview.settings.controlNetOverride?.referenceImagePath?.trim()?.takeIf(String::isNotEmpty)
+        val effectiveSeed = preview.settings.seed ?: prepared.seed
+        val effectiveAspectRatio = preview.settings.effectiveAspectRatio(project.aspectRatio)
         val result = svc.generateKeyframe(
             config = effectiveImgCfg,
             prompt = preview.positivePrompt,
@@ -223,8 +225,8 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
             accentColor = project.coverColorStart,
             secondaryColor = project.coverColorEnd,
             referenceImageUrls = refUrls,
-            aspectRatio = project.aspectRatio,
-            seed = prepared.seed,
+            aspectRatio = effectiveAspectRatio,
+            seed = effectiveSeed,
             negativePrompt = preview.negativePrompt,
             strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE,
             denoise = preview.settings.denoiseStrength?.toDouble(),
@@ -278,6 +280,16 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
         val latest = dao.getShot(shotId)?.takeIf { it.projectId == shot.projectId }?.toDomain()
             ?: return@saveProducedMedia null
         if (latest != shot || isShotLocked(shotId) || latest.hasActiveShotWork()) return@saveProducedMedia null
+        val previousKeyframe = latest.keyframeLocalPath.trim()
+        if (previousKeyframe.isNotEmpty() && previousKeyframe != generated.localFile.absolutePath && resolveExistingLocalFile(previousKeyframe) != null) {
+            runCatching {
+                val curSettings = readShotImageSettings(latest)
+                val nextHistory = ShotImageSettings.appendKeyframeHistory(curSettings.keyframeHistory, previousKeyframe)
+                if (nextHistory != curSettings.keyframeHistory) {
+                    writeShotImageSettings(latest, curSettings.copy(keyframeHistory = nextHistory))
+                }
+            }
+        }
         val updated = latest.copy(
             keyframeLocalPath = generated.localFile.absolutePath,
             status = ShotStatus.COMPLETED,
@@ -655,14 +667,16 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
                 }
             }
         ) { charge ->
+        val effectiveSeed = prepared.preview.settings.seed ?: prepared.seed
+        val effectiveAspectRatio = prepared.preview.settings.effectiveAspectRatio(prepared.project.aspectRatio)
         val result = svc.editPanelRegion(
             config = effectiveImgCfg,
             originalReferenceUrl = originalRef,
             maskReferenceUrl = maskRefUrl,
             editInstruction = cleanInstruction,
             outputName = "kf_repair_${shot.id}_${System.currentTimeMillis()}",
-            aspectRatio = prepared.project.aspectRatio,
-            seed = prepared.seed,
+            aspectRatio = effectiveAspectRatio,
+            seed = effectiveSeed,
             negativePrompt = prepared.preview.negativePrompt,
             originalImageFile = localOriginal,
             maskImageFile = localMask,
@@ -705,6 +719,16 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
         errorMessage = "",
         updatedAt = now
     )
+    val previousKeyframe = shot.keyframeLocalPath.trim()
+    if (previousKeyframe.isNotEmpty() && previousKeyframe != generated.localFile.absolutePath && resolveExistingLocalFile(previousKeyframe) != null) {
+        runCatching {
+            val curSettings = readShotImageSettings(shot)
+            val nextHistory = ShotImageSettings.appendKeyframeHistory(curSettings.keyframeHistory, previousKeyframe)
+            if (nextHistory != curSettings.keyframeHistory) {
+                writeShotImageSettings(shot, curSettings.copy(keyframeHistory = nextHistory))
+            }
+        }
+    }
     runInRoomTransaction {
         dao.upsertShots(listOf(updated.toEntity()))
     }

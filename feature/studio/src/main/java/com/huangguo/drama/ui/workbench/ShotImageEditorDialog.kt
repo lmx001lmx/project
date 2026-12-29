@@ -54,6 +54,8 @@ internal fun ShotImageEditorDialog(
     hasKeyframe: Boolean,
     previousShotIndex: Int? = null,
     previousShotKeyframePath: String? = null,
+    previousShotSeed: Long? = null,
+    onRestoreVersion: (suspend (historyPath: String) -> Result<Unit>)? = null,
     onSave: (suspend (CompiledPromptPreview, ShotImageSettings) -> Result<Unit>)?,
     chapter: ChapterPromptTarget,
     chapterIdle: Boolean,
@@ -526,6 +528,156 @@ internal fun ShotImageEditorDialog(
                             color = if (promptOverride != null) HuangguoColors.WarningInk else HuangguoColors.TextMuted,
                             fontSize = 11.sp
                         )
+                    }
+                    // Per-shot Seed lock, Aspect Ratio override & Keyframe version rollback
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "画幅比例覆写 · Seed 种子锁定 · 历史成图回退",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("画幅", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            listOf(
+                                "" to "跟随项目",
+                                ShotImageSettings.ASPECT_RATIO_AUTO_BY_RHYTHM to "按格高自动",
+                                "9:16" to "9:16 长条",
+                                "2:3" to "2:3 竖格",
+                                "3:4" to "3:4 标准",
+                                "4:5" to "4:5 紧凑",
+                                "1:1" to "1:1 方格",
+                                "4:3" to "4:3 横格",
+                                "16:9" to "16:9 宽条"
+                            ).forEach { (value, label) ->
+                                ChipButton(label, draft.aspectRatioOverride == value, enabled) {
+                                    draft = draft.copy(aspectRatioOverride = value)
+                                    error = null
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = draft.seed?.toString().orEmpty(),
+                                onValueChange = { raw ->
+                                    val digits = raw.filter { it.isDigit() }.take(15)
+                                    draft = draft.copy(seed = digits.toLongOrNull())
+                                    error = null
+                                },
+                                label = { Text("Seed 种子（留空则随机/跟随全局）") },
+                                singleLine = true,
+                                readOnly = !enabled,
+                                colors = studioFieldColors(),
+                                modifier = Modifier.weight(1f)
+                            )
+                            ChipButton("随机", false, enabled) {
+                                val nextSeed = kotlin.math.abs(System.nanoTime() % 2_147_483_647L).coerceAtLeast(1L)
+                                draft = draft.copy(seed = nextSeed)
+                                error = null
+                            }
+                            if (draft.seed != null) {
+                                ChipButton("清空", false, enabled) {
+                                    draft = draft.copy(seed = null)
+                                    error = null
+                                }
+                            }
+                        }
+                        if (previousShotSeed != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ChipButton(
+                                    label = "沿用上一镜种子 ($previousShotSeed)",
+                                    selected = draft.seed == previousShotSeed,
+                                    enabled = enabled
+                                ) {
+                                    draft = draft.copy(seed = previousShotSeed)
+                                    error = null
+                                }
+                            }
+                        }
+                        val validHistory = remember(draft.keyframeHistory) {
+                            draft.keyframeHistory.filter { it.isNotBlank() && File(it).isFile }
+                        }
+                        if (validHistory.isNotEmpty()) {
+                            Text(
+                                text = "历史成图版本（点击即可一键回退/切换，当前图会自动保留进历史）",
+                                color = HuangguoColors.TextMuted,
+                                fontSize = 10.5.sp
+                            )
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                validHistory.forEachIndexed { idx, path ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 72.dp, height = 96.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(HuangguoColors.SurfaceCard)
+                                    ) {
+                                        AsyncImage(
+                                            model = File(path),
+                                            contentDescription = "历史成图 ${idx + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Text(
+                                            text = if (idx == 0) "上一版" else "v-${idx + 1}",
+                                            fontSize = 10.sp,
+                                            color = Color.White,
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .background(Color.Black.copy(alpha = 0.65f))
+                                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                        if (enabled && onRestoreVersion != null) {
+                                            TextButton(
+                                                onClick = {
+                                                    saving = true
+                                                    scope.launch {
+                                                        try {
+                                                            onRestoreVersion(path).onSuccess {
+                                                                onDismiss()
+                                                            }.onFailure { err ->
+                                                                error = err.message ?: "回退历史版本失败"
+                                                            }
+                                                        } finally {
+                                                            saving = false
+                                                        }
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomCenter)
+                                                    .fillMaxWidth()
+                                                    .height(26.dp)
+                                                    .background(Color.Black.copy(alpha = 0.68f))
+                                            ) {
+                                                Text("用这版", color = HuangguoColors.MangoGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     // ControlNet pose skeleton + per-shot LoRA weight overrides (ComfyUI native)
                     Column(

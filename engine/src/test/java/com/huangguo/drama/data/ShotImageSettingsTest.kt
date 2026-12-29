@@ -285,4 +285,31 @@ class ShotImageSettingsTest {
         assertEquals(0.80f, merged.comfyUi.controlNet.strength, 0.001f)
         assertEquals("control_v11p_sd15_openpose.pth", merged.comfyUi.controlNet.modelName)
     }
+
+    @Test fun seedAspectRatioOverrideAndKeyframeHistoryRoundTripSafely() {
+        val defaultJson = Json.encodeToString(ShotImageSettings(prompt = "雨", includeAutomatic = false))
+        assertEquals("""{"prompt":"雨","includeAutomatic":false}""", defaultJson)
+
+        val autoLong = ShotImageSettings(
+            panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
+            aspectRatioOverride = ShotImageSettings.ASPECT_RATIO_AUTO_BY_RHYTHM,
+            seed = 123456789L
+        )
+        assertEquals("9:16", autoLong.effectiveAspectRatio("3:4"))
+        assertEquals("4:3", autoLong.copy(panelRhythm = WebtoonPanelRhythm.COMPACT_BEAT).effectiveAspectRatio("3:4"))
+        assertEquals("2:3", autoLong.copy(aspectRatioOverride = "2:3").effectiveAspectRatio("3:4"))
+        assertEquals("3:4", autoLong.copy(aspectRatioOverride = "").effectiveAspectRatio("3:4"))
+
+        val history = (1..8).fold(emptyList<String>()) { acc, i ->
+            ShotImageSettings.appendKeyframeHistory(acc, "/tmp/kf_$i.png")
+        }
+        assertEquals(ShotImageSettings.MAX_KEYFRAME_HISTORY, history.size)
+        assertEquals("/tmp/kf_8.png", history.first())
+        val deduped = ShotImageSettings.appendKeyframeHistory(history, "/tmp/kf_5.png")
+        assertEquals("/tmp/kf_5.png", deduped.first())
+        assertEquals(ShotImageSettings.MAX_KEYFRAME_HISTORY, deduped.size)
+
+        val packed = autoLong.copy(keyframeHistory = deduped)
+        assertEquals(packed, Json.decodeFromString<ShotImageSettings>(Json.encodeToString(packed)))
+    }
 }

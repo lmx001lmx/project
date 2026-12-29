@@ -335,6 +335,14 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 candidate.takeIf { File(it).isFile }
             }
         }
+        var previousShotSeed by remember(shot.id, previousShot?.id) {
+            mutableStateOf<Long?>(null)
+        }
+        LaunchedEffect(shot.id, previousShot?.id) {
+            previousShotSeed = if (previousShot != null) {
+                wave8Actions.shotModels?.loadSummary?.invoke(previousShot)?.getOrNull()?.seed
+            } else null
+        }
         if (!promptPreviewBusy && compiled != null) {
             val ids = shots.filter { it.episodeId == selectedEpisodeId }.mapTo(linkedSetOf()) { it.id }
             ShotImageEditorDialog(
@@ -343,6 +351,16 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 hasKeyframe = hasKeyframe,
                 previousShotIndex = previousShot?.shotIndex,
                 previousShotKeyframePath = previousKeyframePath,
+                previousShotSeed = previousShotSeed,
+                onRestoreVersion = wave8Actions.onRestoreKeyframeVersion?.let { restore ->
+                    { historyPath ->
+                        restore(shot.id, historyPath).onSuccess {
+                            onStatusMessage("镜 #${shot.shotIndex} 已回退到所选历史成图")
+                        }.onFailure { err ->
+                            onStatusMessage("历史成图回退失败：${err.message ?: "未知错误"}")
+                        }.map { Unit }
+                    }
+                },
                 onSave = wave8Actions.onSaveShotImage,
                 chapter = ChapterPromptTarget(selectedEpisodeId, ids, ids.intersect(lockedShotIds)),
                 chapterIdle = shot.id in ids && busyShotActions.none { it.substringAfter(':') in ids },

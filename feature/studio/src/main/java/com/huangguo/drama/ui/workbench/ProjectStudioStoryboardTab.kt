@@ -341,6 +341,14 @@ internal fun ProjectStudioStoryboardTabHost(
                     }
                 }
             },
+            onRestoreKeyframeVersion = wave8Actions.onRestoreKeyframeVersion?.let { restore ->
+                { shotId, historyPath ->
+                    restore(shotId, historyPath).onSuccess {
+                        session.compiledPromptsByShot = session.compiledPromptsByShot - shotId
+                        modelRevision++
+                    }
+                }
+            },
             onSetChapterImagePrompt = wave8Actions.onSetChapterImagePrompt?.let { apply ->
                 { episodeId, ids, locked, prompt, source, targetMode ->
                     apply(episodeId, ids, locked, prompt, source, targetMode).onSuccess { modelRevision++ }
