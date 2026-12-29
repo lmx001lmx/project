@@ -330,24 +330,10 @@ internal fun StoryboardPipelineTab(
             else -> shots
         }
     }
-    val sceneGroups = remember(filteredShots, scenes, lockedShotIds) {
-        groupShotsByConsecutiveScene(filteredShots, scenes, lockedShotIds)
-    }
-    val useSceneGrouping = sceneGroups.size > 1 || filteredShots.size > 12
-    var collapsedGroupKeys by remember(selectedEpisodeId) { mutableStateOf<Set<String>>(emptySet()) }
-    var lastExpandedGroupKey by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
-    val activeGroupKey = remember(sceneGroups, lastExpandedGroupKey, highlightedShotId, collapsedGroupKeys) {
-        val highlightedGroup = highlightedShotId?.let { target ->
-            sceneGroups.firstOrNull { g -> g.shots.any { it.id == target } }?.key
-        }
-        when {
-            highlightedGroup != null -> highlightedGroup
-            lastExpandedGroupKey != null && sceneGroups.any { it.key == lastExpandedGroupKey } -> lastExpandedGroupKey
-            else -> sceneGroups.firstOrNull { it.key !in collapsedGroupKeys }?.key
-                ?: sceneGroups.firstOrNull { it.completedCount < it.shots.size }?.key
-                ?: sceneGroups.firstOrNull()?.key
-        }
-    }
+    var viewMode by remember { mutableStateOf(StoryboardViewMode.WALL) }
+    var inspectedShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
+    val wallColumns = 3
+    val wallRows = remember(filteredShots) { filteredShots.chunked(wallColumns) }
 
     LaunchedEffect(highlightedShotId) {
         val activeId = highlightedShotId ?: return@LaunchedEffect
@@ -368,15 +354,8 @@ internal fun StoryboardPipelineTab(
         } else {
             filteredShots
         }
-        val effectiveGroups = groupShotsByConsecutiveScene(effectiveShots, scenes, lockedShotIds)
-        val groupIndex = effectiveGroups.indexOfFirst { g -> g.shots.any { it.id == targetId } }
-        if (groupIndex >= 0) {
-            val targetGroup = effectiveGroups[groupIndex]
-            val wasCollapsed = targetGroup.key in collapsedGroupKeys
-            if (wasCollapsed) {
-                collapsedGroupKeys = collapsedGroupKeys - targetGroup.key
-                lastExpandedGroupKey = targetGroup.key
-            }
+        val shotPos = effectiveShots.indexOfFirst { it.id == targetId }
+        if (shotPos >= 0) {
             var headerCount = 0
             if (episodes.isNotEmpty()) {
                 headerCount += 2
@@ -387,23 +366,9 @@ internal fun StoryboardPipelineTab(
             if (selectedEpisodeId.isNotBlank()) headerCount += 1
             if (currentEp != null || selectedEpisodeId.isNotBlank()) headerCount += 1
 
-            val offsetInList = if (effectiveGroups.size > 1 || effectiveShots.size > 12) {
-                var offset = 1 // SceneGroupToolbar
-                for (i in 0 until groupIndex) {
-                    val g = effectiveGroups[i]
-                    offset += 1 // SceneGroupHeaderCard
-                    if (g.key !in collapsedGroupKeys) {
-                        offset += g.shots.size
-                    }
-                }
-                offset += 1 // Target group header
-                offset + targetGroup.shots.indexOfFirst { it.id == targetId }.coerceAtLeast(0)
-            } else {
-                effectiveShots.indexOfFirst { it.id == targetId }.coerceAtLeast(0)
-            }
-
+            val offsetInList = 1 + if (viewMode == StoryboardViewMode.WALL) shotPos / wallColumns else shotPos
             highlightedShotId = targetId
-            if (wasFilteredOut || wasCollapsed) {
+            if (wasFilteredOut) {
                 delay(50L)
             }
             runCatching {
@@ -411,6 +376,100 @@ internal fun StoryboardPipelineTab(
             }
             onConsumedHighlightShot()
         }
+    }
+
+    val renderFullShotCard: @Composable (StoryboardShot) -> Unit = { shot ->
+        val fullIndex = shots.indexOfFirst { it.id == shot.id }
+        StoryboardShotCard(
+            projectImageOverride = projectImageOverride,
+            projectModelOverride = projectModelOverride,
+            shot = shot,
+            shots = shots,
+            fullIndex = fullIndex,
+            selectedEpisodeId = selectedEpisodeId,
+            busyShotActions = busyShotActions,
+            lockedShotIds = lockedShotIds,
+            episodeReviewNotes = episodeReviewNotes,
+            compiledPromptsByShot = compiledPromptsByShot,
+            isHighlighted = highlightedShotId == shot.id,
+            isReorderingShots = isReorderingShots,
+            expandedPromptShotId = expandedPromptShotId,
+            onToggleExpandedPrompt = { id ->
+                if (expandedPromptShotId == id) {
+                    expandedPromptShotId = null
+                } else {
+                    expandedPromptShotId = id
+                    onPreviewCompiledPrompt(id)
+                }
+            },
+            expandedReviewShotId = expandedReviewShotId,
+            onToggleExpandedReview = { id ->
+                expandedReviewShotId = if (expandedReviewShotId == id) null else id
+            },
+            reviewNoteTagDraft = reviewNoteTagDraft,
+            onReviewNoteTagDraftChange = { reviewNoteTagDraft = it },
+            reviewNoteCommentDraft = reviewNoteCommentDraft,
+            onReviewNoteCommentDraftChange = { reviewNoteCommentDraft = it },
+            wave8MultiSelectMode = wave8MultiSelectMode,
+            wave8Selection = wave8Selection,
+            onToggleWave8SelectShot = { id -> wave8Selection = wave8Selection.toggle(id) },
+            wave8Busy = wave8Busy || isBatchGenerating || isRestoringSnapshot || isBatchReplacing,
+            onWave8BusyChange = { wave8Busy = it },
+            wave8Actions = wave8Actions,
+            onDeleteShot = onDeleteShot,
+            onEditShot = { newShotId = null; editingShot = it },
+            onPickLocalImage = { targetShot ->
+                pendingLocalImageShot = targetShot
+                shotLocalImagePicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onGenerateKeyframe = onGenerateKeyframe,
+            onReorderShot = onReorderShot,
+            onToggleShotLocked = onToggleShotLocked,
+            onDuplicateShot = onDuplicateShot,
+            onAddReviewNote = onAddReviewNote,
+            onToggleReviewNoteResolved = onToggleReviewNoteResolved,
+            onDeleteReviewNote = onDeleteReviewNote,
+            onPreviewShot = onPreviewShot,
+            onCopyCompiledPrompt = { text, msg ->
+                clipboardManager.setText(text)
+                onStatusMessage(msg)
+            },
+            onStatusMessage = onStatusMessage,
+            scope = scope,
+            resolvedContinuity = episodeContinuityV2?.resolvedByShotIndex?.get(shot.shotIndex),
+            onApplyContinuityOverride = continuityV2?.let { actions ->
+                { override ->
+                    scope.launch {
+                        actions.onApplyOverride(override).fold(
+                            onSuccess = {
+                                continuityV2Revision++
+                                onStatusMessage("已更新镜 #${override.shotIndex} 连续性覆盖")
+                            },
+                            onFailure = { err ->
+                                onStatusMessage(err.message ?: "更新连续性覆盖失败")
+                            }
+                        )
+                    }
+                }
+            },
+            onRemoveContinuityOverride = continuityV2?.let { actions ->
+                { overrideId ->
+                    scope.launch {
+                        actions.onRemoveOverride(project.id, overrideId).fold(
+                            onSuccess = {
+                                continuityV2Revision++
+                                onStatusMessage("已移除镜 #${shot.shotIndex} 的连续性锁定")
+                            },
+                            onFailure = { err ->
+                                onStatusMessage(err.message ?: "移除连续性锁定失败")
+                            }
+                        )
+                    }
+                }
+            }
+        )
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -657,145 +716,87 @@ internal fun StoryboardPipelineTab(
                 }
             }
 
-            if (useSceneGrouping) {
-                item(key = "scene_group_toolbar_${selectedEpisodeId}") {
-                    val allCollapsed = sceneGroups.all { it.key in collapsedGroupKeys }
-                    SceneGroupToolbar(
-                        groupCount = sceneGroups.size,
-                        shotCount = filteredShots.size,
-                        allCollapsed = allCollapsed,
-                        hasActiveGroup = activeGroupKey != null,
-                        onCollapseAll = {
-                            collapsedGroupKeys = sceneGroups.map { it.key }.toSet()
-                        },
-                        onExpandAll = {
-                            collapsedGroupKeys = emptySet()
-                        },
-                        onFocusActiveGroup = {
-                            val targetKey = activeGroupKey ?: return@SceneGroupToolbar
-                            collapsedGroupKeys = sceneGroups
-                                .map { it.key }
-                                .filterNot { it == targetKey }
-                                .toSet()
-                            lastExpandedGroupKey = targetKey
-                        }
+            if (filteredShots.isNotEmpty()) {
+                item(key = "storyboard_view_mode_bar_${selectedEpisodeId}") {
+                    StoryboardViewModeBar(
+                        totalCount = filteredShots.size,
+                        completedCount = filteredShots.count { it.status == ShotStatus.COMPLETED },
+                        failedCount = filteredShots.count { it.status == ShotStatus.FAILED },
+                        viewMode = viewMode,
+                        onSelectViewMode = { viewMode = it }
                     )
                 }
-            }
 
-            val visibleGroups = if (useSceneGrouping) sceneGroups else listOfNotNull(sceneGroups.firstOrNull())
-            visibleGroups.forEach { group ->
-                val isGroupExpanded = !useSceneGrouping || group.key !in collapsedGroupKeys
-                if (useSceneGrouping) {
-                    item(key = group.key) {
-                        SceneGroupHeaderCard(
-                            group = group,
-                            isExpanded = isGroupExpanded,
-                            onToggle = {
-                                if (isGroupExpanded) {
-                                    collapsedGroupKeys = collapsedGroupKeys + group.key
-                                } else {
-                                    collapsedGroupKeys = collapsedGroupKeys - group.key
-                                    lastExpandedGroupKey = group.key
+                when (viewMode) {
+                    StoryboardViewMode.WALL -> {
+                        itemsIndexed(wallRows, key = { _, row -> "wall_${row.first().id}" }) { _, rowShots ->
+                            StoryboardWallRow(
+                                rowShots = rowShots,
+                                columns = wallColumns,
+                                lockedShotIds = lockedShotIds,
+                                unresolvedReviewShotIds = unresolvedReviewShotIds,
+                                highlightedShotId = highlightedShotId,
+                                multiSelectMode = wave8MultiSelectMode,
+                                selection = wave8Selection,
+                                onClickShot = { clicked ->
+                                    if (wave8MultiSelectMode) {
+                                        wave8Selection = wave8Selection.toggle(clicked.id)
+                                    } else {
+                                        inspectedShotId = clicked.id
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
+                    }
+                    StoryboardViewMode.COMPACT -> {
+                        itemsIndexed(filteredShots, key = { _, it -> "compact_${it.id}" }) { _, shot ->
+                            StoryboardCompactShotRow(
+                                shot = shot,
+                                isLocked = shot.id in lockedShotIds,
+                                hasUnresolvedReview = shot.id in unresolvedReviewShotIds,
+                                isHighlighted = highlightedShotId == shot.id,
+                                multiSelectMode = wave8MultiSelectMode,
+                                isSelected = wave8Selection.isSelected(shot.id),
+                                onClick = {
+                                    if (wave8MultiSelectMode) {
+                                        wave8Selection = wave8Selection.toggle(shot.id)
+                                    } else {
+                                        inspectedShotId = shot.id
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    StoryboardViewMode.FULL -> {
+                        itemsIndexed(filteredShots, key = { _, it -> it.id }) { _, shot ->
+                            renderFullShotCard(shot)
+                        }
                     }
                 }
-                if (isGroupExpanded) {
-                    itemsIndexed(group.shots, key = { _, it -> it.id }) { _, shot ->
-                        val fullIndex = shots.indexOfFirst { it.id == shot.id }
-                StoryboardShotCard(
-                    projectImageOverride = projectImageOverride,
-                    projectModelOverride = projectModelOverride,
-                    shot = shot,
-                    shots = shots,
-                    fullIndex = fullIndex,
-                    selectedEpisodeId = selectedEpisodeId,
-                    busyShotActions = busyShotActions,
-                    lockedShotIds = lockedShotIds,
-                    episodeReviewNotes = episodeReviewNotes,
-                    compiledPromptsByShot = compiledPromptsByShot,
-                    isHighlighted = highlightedShotId == shot.id,
-                    isReorderingShots = isReorderingShots,
-                    expandedPromptShotId = expandedPromptShotId,
-                    onToggleExpandedPrompt = { id ->
-                        if (expandedPromptShotId == id) {
-                            expandedPromptShotId = null
-                        } else {
-                            expandedPromptShotId = id
-                            onPreviewCompiledPrompt(id)
-                        }
-                    },
-                    expandedReviewShotId = expandedReviewShotId,
-                    onToggleExpandedReview = { id ->
-                        expandedReviewShotId = if (expandedReviewShotId == id) null else id
-                    },
-                    reviewNoteTagDraft = reviewNoteTagDraft,
-                    onReviewNoteTagDraftChange = { reviewNoteTagDraft = it },
-                    reviewNoteCommentDraft = reviewNoteCommentDraft,
-                    onReviewNoteCommentDraftChange = { reviewNoteCommentDraft = it },
-                    wave8MultiSelectMode = wave8MultiSelectMode,
-                    wave8Selection = wave8Selection,
-                    onToggleWave8SelectShot = { id -> wave8Selection = wave8Selection.toggle(id) },
-                    wave8Busy = wave8Busy || isBatchGenerating || isRestoringSnapshot || isBatchReplacing,
-                    onWave8BusyChange = { wave8Busy = it },
-                    wave8Actions = wave8Actions,
-                    onDeleteShot = onDeleteShot,
-                    onEditShot = { newShotId = null; editingShot = it },
-                    onPickLocalImage = { targetShot ->
-                        pendingLocalImageShot = targetShot
-                        shotLocalImagePicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    onGenerateKeyframe = onGenerateKeyframe,
-                    onReorderShot = onReorderShot,
-                    onToggleShotLocked = onToggleShotLocked,
-                    onDuplicateShot = onDuplicateShot,
-                    onAddReviewNote = onAddReviewNote,
-                    onToggleReviewNoteResolved = onToggleReviewNoteResolved,
-                    onDeleteReviewNote = onDeleteReviewNote,
-                    onPreviewShot = onPreviewShot,
-                    onCopyCompiledPrompt = { text, msg ->
-                        clipboardManager.setText(text)
-                        onStatusMessage(msg)
-                    },
-                    onStatusMessage = onStatusMessage,
-                    scope = scope,
-                    resolvedContinuity = episodeContinuityV2?.resolvedByShotIndex?.get(shot.shotIndex),
-                    onApplyContinuityOverride = continuityV2?.let { actions ->
-                        { override ->
-                            scope.launch {
-                                actions.onApplyOverride(override).fold(
-                                    onSuccess = {
-                                        continuityV2Revision++
-                                        onStatusMessage("已更新镜 #${override.shotIndex} 连续性覆盖")
-                                    },
-                                    onFailure = { err ->
-                                        onStatusMessage(err.message ?: "更新连续性覆盖失败")
-                                    }
-                                )
-                            }
-                        }
-                    },
-                    onRemoveContinuityOverride = continuityV2?.let { actions ->
-                        { overrideId ->
-                            scope.launch {
-                                actions.onRemoveOverride(project.id, overrideId).fold(
-                                    onSuccess = {
-                                        continuityV2Revision++
-                                        onStatusMessage("已移除镜 #${shot.shotIndex} 的连续性锁定")
-                                    },
-                                    onFailure = { err ->
-                                        onStatusMessage(err.message ?: "移除连续性锁定失败")
-                                    }
-                                )
-                            }
-                        }
-                    }
-                )
-                    }
+            }
+        }
+
+        val inspectedIndex = inspectedShotId?.let { targetId ->
+            filteredShots.indexOfFirst { it.id == targetId }
+        } ?: -1
+        val inspectedShot = filteredShots.getOrNull(inspectedIndex)
+        if (inspectedShot != null) {
+            StoryboardShotInspectorSheet(
+                shot = inspectedShot,
+                currentPosition = inspectedIndex,
+                totalCount = filteredShots.size,
+                canGoPrev = inspectedIndex > 0,
+                canGoNext = inspectedIndex in 0 until filteredShots.lastIndex,
+                onPrev = {
+                    filteredShots.getOrNull(inspectedIndex - 1)?.let { inspectedShotId = it.id }
+                },
+                onNext = {
+                    filteredShots.getOrNull(inspectedIndex + 1)?.let { inspectedShotId = it.id }
+                },
+                onDismiss = { inspectedShotId = null }
+            ) {
+                androidx.compose.runtime.key(inspectedShot.id) {
+                    renderFullShotCard(inspectedShot)
                 }
             }
         }
