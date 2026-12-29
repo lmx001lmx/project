@@ -498,7 +498,10 @@ internal fun CharacterVoiceFingerprintDialog(
         confirmButton = {
             val splitter = Regex("[,，、;；/]+")
             TextButton(onClick = {
-                val base = existing ?: CharacterContinuityProfile(characterId = selectedChar.id)
+                val base = existing ?: CharacterContinuityProfile(
+                    characterId = selectedChar.id,
+                    immutableIdentityAnchor = selectedChar.appearancePrompt.trim()
+                )
                 onSave(
                     base.copy(
                         voicePresetId = presetId,

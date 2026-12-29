@@ -59,7 +59,7 @@ class WebtoonEightFeaturesTest {
 
     @Test
     fun compositeLayoutAndSceneSpatialAnchor_compileIntoBothKeyframeAndDirectorPrompts() {
-        val project = DramaProject("p1", "夜雨倾城", DramaGenre.ROMANCE, "现代都市情感", aspectRatio = "3:4")
+        val project = DramaProject("p1", "夜雨倾城", DramaGenre.DOMINEERING_CEO, "现代都市情感", aspectRatio = "3:4")
         val scene = SceneAsset("sc1", "p1", "顶层卧室", "现代极简卧室")
         val c1 = CharacterAsset("c1", "p1", "沈砚", "男主", "黑发冷峻", "白衬衫")
         val shot = StoryboardShot("s1", "ep1", "p1", 1, characterIds = listOf("c1"), sceneId = "sc1", visualPrompt = "低头靠近", dialogue = "")
