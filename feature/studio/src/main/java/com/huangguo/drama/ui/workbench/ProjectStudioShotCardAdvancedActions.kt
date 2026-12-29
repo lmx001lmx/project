@@ -1,11 +1,43 @@
 package com.huangguo.drama.ui.workbench
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Path as AndroidPath
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Surface
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import java.io.FileOutputStream
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -21,11 +53,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import java.util.Locale
 import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
@@ -398,18 +428,35 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     }
 
     if (showRepairDialog && wave8Actions.onRepairShotRegion != null) {
+        val repairContext = LocalContext.current
         ShotRegionRepairDialog(
+            shotId = shot.id,
             shotIndex = shot.shotIndex,
+            keyframeLocalPath = shot.keyframeLocalPath,
             busy = repairingRegion,
             onDismiss = { if (!repairingRegion) showRepairDialog = false },
-            onConfirm = { instruction, denoise ->
+            onConfirm = { instruction, denoise, strokes, canvasSize ->
                 showRepairDialog = false
                 repairingRegion = true
                 onWave8BusyChange(true)
                 scope.launch {
                     try {
-                        wave8Actions.onRepairShotRegion.invoke(shot.id, instruction, denoise).fold(
-                            onSuccess = { onStatusMessage("镜 #${shot.shotIndex} 局部修图已完成") },
+                        val maskPath = if (strokes.isNotEmpty() && canvasSize.width > 0 && canvasSize.height > 0) {
+                            withContext(Dispatchers.IO) {
+                                renderShotRepairMaskPng(
+                                    context = repairContext,
+                                    shotId = shot.id,
+                                    originalImagePath = shot.keyframeLocalPath,
+                                    strokes = strokes,
+                                    canvasSize = canvasSize
+                                )
+                            }
+                        } else null
+                        wave8Actions.onRepairShotRegion.invoke(shot.id, instruction, denoise, maskPath).fold(
+                            onSuccess = {
+                                val modeNote = if (maskPath != null) "（已按涂抹遮罩局部重绘）" else "（整图定向微调）"
+                                onStatusMessage("镜 #${shot.shotIndex} 局部修图已完成$modeNote")
+                            },
                             onFailure = { onStatusMessage("镜 #${shot.shotIndex} 局部修图失败：${it.message ?: "未知错误"}") }
                         )
                     } finally {
@@ -422,6 +469,11 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     }
 }
 
+private data class RepairMaskStroke(
+    val points: List<Offset>,
+    val strokeWidthPx: Float
+)
+
 private val TOPTOON_REPAIR_PRESETS = listOf(
     "修手/指节" to "修正人物手部结构与手指粘连问题，保持五指自然纤细，其余构图、人物五官、服装和光影完全不变",
     "修脸/眼神" to "精修人物面部五官与眼眸水光微表情，眼神更具情绪张力，保持构图、姿势与整体光影不变",
@@ -429,21 +481,186 @@ private val TOPTOON_REPAIR_PRESETS = listOf(
     "清噪点/线稿" to "清理画面局部杂乱线稿、穿模瑕疵与色块噪点，提升韩漫厚涂线条清晰度，保持原构图与人物一致"
 )
 
+private fun renderShotRepairMaskPng(
+    context: Context,
+    shotId: String,
+    originalImagePath: String,
+    strokes: List<RepairMaskStroke>,
+    canvasSize: IntSize
+): String? {
+    if (strokes.isEmpty() || canvasSize.width <= 0 || canvasSize.height <= 0) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(originalImagePath, bounds)
+    val srcW = bounds.outWidth.takeIf { it > 0 } ?: canvasSize.width
+    val srcH = bounds.outHeight.takeIf { it > 0 } ?: canvasSize.height
+    val maxSide = 1536f
+    val downScale = minOf(1f, maxSide / maxOf(srcW, srcH).toFloat())
+    val outW = (srcW * downScale).roundToInt().coerceAtLeast(64)
+    val outH = (srcH * downScale).roundToInt().coerceAtLeast(64)
+    val scaleX = outW.toFloat() / canvasSize.width.toFloat()
+    val scaleY = outH.toFloat() / canvasSize.height.toFloat()
+    val strokeScale = (scaleX + scaleY) * 0.5f
+
+    val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+    val canvas = AndroidCanvas(bitmap)
+    val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = AndroidPaint.Style.STROKE
+        strokeCap = AndroidPaint.Cap.ROUND
+        strokeJoin = AndroidPaint.Join.ROUND
+    }
+    val dotPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = AndroidPaint.Style.FILL
+    }
+    strokes.forEach { stroke ->
+        val pts = stroke.points
+        if (pts.isEmpty()) return@forEach
+        val w = (stroke.strokeWidthPx * strokeScale).coerceAtLeast(6f)
+        if (pts.size == 1) {
+            canvas.drawCircle(pts[0].x * scaleX, pts[0].y * scaleY, w * 0.5f, dotPaint)
+        } else {
+            paint.strokeWidth = w
+            val path = AndroidPath().apply {
+                moveTo(pts[0].x * scaleX, pts[0].y * scaleY)
+                for (i in 1 until pts.size) {
+                    lineTo(pts[i].x * scaleX, pts[i].y * scaleY)
+                }
+            }
+            canvas.drawPath(path, paint)
+        }
+    }
+    val outFile = File(context.cacheDir, "shot_mask_${shotId}_${System.currentTimeMillis()}.png")
+    FileOutputStream(outFile).use { fos ->
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+    }
+    bitmap.recycle()
+    return outFile.takeIf { it.isFile && it.length() > 0L }?.absolutePath
+}
+
 @Composable
 private fun ShotRegionRepairDialog(
+    shotId: String,
     shotIndex: Int,
+    keyframeLocalPath: String,
     busy: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (instruction: String, denoise: Float) -> Unit
+    onConfirm: (instruction: String, denoise: Float, strokes: List<RepairMaskStroke>, canvasSize: IntSize) -> Unit
 ) {
-    var instruction by remember { mutableStateOf(TOPTOON_REPAIR_PRESETS.first().second) }
-    var denoise by remember { mutableStateOf(0.55f) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("镜 #$shotIndex · 局部重绘 / 快捷修图", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("基于当前成图定向微调，保留原有构图、光影与人物特征。", fontSize = 12.sp, color = HuangguoColors.TextSecondary)
+    var instruction by remember(shotId) { mutableStateOf(TOPTOON_REPAIR_PRESETS.first().second) }
+    var denoise by remember(shotId) { mutableStateOf(0.55f) }
+    var brushSizePx by remember(shotId) { mutableStateOf(38f) }
+    var strokes by remember(shotId) { mutableStateOf<List<RepairMaskStroke>>(emptyList()) }
+    var activePoints by remember(shotId) { mutableStateOf<List<Offset>>(emptyList()) }
+    var canvasSize by remember(shotId) { mutableStateOf(IntSize.Zero) }
+    val aspect = remember(keyframeLocalPath) {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(keyframeLocalPath, opts)
+        if (opts.outWidth > 0 && opts.outHeight > 0) {
+            (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.45f, 1.8f)
+        } else 0.72f
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.imePadding().padding(12.dp).widthIn(max = 560.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = HuangguoColors.SurfaceCard
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("镜 #$shotIndex · 局部重绘 / 画笔遮罩修图", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = HuangguoColors.TextPrimary)
+                Text(
+                    text = if (strokes.isEmpty()) "手指在下方画面上直接涂抹需要修补的区域（留空则整图低重绘微调）。"
+                    else "已涂抹 ${strokes.size} 笔遮罩：仅重绘标红区域，选区外保持原图一致。",
+                    fontSize = 11.5.sp,
+                    color = if (strokes.isEmpty()) HuangguoColors.TextSecondary else HuangguoColors.FlameOrange
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp, max = 280.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .aspectRatio(aspect)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                            .onSizeChanged { canvasSize = it }
+                            .pointerInput(brushSizePx, busy) {
+                                if (busy) return@pointerInput
+                                detectTapGestures { pos ->
+                                    strokes = strokes + RepairMaskStroke(listOf(pos), brushSizePx)
+                                }
+                            }
+                            .pointerInput(brushSizePx, busy) {
+                                if (busy) return@pointerInput
+                                detectDragGestures(
+                                    onDragStart = { start -> activePoints = listOf(start) },
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        activePoints = activePoints + change.position
+                                    },
+                                    onDragEnd = {
+                                        if (activePoints.isNotEmpty()) {
+                                            strokes = strokes + RepairMaskStroke(activePoints, brushSizePx)
+                                        }
+                                        activePoints = emptyList()
+                                    },
+                                    onDragCancel = { activePoints = emptyList() }
+                                )
+                            }
+                    ) {
+                        AsyncImage(
+                            model = File(keyframeLocalPath),
+                            contentDescription = "待修图分镜 #$shotIndex",
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val maskColor = Color(0x99FF2E63)
+                            fun drawStroke(pts: List<Offset>, width: Float) {
+                                if (pts.isEmpty()) return
+                                if (pts.size == 1) {
+                                    drawCircle(color = maskColor, radius = width * 0.5f, center = pts[0])
+                                } else {
+                                    val path = Path().apply {
+                                        moveTo(pts[0].x, pts[0].y)
+                                        for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+                                    }
+                                    drawPath(
+                                        path = path,
+                                        color = maskColor,
+                                        style = Stroke(width = width, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                    )
+                                }
+                            }
+                            strokes.forEach { drawStroke(it.points, it.strokeWidthPx) }
+                            drawStroke(activePoints, brushSizePx)
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("画笔", fontSize = 11.sp, color = HuangguoColors.TextMuted)
+                    listOf("细" to 22f, "中" to 38f, "粗" to 58f).forEach { (label, px) ->
+                        ChipButton(label, kotlin.math.abs(brushSizePx - px) < 1f, !busy) { brushSizePx = px }
+                    }
+                    ChipButton("撤销", false, !busy && strokes.isNotEmpty()) {
+                        strokes = strokes.dropLast(1)
+                    }
+                    ChipButton("清空遮罩", false, !busy && strokes.isNotEmpty()) {
+                        strokes = emptyList()
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -458,8 +675,8 @@ private fun ShotRegionRepairDialog(
                     value = instruction,
                     onValueChange = { instruction = it },
                     label = { Text("局部修图指令") },
-                    minLines = 3,
-                    maxLines = 5,
+                    minLines = 2,
+                    maxLines = 4,
                     readOnly = busy,
                     colors = studioFieldColors(),
                     modifier = Modifier.fillMaxWidth()
@@ -483,18 +700,20 @@ private fun ShotRegionRepairDialog(
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                ) {
+                    ChipButton("取消", false, !busy, onDismiss)
+                    ChipButton(
+                        label = if (strokes.isEmpty()) "开始定向修图" else "按遮罩局部重绘",
+                        selected = true,
+                        enabled = !busy && instruction.isNotBlank()
+                    ) {
+                        onConfirm(instruction.trim(), denoise, strokes, canvasSize)
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = !busy && instruction.isNotBlank(),
-                onClick = { onConfirm(instruction.trim(), denoise) }
-            ) {
-                Text("开始局部修图")
-            }
-        },
-        dismissButton = {
-            TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") }
         }
-    )
+    }
 }

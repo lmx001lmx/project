@@ -67,7 +67,7 @@ data class StudioWave8Actions(
     val shotModels: ShotModelActions? = null,
     val onSetChapterImagePrompt: SetChapterImagePrompt? = null,
     val continuityV2: ContinuityV2UiActions? = null,
-    val onRepairShotRegion: (suspend (shotId: String, instruction: String, denoiseStrength: Float?) -> Result<StoryboardShot>)? = null,
+    val onRepairShotRegion: (suspend (shotId: String, instruction: String, denoiseStrength: Float?, maskLocalPath: String?) -> Result<StoryboardShot>)? = null,
 ) {
 
     /**

@@ -30,7 +30,10 @@ import coil.compose.AsyncImage
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotCameraAngle
+import com.huangguo.drama.data.ShotControlNetOverride
 import com.huangguo.drama.data.ShotImageSettings
+import com.huangguo.drama.data.ShotLoraOverride
+import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
 import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.TwoShotStaging
 import com.huangguo.drama.data.WardrobeDishevelment
@@ -88,6 +91,26 @@ internal fun ShotImageEditorDialog(
     val missingI2IRefs = isI2I && effectiveRefCount == 0
     val canSave = enabled && prompt.isNotBlank() && !refsOverLimit
     val canSaveAndGenerate = canSave && !missingI2IRefs
+    val posePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (enabled && uri != null) {
+            saving = true
+            error = null
+            scope.launch {
+                try {
+                    val persisted = persistStudioMedia(context, uri, "shot_pose_", ".jpg", StudioMediaLimit.IMAGE).absolutePath
+                    val currentCn = draft.controlNetOverride ?: ShotControlNetOverride()
+                    draft = draft.copy(controlNetOverride = currentCn.copy(referenceImagePath = persisted))
+                    error = null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = "姿势骨架参考图读取失败：${e.message ?: "未知错误"}"
+                } finally {
+                    saving = false
+                }
+            }
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (enabled && isI2I && uris.isNotEmpty()) {
             if (refs.size + uris.size > limit) {
@@ -503,6 +526,183 @@ internal fun ShotImageEditorDialog(
                             color = if (promptOverride != null) HuangguoColors.WarningInk else HuangguoColors.TextMuted,
                             fontSize = 11.sp
                         )
+                    }
+                    // ControlNet pose skeleton + per-shot LoRA weight overrides (ComfyUI native)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "姿势骨架 (ControlNet) · 单镜角色 LoRA 权重（ComfyUI 原生生效）",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        val cn = draft.controlNetOverride
+                        val hasPoseImg = !cn?.referenceImagePath.isNullOrBlank()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (hasPoseImg) {
+                                Box(Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)).background(HuangguoColors.SurfaceCard)) {
+                                    AsyncImage(
+                                        model = File(cn!!.referenceImagePath.removePrefix("file://")),
+                                        contentDescription = "姿势骨架参考图",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ChipButton(if (hasPoseImg) "更换骨架/姿态图" else "+ 选择姿势骨架参考图", hasPoseImg, enabled) {
+                                        posePicker.launch("image/*")
+                                    }
+                                    if (hasPoseImg) {
+                                        ChipButton("移除骨架", false, enabled) {
+                                            draft = draft.copy(controlNetOverride = null)
+                                            error = null
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = if (hasPoseImg) "已挂载姿势图：双人体位/交叠动作将按骨架约束生成" else "可导入火柴人/OpenPose/实拍体位图防止双人穿模",
+                                    color = HuangguoColors.TextMuted,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        }
+                        if (hasPoseImg && cn != null) {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("预处理", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                                listOf(
+                                    ComfyUiControlNetPreprocessor.OPENPOSE to "OpenPose姿态",
+                                    ComfyUiControlNetPreprocessor.DEPTH to "Depth景深",
+                                    ComfyUiControlNetPreprocessor.LINEART_ANIME to "动漫线稿",
+                                    ComfyUiControlNetPreprocessor.CANNY to "Canny边缘",
+                                    ComfyUiControlNetPreprocessor.NONE to "直连骨架图"
+                                ).forEach { (prep, label) ->
+                                    ChipButton(label, cn.preprocessor == prep, enabled) {
+                                        draft = draft.copy(controlNetOverride = cn.copy(preprocessor = prep))
+                                        error = null
+                                    }
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("ControlNet 权重", Modifier.weight(1f), fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
+                                Text(String.format(Locale.US, "%.2f", cn.strength), fontSize = 11.5.sp, color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                            }
+                            Slider(
+                                value = cn.strength,
+                                onValueChange = { v ->
+                                    draft = draft.copy(controlNetOverride = cn.copy(strength = (v * 20f).roundToInt() / 20f))
+                                    error = null
+                                },
+                                valueRange = 0.20f..1.20f,
+                                enabled = enabled,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = cn.modelName,
+                                onValueChange = { v ->
+                                    draft = draft.copy(controlNetOverride = cn.copy(modelName = v.take(80)))
+                                    error = null
+                                },
+                                label = { Text("ControlNet 模型文件名（留空则沿用全局配置）") },
+                                singleLine = true,
+                                readOnly = !enabled,
+                                colors = studioFieldColors(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "单镜 LoRA 权重覆写（${draft.loraOverrides.size}/4 个）",
+                                color = HuangguoColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            ChipButton("+ 添加 LoRA", false, enabled && draft.loraOverrides.size < 4) {
+                                draft = draft.copy(loraOverrides = draft.loraOverrides + ShotLoraOverride())
+                                error = null
+                            }
+                        }
+                        draft.loraOverrides.forEachIndexed { idx, lora ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(HuangguoColors.SurfaceCard)
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = lora.name,
+                                        onValueChange = { v ->
+                                            val updated = draft.loraOverrides.toMutableList().apply {
+                                                this[idx] = lora.copy(name = v.take(80))
+                                            }
+                                            draft = draft.copy(loraOverrides = updated)
+                                            error = null
+                                        },
+                                        label = { Text("LoRA 文件名（如 heroine_face.safetensors）") },
+                                        singleLine = true,
+                                        readOnly = !enabled,
+                                        colors = studioFieldColors(),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (enabled) {
+                                        IconButton(
+                                            onClick = {
+                                                val updated = draft.loraOverrides.toMutableList().apply { removeAt(idx) }
+                                                draft = draft.copy(loraOverrides = updated)
+                                                error = null
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "删除 LoRA 覆写", tint = HuangguoColors.TextMuted, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("权重", Modifier.weight(1f), fontSize = 11.sp, color = HuangguoColors.TextMuted)
+                                    Text(String.format(Locale.US, "%.2f", lora.modelWeight), fontSize = 11.sp, color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                                }
+                                Slider(
+                                    value = lora.modelWeight,
+                                    onValueChange = { v ->
+                                        val snapped = (v * 20f).roundToInt() / 20f
+                                        val updated = draft.loraOverrides.toMutableList().apply {
+                                            this[idx] = lora.copy(modelWeight = snapped, clipWeight = snapped)
+                                        }
+                                        draft = draft.copy(loraOverrides = updated)
+                                        error = null
+                                    },
+                                    valueRange = 0.10f..1.50f,
+                                    enabled = enabled,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
                     }
                     OutlinedTextField(
                         value = prompt,

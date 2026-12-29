@@ -597,7 +597,8 @@ class ImageGenerationService(
         seed: Long? = null,
         negativePrompt: String = "",
         strictReferences: Boolean = false,
-        denoise: Double? = null
+        denoise: Double? = null,
+        controlNetImagePath: String? = null
     ): GeneratedKeyframeResult {
         val outputFile = keyframeOutputFile(outputName)
         val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
@@ -654,7 +655,8 @@ class ImageGenerationService(
                     referenceImageUrls = referenceImageUrls,
                     bindings = coroutineContext[ComfyUiPanelContext]?.bindings.orEmpty(),
                     seed = seed,
-                    denoise = denoise
+                    denoise = denoise,
+                    controlNetImagePath = controlNetImagePath
                 )
                 ImageProviderType.LOCAL_KEYFRAME -> {
                     renderLocalKeyframe(
@@ -938,7 +940,8 @@ class ImageGenerationService(
         originalImageFile: File? = null,
         maskImageFile: File? = null,
         denoise: Double? = null,
-        requireInpaint: Boolean = false
+        requireInpaint: Boolean = false,
+        controlNetImagePath: String? = null
     ): GeneratedKeyframeResult {
         val panelCtx = coroutineContext[ComfyUiPanelContext]
         val effectiveBindings = bindings.ifEmpty {
@@ -969,8 +972,9 @@ class ImageGenerationService(
         }
 
         val controlNetName = if (config.comfyUi.controlNet.enabled) {
-            ComfyUiWorkflowBuilder.selectControlNetReferencePath(effectiveBindings, config.comfyUi.controlNet.source)
-                ?.let { uploadRef(it) }
+            controlNetImagePath?.trim()?.takeIf(String::isNotEmpty)?.let { uploadRef(it) }
+                ?: ComfyUiWorkflowBuilder.selectControlNetReferencePath(effectiveBindings, config.comfyUi.controlNet.source)
+                    ?.let { uploadRef(it) }
         } else null
 
         val (ipAdapterStyleNames, ipAdapterIdentityNames) = if (config.comfyUi.ipAdapter.enabled) {

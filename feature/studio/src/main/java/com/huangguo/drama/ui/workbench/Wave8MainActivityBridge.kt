@@ -176,8 +176,8 @@ fun buildStudioWave8Actions(
             withContext(Dispatchers.IO) { runCatchingCancellable { repo.proofreadEpisodeDialogue(projectId, episodeId) } }
         }
     ),
-    onRepairShotRegion = { shotId, instruction, denoise ->
-        withContext(Dispatchers.IO) { repo.repairShotRegion(shotId, instruction, denoise) }
+    onRepairShotRegion = { shotId, instruction, denoise, maskLocalPath ->
+        withContext(Dispatchers.IO) { repo.repairShotRegion(shotId, instruction, denoise, maskLocalPath) }
     },
 )
 

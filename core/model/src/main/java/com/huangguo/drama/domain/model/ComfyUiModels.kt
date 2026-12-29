@@ -34,7 +34,8 @@ enum class ComfyUiControlNetPreprocessor(val label: String, val nodeClass: Strin
     LINEART_ANIME("动漫线稿 AnimeLineart", "AnimeLineArtPreprocessor"),
     SOFTEDGE("柔边提取 SoftEdge", "HEDPreprocessor"),
     DEPTH("深度图 Depth", "DepthAnythingV2Preprocessor"),
-    CANNY("边缘检测 Canny", "Canny")
+    CANNY("边缘检测 Canny", "Canny"),
+    OPENPOSE("姿态骨架 OpenPose", "DWPreprocessor")
 }
 
 @Serializable

@@ -5,6 +5,9 @@ import com.huangguo.drama.data.remote.IMAGE_TEST_PNG
 import com.huangguo.drama.data.remote.ImageGenerationService
 import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.ComfyUiConfig
+import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
+import com.huangguo.drama.domain.model.ComfyUiLoraEntry
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -246,5 +249,40 @@ class ShotImageSettingsTest {
         assertTrue(patches.isNotEmpty())
         val afterAudit = WebtoonRhythmAuditor.audit(monotonousShots, patches)
         assertFalse(afterAudit.issues.any { it.kind == WebtoonRhythmIssueKind.MISSING_CLIMAX_BREATHING })
+    }
+
+    @Test fun shotLoraAndControlNetOverridesMergeIntoComfyConfigWithoutBreakingLegacyJson() {
+        val defaultJson = Json.encodeToString(ShotImageSettings(prompt = "雨", includeAutomatic = false))
+        assertEquals("""{"prompt":"雨","includeAutomatic":false}""", defaultJson)
+
+        val settings = ShotImageSettings(
+            loraOverrides = listOf(
+                ShotLoraOverride(name = "heroine_face.safetensors", modelWeight = 1.15f, clipWeight = 1.10f),
+                ShotLoraOverride(name = "toptoon_lighting.safetensors", modelWeight = 0.45f, clipWeight = 0.45f)
+            ),
+            controlNetOverride = ShotControlNetOverride(
+                referenceImagePath = "/tmp/pose_couple.png",
+                preprocessor = ComfyUiControlNetPreprocessor.OPENPOSE,
+                strength = 0.80f,
+                modelName = "control_v11p_sd15_openpose.pth"
+            )
+        )
+        val roundTripped = Json.decodeFromString<ShotImageSettings>(Json.encodeToString(settings))
+        assertEquals(settings, roundTripped)
+
+        val baseComfy = ImageModelConfig(
+            providerType = ImageProviderType.COMFYUI,
+            comfyUi = ComfyUiConfig(
+                loras = listOf(ComfyUiLoraEntry(name = "heroine_face.safetensors", modelWeight = 0.7f, clipWeight = 0.7f))
+            )
+        )
+        val merged = roundTripped.applyComfyOverrides(baseComfy)
+        assertEquals(2, merged.comfyUi.loras.size)
+        assertEquals(1.15f, merged.comfyUi.loras[0].modelWeight, 0.001f)
+        assertEquals("toptoon_lighting.safetensors", merged.comfyUi.loras[1].name)
+        assertTrue(merged.comfyUi.controlNet.enabled)
+        assertEquals(ComfyUiControlNetPreprocessor.OPENPOSE, merged.comfyUi.controlNet.preprocessor)
+        assertEquals(0.80f, merged.comfyUi.controlNet.strength, 0.001f)
+        assertEquals("control_v11p_sd15_openpose.pth", merged.comfyUi.controlNet.modelName)
     }
 }

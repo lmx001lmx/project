@@ -74,7 +74,9 @@ data class ShotImageSettings(
     val sfxText: String = "",
     val denoiseStrength: Float? = null,
     val chainPreviousKeyframe: Boolean = false,
-    val extraBubbles: List<WebtoonExtraBubble> = emptyList()
+    val extraBubbles: List<WebtoonExtraBubble> = emptyList(),
+    val loraOverrides: List<ShotLoraOverride> = emptyList(),
+    val controlNetOverride: ShotControlNetOverride? = null
 ) {
     val effectiveMode: ShotImageMode
         get() = mode ?: if (references.isNotEmpty() || includeAutomatic) {

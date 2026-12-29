@@ -213,8 +213,10 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
                 }
             }
         ) { charge ->
+        val effectiveImgCfg = preview.settings.applyComfyOverrides(imgCfg)
+        val controlNetPath = preview.settings.controlNetOverride?.referenceImagePath?.trim()?.takeIf(String::isNotEmpty)
         val result = svc.generateKeyframe(
-            config = imgCfg,
+            config = effectiveImgCfg,
             prompt = preview.positivePrompt,
             shotLabel = "镜#${shot.shotIndex} · ${shot.scale.label}",
             outputName = "kf_${shot.id}_${System.currentTimeMillis()}",
@@ -225,7 +227,8 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
             seed = prepared.seed,
             negativePrompt = preview.negativePrompt,
             strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE,
-            denoise = preview.settings.denoiseStrength?.toDouble()
+            denoise = preview.settings.denoiseStrength?.toDouble(),
+            controlNetImagePath = controlNetPath
         )
         if (result.usedRemote && estImageCost > 0.0) {
             charge(
@@ -603,7 +606,8 @@ internal suspend fun DramaRepository.clearActualCostLedgerImpl(): Int =
 internal suspend fun DramaRepository.repairShotRegionImpl(
     shotId: String,
     instruction: String,
-    denoiseStrength: Float? = null
+    denoiseStrength: Float? = null,
+    maskLocalPath: String? = null
 ): Result<StoryboardShot> = withShotImageAction(shotId) {
     val cleanInstruction = instruction.trim()
     require(cleanInstruction.isNotEmpty()) { "局部修图指令不能为空" }
@@ -626,30 +630,42 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
             }
         }
     }
+    val localMask = maskLocalPath?.trim()?.takeIf(String::isNotEmpty)?.let { resolveExistingLocalFile(it) }
+    val maskRefUrl = if (localMask != null) {
+        if (imgCfg.usesLocalAssetUpload()) {
+            localMask.absolutePath
+        } else {
+            uploadLocalImageToHost(localMask).getOrNull()?.trim()
+                ?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
+        }
+    } else null
+    val effectiveImgCfg = prepared.preview.settings.applyComfyOverrides(imgCfg)
     val estImageCost = estimateImageCallCostCny(imgCfg)
     val effectiveDenoise = (denoiseStrength ?: prepared.preview.settings.denoiseStrength ?: 0.55f)
         .coerceIn(0.15f, 0.95f)
         .toDouble()
-    val generated = withMediaBudgetReservation(
-        projectId = prepared.project.id,
-        estimatedCostCny = estImageCost,
-        stageLabel = "分镜局部修图(${imgCfg.providerType.displayName})",
-        beforeDispatch = {
-            check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
-                "分镜已变化或锁定，已取消局部修图"
+    val generated = try {
+        withMediaBudgetReservation(
+            projectId = prepared.project.id,
+            estimatedCostCny = estImageCost,
+            stageLabel = "分镜局部修图(${imgCfg.providerType.displayName})",
+            beforeDispatch = {
+                check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
+                    "分镜已变化或锁定，已取消局部修图"
+                }
             }
-        }
-    ) { charge ->
+        ) { charge ->
         val result = svc.editPanelRegion(
-            config = imgCfg,
+            config = effectiveImgCfg,
             originalReferenceUrl = originalRef,
-            maskReferenceUrl = null,
+            maskReferenceUrl = maskRefUrl,
             editInstruction = cleanInstruction,
             outputName = "kf_repair_${shot.id}_${System.currentTimeMillis()}",
             aspectRatio = prepared.project.aspectRatio,
             seed = prepared.seed,
             negativePrompt = prepared.preview.negativePrompt,
             originalImageFile = localOriginal,
+            maskImageFile = localMask,
             denoise = effectiveDenoise
         )
         if (result.usedRemote && estImageCost > 0.0) {
@@ -675,6 +691,11 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
             )
         }
         result
+        }
+    } finally {
+        if (localMask != null && localMask.name.startsWith("shot_mask_")) {
+            runCatching { localMask.delete() }
+        }
     }
     val now = System.currentTimeMillis()
     val updated = shot.copy(

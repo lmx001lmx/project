@@ -1434,8 +1434,9 @@ class DramaRepository(
     suspend fun repairShotRegion(
         shotId: String,
         instruction: String,
-        denoiseStrength: Float? = null
-    ): Result<StoryboardShot> = repairShotRegionImpl(shotId, instruction, denoiseStrength)
+        denoiseStrength: Float? = null,
+        maskLocalPath: String? = null
+    ): Result<StoryboardShot> = repairShotRegionImpl(shotId, instruction, denoiseStrength, maskLocalPath)
 
     suspend fun uploadLocalImageToHost(imageFile: File): Result<String> = runSuspendCatching {
         val uploader = imageHostUploader ?: error("图床上传服务未初始化")

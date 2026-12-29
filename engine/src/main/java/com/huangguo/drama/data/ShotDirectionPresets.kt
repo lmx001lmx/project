@@ -1,6 +1,10 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.domain.model.ShotScale
+import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
+import com.huangguo.drama.domain.model.ComfyUiLoraEntry
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.serialization.Serializable
 
@@ -507,4 +511,82 @@ object WebtoonRhythmAuditor {
         }
         return patches
     }
+}
+/**
+ * 单镜级 LoRA 权重覆写：可在特定分镜临时拉高角色脸模 LoRA 或调整画风/光影 LoRA 权重。
+ */
+@Serializable
+data class ShotLoraOverride(
+    val name: String = "",
+    val modelWeight: Float = 0.85f,
+    val clipWeight: Float = 0.85f,
+    val enabled: Boolean = true
+)
+
+/**
+ * 单镜级 ControlNet 姿势骨架 / 景深 / 线稿参考配置。
+ */
+@Serializable
+data class ShotControlNetOverride(
+    val referenceImagePath: String = "",
+    val preprocessor: ComfyUiControlNetPreprocessor = ComfyUiControlNetPreprocessor.OPENPOSE,
+    val strength: Float = 0.70f,
+    val endPercent: Float = 0.85f,
+    val modelName: String = ""
+)
+
+/**
+ * 将单镜的 LoRA 权重微调与 ControlNet 姿势骨架配置合并到 ComfyUI 模型配置中。
+ */
+fun ShotImageSettings.applyComfyOverrides(base: ImageModelConfig): ImageModelConfig {
+    if (base.providerType != ImageProviderType.COMFYUI) return base
+    val activeLoraOverrides = loraOverrides.filter { it.name.isNotBlank() }
+    val cn = controlNetOverride?.takeIf { it.referenceImagePath.isNotBlank() }
+    if (activeLoraOverrides.isEmpty() && cn == null) return base
+
+    val mergedLoras = if (activeLoraOverrides.isEmpty()) {
+        base.comfyUi.loras
+    } else {
+        val byName = LinkedHashMap<String, ComfyUiLoraEntry>()
+        base.comfyUi.loras.forEach { entry ->
+            byName[entry.name.trim().lowercase()] = entry
+        }
+        activeLoraOverrides.forEach { override ->
+            val cleanName = override.name.trim()
+            val key = cleanName.lowercase()
+            val wModel = override.modelWeight.coerceIn(0f, 2f)
+            val wClip = override.clipWeight.coerceIn(0f, 2f)
+            val existing = byName[key]
+            byName[key] = existing?.copy(
+                modelWeight = wModel,
+                clipWeight = wClip,
+                enabled = override.enabled
+            ) ?: ComfyUiLoraEntry(
+                name = cleanName,
+                modelWeight = wModel,
+                clipWeight = wClip,
+                enabled = override.enabled
+            )
+        }
+        byName.values.toList()
+    }
+
+    val mergedControlNet = if (cn == null) {
+        base.comfyUi.controlNet
+    } else {
+        base.comfyUi.controlNet.copy(
+            enabled = true,
+            modelName = cn.modelName.trim().ifBlank { base.comfyUi.controlNet.modelName },
+            strength = cn.strength.coerceIn(0.05f, 2.0f),
+            endPercent = cn.endPercent.coerceIn(0.1f, 1.0f),
+            preprocessor = cn.preprocessor
+        )
+    }
+
+    return base.copy(
+        comfyUi = base.comfyUi.copy(
+            loras = mergedLoras,
+            controlNet = mergedControlNet
+        )
+    )
 }
