@@ -378,8 +378,8 @@ internal fun ProjectStudioStoryboardTabHost(
                         }
                     },
                     selectDirection = models.selectDirection?.let { changeDirection ->
-                        { shot, angle, rhythm, lighting ->
-                            changeDirection(shot, angle, rhythm, lighting).onSuccess {
+                        { shot, angle, rhythm, lighting, staging, wardrobe, bubble ->
+                            changeDirection(shot, angle, rhythm, lighting, staging, wardrobe, bubble).onSuccess {
                                 session.compiledPromptsByShot = session.compiledPromptsByShot - shot.id
                                 modelRevision++
                             }

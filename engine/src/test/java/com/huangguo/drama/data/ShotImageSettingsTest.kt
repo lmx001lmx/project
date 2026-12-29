@@ -193,5 +193,25 @@ class ShotImageSettingsTest {
         assertEquals(ShotCameraAngle.LOW_ANGLE, decoded.cameraAngle)
         assertEquals(WebtoonPanelRhythm.LONG_EMOTION, decoded.panelRhythm)
         assertEquals(WebtoonLightingPreset.DARK_ROOM_RIM, decoded.lightingPreset)
+
+        val extended = directed.copy(
+            twoShotStaging = TwoShotStaging.OVER_DOMINANT,
+            wardrobeState = WardrobeDishevelment.DISHEVELED_FLUSHED,
+            bubbleStyle = WebtoonBubbleStyle.WHISPER_FLOATING,
+            sfxText = "扑通…"
+        )
+        assertEquals(extended, Json.decodeFromString<ShotImageSettings>(Json.encodeToString(extended)))
+
+        val autoShot = shot.copy(
+            characterIds = listOf("c1", "c2"),
+            visualPrompt = "昏暗卧室门缝透入微光，男主跨坐俯身逼近，女主双颊绯红发丝微乱",
+            dialogue = "轻声低语：别动…"
+        )
+        val autoTagged = ShotDirectionAutoTagger.inferForShot(autoShot, "现代韩漫顶通厚涂")
+        assertEquals(ShotCameraAngle.HIGH_ANGLE, autoTagged.cameraAngle)
+        assertEquals(WebtoonLightingPreset.DARK_ROOM_RIM, autoTagged.lightingPreset)
+        assertEquals(TwoShotStaging.OVER_DOMINANT, autoTagged.twoShotStaging)
+        assertEquals(WardrobeDishevelment.DISHEVELED_FLUSHED, autoTagged.wardrobeState)
+        assertEquals(WebtoonBubbleStyle.WHISPER_FLOATING, autoTagged.bubbleStyle)
     }
 }

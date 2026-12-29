@@ -32,6 +32,9 @@ import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotCameraAngle
 import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.data.WebtoonLightingPreset
+import com.huangguo.drama.data.TwoShotStaging
+import com.huangguo.drama.data.WardrobeDishevelment
+import com.huangguo.drama.data.WebtoonBubbleStyle
 import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
@@ -285,6 +288,54 @@ internal fun ShotImageEditorDialog(
                                 }
                             }
                         }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("互动", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            TwoShotStaging.entries.forEach { staging ->
+                                ChipButton(staging.shortBadge, draft.twoShotStaging == staging, enabled) {
+                                    draft = draft.copy(twoShotStaging = staging)
+                                    error = null
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("仪态", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            WardrobeDishevelment.entries.forEach { state ->
+                                ChipButton(state.shortBadge, draft.wardrobeState == state, enabled) {
+                                    draft = draft.copy(wardrobeState = state)
+                                    error = null
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("气泡", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            WebtoonBubbleStyle.entries.forEach { style ->
+                                ChipButton(style.shortBadge, draft.bubbleStyle == style, enabled) {
+                                    draft = draft.copy(bubbleStyle = style)
+                                    error = null
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = draft.sfxText,
+                            onValueChange = { draft = draft.copy(sfxText = it.take(24)); error = null },
+                            label = { Text("氛围音效字 / 拟声词（如：扑通… / 咔哒 / 呼…）") },
+                            modifier = Modifier.fillMaxWidth(),
+                            readOnly = !enabled,
+                            singleLine = true,
+                            colors = studioFieldColors()
+                        )
                         val presetNote = when {
                             promptOverride != null ->
                                 "当前为自定义提示词，机位/格高/光影预设仅在「自动」模式下自动拼接（可点下方恢复自动）。"

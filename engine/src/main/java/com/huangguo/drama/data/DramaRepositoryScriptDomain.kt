@@ -1244,6 +1244,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         return emptyList()
     }
     checkpointCommit.markCommitted()
+    runCatching { autoPopulateShotDirectionSettings(committedShots, project.visualStyle) }
     if (!bundle.usedRemoteLlm) {
         adaptationFallbacks.putBounded(episode.id, bundle.note.ifBlank { "本章使用本地拆解" })
     } else {

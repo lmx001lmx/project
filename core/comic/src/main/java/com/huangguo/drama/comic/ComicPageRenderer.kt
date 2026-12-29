@@ -1239,7 +1239,9 @@ class ComicPageRenderer {
         verticalText: Boolean = chapter.rightToLeft,
         style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT,
         panelTransitions: Map<Int, SceneTransitionType> = emptyMap(),
-        forceSrgb: Boolean = false
+        forceSrgb: Boolean = false,
+        panelRhythmGutterScale: Map<Int, Float> = emptyMap(),
+        fullBleedPanelIndices: Set<Int> = emptySet()
     ): List<File> {
         if (!outputDir.exists()) outputDir.mkdirs()
         val orderedPanels = chapter.panels.sortedBy { it.panelIndex }
@@ -1258,17 +1260,22 @@ class ComicPageRenderer {
         require(maxContentHeight >= 120) { "条漫限高不足以容纳标题与分格" }
         val panelHeights = orderedPanels.map { panel ->
             val aspect = ComicLayoutEngine.parseAspectRatio(panel.aspect)
-            (panelTargetW / aspect).roundToInt().coerceIn(120, min(4096, maxContentHeight))
+            val targetW = if (panel.panelIndex in fullBleedPanelIndices) safeWidth else panelTargetW
+            (targetW / aspect).roundToInt().coerceIn(120, min(4096, maxContentHeight))
         }
-        val gutterPairs = orderedPanels.mapIndexed { idx, _ ->
+        val hasVariableGutters = panelTransitions.isNotEmpty() || panelRhythmGutterScale.isNotEmpty()
+        val gutterPairs = orderedPanels.mapIndexed { idx, panel ->
             val nextTransition = orderedPanels.getOrNull(idx + 1)?.let { next -> panelTransitions[next.panelIndex] }
+            val scale = (panelRhythmGutterScale[panel.panelIndex] ?: 1.0f).coerceIn(0.35f, 4.0f)
+            val scaledGutter = (gutterPx * scale).roundToInt().coerceAtLeast(8)
             if (panelTransitions.isEmpty() || nextTransition == null) {
-                gutterPx to (if (chapter.artStyle.isMonochrome) style.bubbleFill.toLong() else style.stripBg.toLong())
+                scaledGutter to (if (chapter.artStyle.isMonochrome) style.bubbleFill.toLong() else style.stripBg.toLong())
             } else {
-                ComicLayoutEngine.resolveTransitionGutterPx(safeWidth, nextTransition, gutterPx)
+                val (transPx, colorHex) = ComicLayoutEngine.resolveTransitionGutterPx(safeWidth, nextTransition, scaledGutter)
+                maxOf(transPx, scaledGutter) to colorHex
             }
         }
-        val chunks = if (panelTransitions.isEmpty()) {
+        val chunks = if (!hasVariableGutters) {
             ComicLayoutEngine.sliceStripChunks(
                 panelHeights = panelHeights,
                 gutterPx = gutterPx,
@@ -1335,7 +1342,8 @@ class ComicPageRenderer {
                 for (panelIdx in range) {
                     val panel = orderedPanels[panelIdx]
                     val height = panelHeights[panelIdx]
-                    val width = min(panelTargetW, (height * ComicLayoutEngine.parseAspectRatio(panel.aspect)).roundToInt())
+                    val maxW = if (panel.panelIndex in fullBleedPanelIndices) safeWidth else panelTargetW
+                    val width = min(maxW, (height * ComicLayoutEngine.parseAspectRatio(panel.aspect)).roundToInt())
                     val rawPanelBitmap = renderSlot(panel, width, height, monochrome, chapter.artStyle, verticalText, resolvedStyle, chapterPostProcess = chapter.tonePostProcess)
                     val panelBitmap = if (forceSrgb) ComicExporter.normalizeBitmapToSrgb(rawPanelBitmap) else rawPanelBitmap
                     try {

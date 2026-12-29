@@ -28,21 +28,53 @@ private fun ComicSpeechBubble.belongsTo(field: SyncField) = when (field) {
 private fun ComicPanel.lettering(field: SyncField) = bubbles.filter { it.belongsTo(field) }.joinToString("\n") { it.text }
 
 /** Update text in place where possible, keeping IDs, speakers, tails, lettering and unrelated layers. */
-private fun ComicPanel.replaceText(field: SyncField, text: String): List<ComicSpeechBubble> {
+private fun WebtoonBubbleStyle.toComicBubbleType(): ComicBubbleType = when (this) {
+    WebtoonBubbleStyle.STANDARD -> ComicBubbleType.SPEECH
+    WebtoonBubbleStyle.WHISPER_FLOATING -> ComicBubbleType.WHISPER
+    WebtoonBubbleStyle.MONOLOGUE_GRADIENT -> ComicBubbleType.THOUGHT
+    WebtoonBubbleStyle.TREMBLING_EMOTION -> ComicBubbleType.SHOUT
+}
+
+private fun ComicPanel.replaceText(
+    field: SyncField,
+    text: String,
+    bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
+    sfxText: String = ""
+): List<ComicSpeechBubble> {
     val lines = if (text.isEmpty()) emptyList() else text.split('\n')
     val count = bubbles.count { it.belongsTo(field) }
     var index = 0
-    return buildList {
+    val targetDialogueType = bubbleStyle.toComicBubbleType()
+    val result = buildList {
         for (bubble in bubbles) {
             if (!bubble.belongsTo(field)) add(bubble)
             else if (index < lines.size) {
                 // Keep additional lines in the final bubble rather than inventing new speakers.
-                add(bubble.copy(text = if (index == count - 1) lines.drop(index).joinToString("\n") else lines[index]))
+                val updatedType = if (field == SyncField.DIALOGUE && bubbleStyle != WebtoonBubbleStyle.STANDARD) {
+                    targetDialogueType
+                } else {
+                    bubble.type
+                }
+                add(bubble.copy(
+                    text = if (index == count - 1) lines.drop(index).joinToString("\n") else lines[index],
+                    type = updatedType
+                ))
                 index++
             }
         }
         if (count == 0 && text.isNotEmpty()) add(ComicSpeechBubble("sync_${UUID.randomUUID()}", text = text,
-            type = if (field == SyncField.NARRATION) ComicBubbleType.NARRATION else ComicBubbleType.SPEECH))
+            type = if (field == SyncField.NARRATION) ComicBubbleType.NARRATION else targetDialogueType))
+    }
+    val cleanSfx = sfxText.trim()
+    return if (cleanSfx.isNotEmpty() && result.none { it.type == ComicBubbleType.SFX && it.text.trim() == cleanSfx }) {
+        result + ComicSpeechBubble(
+            id = "sync_sfx_${UUID.randomUUID()}",
+            text = cleanSfx,
+            type = ComicBubbleType.SFX,
+            anchor = ComicBubbleAnchor.TOP_RIGHT
+        )
+    } else {
+        result
     }
 }
 
@@ -109,14 +141,27 @@ data class ComicShotReport(
         }
     }
 
-    fun applyToComic(panel: ComicPanel, shot: StoryboardShot, field: SyncField): ComicPanel {
+    fun applyToComic(
+        panel: ComicPanel,
+        shot: StoryboardShot,
+        field: SyncField,
+        bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
+        sfxText: String = ""
+    ): ComicPanel {
         val draft = when (field) {
             SyncField.CAST -> {
                 val values = cast(shot)
                 check(ids(values) == shot.characterIds.distinct()) { "无法唯一解析角色" }
                 panel.copy(characterNames = values.distinct())
             }
-            else -> panel.copy(bubbles = panel.replaceText(field, if (field == SyncField.DIALOGUE) shot.dialogue else shot.narration))
+            else -> panel.copy(
+                bubbles = panel.replaceText(
+                    field = field,
+                    text = if (field == SyncField.DIALOGUE) shot.dialogue else shot.narration,
+                    bubbleStyle = bubbleStyle,
+                    sfxText = sfxText
+                )
+            )
         }
         return panel.mergeEditorDraft(panel, draft)
     }
@@ -178,7 +223,17 @@ suspend fun DramaRepository.syncComicShot(expected: ComicChapter, report: ComicS
                     latest.panels == live.panels && latest.shotLinks == live.shotLinks) { "漫画已变化，已撤销剧本写入" }
                 latest
             } else {
-                comicBookStore.applyStoryboardPanel(live, report.applyToComic(panel, shot, field))
+                val shotSettings = runCatching { readShotImageSettings(shot) }.getOrNull()
+                comicBookStore.applyStoryboardPanel(
+                    live,
+                    report.applyToComic(
+                        panel = panel,
+                        shot = shot,
+                        field = field,
+                        bubbleStyle = shotSettings?.bubbleStyle ?: WebtoonBubbleStyle.STANDARD,
+                        sfxText = shotSettings?.sfxText.orEmpty()
+                    )
+                )
             }
         }
     }

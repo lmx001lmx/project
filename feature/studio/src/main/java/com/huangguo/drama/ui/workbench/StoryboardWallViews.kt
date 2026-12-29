@@ -29,6 +29,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +47,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.huangguo.drama.data.ShotCameraAngle
+import com.huangguo.drama.data.ShotImageSummary
+import com.huangguo.drama.data.WebtoonBubbleStyle
+import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.components.StudioBottomSheet
@@ -49,6 +59,7 @@ import java.io.File
 
 internal enum class StoryboardViewMode(val label: String) {
     WALL("图墙"),
+    WEBTOON_PREVIEW("条漫预演"),
     COMPACT("紧凑"),
     FULL("完整")
 }
@@ -540,5 +551,244 @@ internal fun StoryboardShotInspectorSheet(
                 content()
             }
         }
+    }
+}
+
+
+/**
+ * 竖屏条漫连续滑动预演格：按格高节奏自动调整出血边距与呼吸留白，并叠加韩漫氛围气泡与拟声词（SFX）。
+ */
+@Composable
+internal fun StoryboardWebtoonPreviewPanel(
+    shot: StoryboardShot,
+    chapterRevision: Int,
+    loadSummary: (suspend (StoryboardShot) -> Result<ShotImageSummary>)?,
+    isHighlighted: Boolean,
+    onClick: () -> Unit
+) {
+    var summary by remember(shot.id, chapterRevision) { mutableStateOf<ShotImageSummary?>(null) }
+    LaunchedEffect(shot.id, chapterRevision) {
+        loadSummary?.invoke(shot)?.onSuccess { summary = it }
+    }
+    val rhythm = summary?.panelRhythm ?: WebtoonPanelRhythm.STANDARD
+    val angle = summary?.cameraAngle ?: ShotCameraAngle.EYE_LEVEL
+    val bubbleStyle = summary?.bubbleStyle ?: WebtoonBubbleStyle.STANDARD
+    val sfxText = summary?.sfxText.orEmpty().trim()
+    val hasKeyframe = shot.keyframeLocalPath.isNotBlank() && File(shot.keyframeLocalPath).exists()
+    val horizontalPad = if (rhythm.fullBleed) 0.dp else 6.dp
+    val bottomBreathingGap = when (rhythm) {
+        WebtoonPanelRhythm.COMPACT_BEAT -> 10.dp
+        WebtoonPanelRhythm.STANDARD -> 22.dp
+        WebtoonPanelRhythm.LONG_EMOTION -> 56.dp
+        WebtoonPanelRhythm.FULL_BLEED_HERO -> 36.dp
+    }
+    val aspect = when (rhythm) {
+        WebtoonPanelRhythm.COMPACT_BEAT -> 0.88f
+        WebtoonPanelRhythm.STANDARD -> 0.68f
+        WebtoonPanelRhythm.LONG_EMOTION -> 0.56f
+        WebtoonPanelRhythm.FULL_BLEED_HERO -> 0.58f
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPad)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(aspect)
+                .clip(RoundedCornerShape(if (rhythm.fullBleed) 4.dp else 10.dp))
+                .background(Color(0xFF141318))
+                .border(
+                    width = if (isHighlighted) 2.dp else 0.5.dp,
+                    color = if (isHighlighted) HuangguoColors.MangoGold else Color.White.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(if (rhythm.fullBleed) 4.dp else 10.dp)
+                )
+                .clickable(role = Role.Button, onClick = onClick)
+        ) {
+            if (hasKeyframe) {
+                AsyncImage(
+                    model = File(shot.keyframeLocalPath),
+                    contentDescription = "镜 #${shot.shotIndex}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "镜 #${shot.shotIndex} · 待出图",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = shot.visualPrompt.ifBlank { "点击打开单镜检视抽屉" },
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 12.sp,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Subtle top-left badge showing shot index + rhythm/angle
+            val metaText = buildString {
+                append("#${shot.shotIndex}")
+                if (angle != ShotCameraAngle.EYE_LEVEL) append(" · ${angle.label}")
+                if (rhythm != WebtoonPanelRhythm.STANDARD) append(" · ${rhythm.shortBadge}")
+            }
+            Text(
+                text = metaText,
+                color = Color.White.copy(alpha = 0.92f),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.58f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+
+            // Stylized Korean webtoon SFX badge (top-right)
+            if (sfxText.isNotEmpty()) {
+                Text(
+                    text = sfxText,
+                    color = Color(0xFFFFD6E0),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.42f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+
+            // Bottom dialogue / narration overlay styled per WebtoonBubbleStyle
+            val hasDialogue = shot.dialogue.isNotBlank()
+            val hasNarration = shot.narration.isNotBlank()
+            if (hasDialogue || hasNarration) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (hasNarration) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.92f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            Color.Black.copy(alpha = 0.08f),
+                                            Color(0xCC18151D),
+                                            Color.Black.copy(alpha = 0.08f)
+                                        )
+                                    )
+                                )
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = shot.narration,
+                                color = Color.White.copy(alpha = 0.94f),
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (hasDialogue) {
+                        when (bubbleStyle) {
+                            WebtoonBubbleStyle.STANDARD -> {
+                                Text(
+                                    text = shot.dialogue,
+                                    color = Color(0xFF1A1A1A),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    lineHeight = 17.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Color.White.copy(alpha = 0.94f))
+                                        .border(1.dp, Color(0x26000000), RoundedCornerShape(16.dp))
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                            WebtoonBubbleStyle.WHISPER_FLOATING -> {
+                                Text(
+                                    text = shot.dialogue,
+                                    color = Color.White.copy(alpha = 0.92f),
+                                    fontSize = 11.sp,
+                                    fontStyle = FontStyle.Italic,
+                                    lineHeight = 15.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.Black.copy(alpha = 0.34f))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                            WebtoonBubbleStyle.MONOLOGUE_GRADIENT -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.88f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color(0xB81E1A26), Color(0x8A1E1A26))
+                                            )
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        text = shot.dialogue,
+                                        color = Color(0xFFF6ECF2),
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            WebtoonBubbleStyle.TREMBLING_EMOTION -> {
+                                Text(
+                                    text = shot.dialogue,
+                                    color = Color(0xFF2B1218),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 17.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0xF5FFF5F7))
+                                        .border(1.5.dp, Color(0xFFD94A68), RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(bottomBreathingGap))
     }
 }

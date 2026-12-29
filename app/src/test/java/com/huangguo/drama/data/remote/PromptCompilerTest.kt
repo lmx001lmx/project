@@ -2,6 +2,8 @@ package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.data.ShotCameraAngle
 import com.huangguo.drama.data.WebtoonLightingPreset
+import com.huangguo.drama.data.TwoShotStaging
+import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.ComicAspectRatio
@@ -228,6 +230,18 @@ class PromptCompilerTest {
         assertTrue(compiled.prompt.contains("【顶通系韩漫光影预设（顶通柔光氛围）】"))
         assertTrue(compiled.negativePrompt.contains("廉价日漫平涂赛璐璐"))
         assertTrue(compiled.negativePrompt.contains("塑料感3D建模"))
+
+        val intimateFrame = PromptCompiler.compileKeyframePrompt(
+            project = sampleProject,
+            shot = sampleShot,
+            characters = sampleCharacters,
+            scene = sampleScene,
+            twoShotStaging = TwoShotStaging.OVER_DOMINANT,
+            wardrobeState = WardrobeDishevelment.HEAVY_TENSION
+        )
+        assertTrue(intimateFrame.contains("双人上下位俯身压迫构图"))
+        assertTrue(intimateFrame.contains("避免肢体穿模"))
+        assertTrue(intimateFrame.contains("发丝凌乱微湿贴于颈侧"))
     }
 
 }

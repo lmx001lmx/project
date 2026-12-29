@@ -1,5 +1,7 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.domain.model.ShotScale
+import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.serialization.Serializable
 
 /**
@@ -39,33 +41,43 @@ enum class ShotCameraAngle(
 }
 
 /**
- * 竖屏条漫格高与阅读节奏标签。
+ * 竖屏条漫格高与阅读节奏标签。同时驱动生图构图提示词、条漫预演留白与成稿导出间距。
  */
 @Serializable
 enum class WebtoonPanelRhythm(
     val label: String,
     val shortBadge: String,
-    val promptDirective: String
+    val promptDirective: String,
+    val stripGutterMultiplier: Float = 1.0f,
+    val fullBleed: Boolean = false
 ) {
     STANDARD(
         label = "标准竖格",
         shortBadge = "标准格",
-        promptDirective = ""
+        promptDirective = "",
+        stripGutterMultiplier = 1.0f,
+        fullBleed = false
     ),
     COMPACT_BEAT(
         label = "紧凑对话格",
         shortBadge = "紧凑格",
-        promptDirective = "条漫紧凑快节奏分格构图，主体居中偏下紧凑排布，顶部预留干净对白气泡留白区，信息直给利落"
+        promptDirective = "条漫紧凑快节奏分格构图，主体居中偏下紧凑排布，顶部预留干净对白气泡留白区，信息直给利落",
+        stripGutterMultiplier = 0.55f,
+        fullBleed = false
     ),
     LONG_EMOTION(
         label = "情绪长格",
         shortBadge = "情绪长格",
-        promptDirective = "条漫纵向延伸情绪长格构图，上下保留舒展的呼吸留白与渐变光影过渡，引导读者竖屏下滑放慢节奏感受氛围"
+        promptDirective = "条漫纵向延伸情绪长格构图，上下保留舒展的呼吸留白与渐变光影过渡，引导读者竖屏下滑放慢节奏感受氛围",
+        stripGutterMultiplier = 2.8f,
+        fullBleed = false
     ),
     FULL_BLEED_HERO(
         label = "跨屏出血大格",
         shortBadge = "跨屏大格",
-        promptDirective = "条漫高潮跨屏出血大格构图，满幅视觉冲击与纵深透视，弱化边框束缚，高密度刻画核心人物神态与光影层次"
+        promptDirective = "条漫高潮跨屏出血大格构图，满幅视觉冲击与纵深透视，弱化边框束缚，高密度刻画核心人物神态与光影层次",
+        stripGutterMultiplier = 1.8f,
+        fullBleed = true
     )
 }
 
@@ -109,4 +121,187 @@ enum class WebtoonLightingPreset(
         positiveDirective = "现代韩漫顶通系情绪张力特写光影，浅景深柔焦虚化背景，精细刻画双眸水光折射、微乱碎发、双颊与耳尖自然绯红红晕及锁骨微汗光泽，柔和漫反射凸显肌肤质感",
         antiDriftNegativeTokens = TOPTOON_ANTI_DRIFT_NEGATIVE
     )
+}
+
+/**
+ * 双人亲密与压迫感空间构图标签，强化上下位/近距肢体层次，减少肢体穿模与手指融合。
+ */
+@Serializable
+enum class TwoShotStaging(
+    val label: String,
+    val shortBadge: String,
+    val promptDirective: String
+) {
+    NONE(
+        label = "默认站位",
+        shortBadge = "默认互动",
+        promptDirective = ""
+    ),
+    OVER_DOMINANT(
+        label = "上下位俯身压迫",
+        shortBadge = "上下位压迫",
+        promptDirective = "双人上下位俯身压迫构图，上位角色自上方俯身笼罩、双臂支撑位置清晰且指节分明，下位角色仰望呈受制张力，严格区分两人躯干与手臂遮挡关系，避免肢体穿模与手指粘连"
+    ),
+    WALL_PIN(
+        label = "壁咚/近距逼近",
+        shortBadge = "近距逼近",
+        promptDirective = "双人近距离逼近壁咚构图，一方压低重心逼近形成强烈空间压迫感，另一方背靠墙面或床头微抬下颌，前景虚化肩臂与聚焦眼神形成纵深层次，人体比例与肢体清晰分离"
+    ),
+    BACK_HUG(
+        label = "背后环抱贴近",
+        shortBadge = "背后环抱",
+        promptDirective = "双人背后环抱贴近构图，后方角色下颌轻靠前方角色肩颈耳畔低语，环抱手臂自然绕过腰侧或肩头且手掌指节清晰无穿模，突出颈侧与耳尖情绪张力"
+    ),
+    FACE_TO_FACE_CLOSE(
+        label = "鼻尖相对近距",
+        shortBadge = "鼻尖相对",
+        promptDirective = "双人极近距离鼻尖相对构图，画面左右微斜切入，唇与鼻尖咫尺之距、双眸精准对焦，呼吸交错氛围浓郁，严格区分两人侧脸轮廓与发色，禁止串脸"
+    )
+}
+
+/**
+ * 角色衣着凌乱度与神态微表情渐进标签，用于跨镜情绪升温。
+ */
+@Serializable
+enum class WardrobeDishevelment(
+    val label: String,
+    val shortBadge: String,
+    val promptDirective: String
+) {
+    NEAT(
+        label = "整洁常态",
+        shortBadge = "常态仪态",
+        promptDirective = ""
+    ),
+    SLIGHTLY_LOOSE(
+        label = "领口微散/微红",
+        shortBadge = "领口微散",
+        promptDirective = "人物仪态略显松弛，衣领微微敞开或肩带轻滑，几缕碎发散落颊边，双颊与耳尖泛起淡淡红晕"
+    ),
+    DISHEVELED_FLUSHED(
+        label = "衣衫微乱/绯红微汗",
+        shortBadge = "衣衫微乱",
+        promptDirective = "人物衣衫褶皱微乱、领口松散贴合肌肤，额角与锁骨泛起细腻微汗水光，双颊明显绯红，眼神微迷离带呼吸张力"
+    ),
+    HEAVY_TENSION(
+        label = "发丝凌乱/水光喘息",
+        shortBadge = "水光微喘",
+        promptDirective = "人物发丝凌乱微湿贴于颈侧，双眸含水光微颤、双颊与耳根绯红晕染，衣褶凌乱紧贴身形轮廓，情绪张力拉满"
+    )
+}
+
+/**
+ * 韩漫氛围对白气泡样式，同时作用于分镜页「条漫预演」与漫画成稿导出。
+ */
+@Serializable
+enum class WebtoonBubbleStyle(
+    val label: String,
+    val shortBadge: String
+) {
+    STANDARD("标准对白气泡", "标准气泡"),
+    WHISPER_FLOATING("漂浮低语小字", "低语小字"),
+    MONOLOGUE_GRADIENT("渐变内心独白", "内心独白"),
+    TREMBLING_EMOTION("颤抖情绪气泡", "颤抖气泡")
+}
+
+/**
+ * AI 拆镜自动打标器：根据分镜景别、画面描述、情绪氛围与项目画风，
+ * 自动推断机位角度、条漫格高节奏、顶通光影、双人互动、衣着状态与韩漫气泡样式。
+ */
+object ShotDirectionAutoTagger {
+
+    private val LOW_ANGLE_REGEX = Regex("仰拍|仰视|居高临下|压迫感|俯视着|自下而上")
+    private val HIGH_ANGLE_REGEX = Regex("俯拍|俯视|仰望|跪|躺|蜷缩|自上而下|跨坐")
+    private val POV_REGEX = Regex("第一人称|主观视角|\\bPOV\\b|直视镜头|正视镜头", RegexOption.IGNORE_CASE)
+    private val DETAIL_REGEX = Regex("手指|指尖|手腕|紧攥|衣角|耳尖|锁骨|唇瓣|嘴唇|眼神特写|瞳孔|汗珠|泪珠|局部")
+
+    private val FULL_BLEED_REGEX = Regex("全景|远景|建立|高潮|震撼|满幅|暴雨|落地窗|冲击")
+    private val LONG_EMOTION_REGEX = Regex("沉默|停顿|凝视|呼吸|心跳|余韵|对视|氛围|绯红|颤抖|缓缓|久久")
+
+    private val DARK_ROOM_REGEX = Regex("昏暗|暗室|卧室|门缝|微光|夜|台灯|床|关灯|阴影")
+    private val CURTAIN_LIGHT_REGEX = Regex("窗帘|午后|斜射|阳光|窗边|纱帘|晨光")
+    private val FLUSHED_REGEX = Regex("绯红|脸红|微红|耳红|汗珠|眼眶|水光|特写|微喘|迷离")
+    private val WEBTOON_STYLE_REGEX = Regex("韩漫|顶通|条漫|toptoon|webtoon", RegexOption.IGNORE_CASE)
+
+    private val OVER_DOMINANT_REGEX = Regex("跨坐|压在|俯身|按在|撑在两侧|上方|笼罩")
+    private val WALL_PIN_REGEX = Regex("壁咚|抵在墙|按在墙|逼近|退无可退|靠墙")
+    private val BACK_HUG_REGEX = Regex("背后|从后|环抱|搂住腰|耳畔|贴在背")
+    private val FACE_TO_FACE_REGEX = Regex("鼻尖|咫尺|额头相抵|唇边|四目相对|呼吸交错")
+
+    private val HEAVY_TENSION_REGEX = Regex("凌乱|微湿|喘息|水光|汗湿|衣衫不整|失神")
+    private val DISHEVELED_REGEX = Regex("微乱|绯红|汗珠|松散|滑落|潮红|泛红")
+    private val LOOSE_REGEX = Regex("解扣|领口|微红|脸红|发丝微乱|吊带")
+
+    private val WHISPER_REGEX = Regex("低语|轻声|呢喃|耳语|气音|小声|哈…|呼…|嗯…")
+    private val TREMBLING_REGEX = Regex("颤|抖|哽咽|哭腔|不要|住手|求|惊呼|喘")
+
+    fun inferForShot(
+        shot: StoryboardShot,
+        projectVisualStyle: String = ""
+    ): ShotImageSettings {
+        val text = "${shot.visualPrompt} ${shot.emotionMood}"
+        val fullText = "$text ${shot.dialogue} ${shot.narration}"
+
+        val cameraAngle = when {
+            POV_REGEX.containsMatchIn(text) -> ShotCameraAngle.POV
+            shot.scale == ShotScale.ECU || DETAIL_REGEX.containsMatchIn(text) -> ShotCameraAngle.DETAIL_INSERT
+            HIGH_ANGLE_REGEX.containsMatchIn(text) -> ShotCameraAngle.HIGH_ANGLE
+            LOW_ANGLE_REGEX.containsMatchIn(text) -> ShotCameraAngle.LOW_ANGLE
+            else -> ShotCameraAngle.EYE_LEVEL
+        }
+
+        val panelRhythm = when {
+            shot.scale == ShotScale.WS && FULL_BLEED_REGEX.containsMatchIn(text) -> WebtoonPanelRhythm.FULL_BLEED_HERO
+            shot.scale == ShotScale.ECU || LONG_EMOTION_REGEX.containsMatchIn(text) ||
+                (shot.dialogue.isBlank() && shot.narration.isNotBlank()) -> WebtoonPanelRhythm.LONG_EMOTION
+            shot.dialogue.isNotBlank() && shot.dialogue.length <= 36 -> WebtoonPanelRhythm.COMPACT_BEAT
+            else -> WebtoonPanelRhythm.STANDARD
+        }
+
+        val isWebtoonProject = WEBTOON_STYLE_REGEX.containsMatchIn(projectVisualStyle) ||
+            WEBTOON_STYLE_REGEX.containsMatchIn(text)
+        val lightingPreset = when {
+            DARK_ROOM_REGEX.containsMatchIn(text) -> WebtoonLightingPreset.DARK_ROOM_RIM
+            CURTAIN_LIGHT_REGEX.containsMatchIn(text) -> WebtoonLightingPreset.CURTAIN_BACKLIGHT
+            (shot.scale == ShotScale.CU || shot.scale == ShotScale.ECU) && FLUSHED_REGEX.containsMatchIn(text) ->
+                WebtoonLightingPreset.FLUSHED_CLOSEUP
+            isWebtoonProject -> WebtoonLightingPreset.TOPTOON_SOFT_GLOW
+            else -> WebtoonLightingPreset.AUTO
+        }
+
+        val twoShotStaging = if (shot.characterIds.size >= 2 || OVER_DOMINANT_REGEX.containsMatchIn(text)) {
+            when {
+                OVER_DOMINANT_REGEX.containsMatchIn(text) -> TwoShotStaging.OVER_DOMINANT
+                WALL_PIN_REGEX.containsMatchIn(text) -> TwoShotStaging.WALL_PIN
+                BACK_HUG_REGEX.containsMatchIn(text) -> TwoShotStaging.BACK_HUG
+                FACE_TO_FACE_REGEX.containsMatchIn(text) -> TwoShotStaging.FACE_TO_FACE_CLOSE
+                else -> TwoShotStaging.NONE
+            }
+        } else {
+            TwoShotStaging.NONE
+        }
+
+        val wardrobeState = when {
+            HEAVY_TENSION_REGEX.containsMatchIn(text) -> WardrobeDishevelment.HEAVY_TENSION
+            DISHEVELED_REGEX.containsMatchIn(text) -> WardrobeDishevelment.DISHEVELED_FLUSHED
+            LOOSE_REGEX.containsMatchIn(text) -> WardrobeDishevelment.SLIGHTLY_LOOSE
+            else -> WardrobeDishevelment.NEAT
+        }
+
+        val bubbleStyle = when {
+            shot.dialogue.isBlank() && shot.narration.isNotBlank() -> WebtoonBubbleStyle.MONOLOGUE_GRADIENT
+            WHISPER_REGEX.containsMatchIn(fullText) -> WebtoonBubbleStyle.WHISPER_FLOATING
+            TREMBLING_REGEX.containsMatchIn(fullText) -> WebtoonBubbleStyle.TREMBLING_EMOTION
+            else -> WebtoonBubbleStyle.STANDARD
+        }
+
+        return ShotImageSettings(
+            cameraAngle = cameraAngle,
+            panelRhythm = panelRhythm,
+            lightingPreset = lightingPreset,
+            twoShotStaging = twoShotStaging,
+            wardrobeState = wardrobeState,
+            bubbleStyle = bubbleStyle
+        )
+    }
 }

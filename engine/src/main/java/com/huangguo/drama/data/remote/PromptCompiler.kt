@@ -2,6 +2,8 @@ package com.huangguo.drama.data.remote
 import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import com.huangguo.drama.data.ShotCameraAngle
+import com.huangguo.drama.data.TwoShotStaging
+import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.data.local.ResolvedCharacterVariant
@@ -82,7 +84,9 @@ object PromptCompiler {
         isImageToImage: Boolean = false,
         cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
         panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
-        lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
+        lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO,
+        twoShotStaging: TwoShotStaging = TwoShotStaging.NONE,
+        wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT
     ): CompiledShotPrompt {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val prompt = compileChineseDirectorPrompt(
@@ -100,7 +104,9 @@ object PromptCompiler {
             isImageToImage = isImageToImage,
             cameraAngle = cameraAngle,
             panelRhythm = panelRhythm,
-            lightingPreset = lightingPreset
+            lightingPreset = lightingPreset,
+            twoShotStaging = twoShotStaging,
+            wardrobeState = wardrobeState
         )
         val charNegatives = collectCharacterNegativeAnchors(activeCharacters, characterProfiles)
         val negativePrompt = compileNegativePrompt(
@@ -374,7 +380,9 @@ object PromptCompiler {
         isImageToImage: Boolean = false,
         cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
         panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
-        lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
+        lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO,
+        twoShotStaging: TwoShotStaging = TwoShotStaging.NONE,
+        wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val primaryCharacters = activeCharacters.filter { it.roleTier != CharacterRoleTier.MINOR }
@@ -388,9 +396,11 @@ object PromptCompiler {
         val directionNotes = buildList {
             if (cameraAngle.promptDirective.isNotBlank()) add(cameraAngle.promptDirective)
             if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
+            if (twoShotStaging.promptDirective.isNotBlank()) add(twoShotStaging.promptDirective)
+            if (wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
         }
         if (directionNotes.isNotEmpty()) {
-            parts += "机位与条漫节奏：${directionNotes.joinToString("；")}"
+            parts += "机位与条漫导演约束：${directionNotes.joinToString("；")}"
         }
         val subject = buildString {
             append("主体画面：")
@@ -562,7 +572,9 @@ object PromptCompiler {
         isImageToImage: Boolean = false,
         cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
         panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
-        lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
+        lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO,
+        twoShotStaging: TwoShotStaging = TwoShotStaging.NONE,
+        wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT
     ): String {
         val sections = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
@@ -671,6 +683,8 @@ object PromptCompiler {
         val directionDirectives = buildList {
             if (cameraAngle.promptDirective.isNotBlank()) add(cameraAngle.promptDirective)
             if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
+            if (twoShotStaging.promptDirective.isNotBlank()) add(twoShotStaging.promptDirective)
+            if (wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
         }
         if (directionDirectives.isNotEmpty()) {
             sections += "【机位角度与条漫节奏】${directionDirectives.joinToString("；")}"

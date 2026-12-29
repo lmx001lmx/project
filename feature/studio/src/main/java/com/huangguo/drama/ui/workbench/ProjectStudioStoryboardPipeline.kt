@@ -766,6 +766,23 @@ internal fun StoryboardPipelineTab(
                             )
                         }
                     }
+                    StoryboardViewMode.WEBTOON_PREVIEW -> {
+                        itemsIndexed(filteredShots, key = { _, it -> "webtoon_${it.id}" }) { _, shot ->
+                            StoryboardWebtoonPreviewPanel(
+                                shot = shot,
+                                chapterRevision = modelActions?.chapterRevision ?: 0,
+                                loadSummary = modelActions?.loadSummary,
+                                isHighlighted = highlightedShotId == shot.id,
+                                onClick = {
+                                    if (wave8MultiSelectMode) {
+                                        wave8Selection = wave8Selection.toggle(shot.id)
+                                    } else {
+                                        inspectedShotId = shot.id
+                                    }
+                                }
+                            )
+                        }
+                    }
                     StoryboardViewMode.COMPACT -> {
                         itemsIndexed(filteredShots, key = { _, it -> "compact_${it.id}" }) { _, shot ->
                             StoryboardCompactShotRow(

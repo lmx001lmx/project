@@ -11,6 +11,7 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.OperationCosts
 import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.data.estimateModelRequestCny
+import com.huangguo.drama.data.readWebtoonLayoutHintsForChapter
 import com.huangguo.drama.data.requireProductionAllowed
 import com.huangguo.drama.data.withMediaBudgetReservation
 import com.huangguo.drama.data.remote.BudgetExceededException
@@ -1732,6 +1733,9 @@ class ComicGenerationPipeline(
                 includeCoverPage = chapter.includeCoverPage, authorWatermark = chapter.authorName)
             ComicPublishPreflightChecker.requireReady(listOf(chapter), allowOldImages, requireVision, completeSelection = false)
             val dir = comicStore.stagingDir(task).also { staging = it }
+            val (rhythmGutterScales, fullBleedPanels) = budgetRepository?.let { repo ->
+                runCatching { repo.readWebtoonLayoutHintsForChapter(chapter) }.getOrNull()
+            } ?: (emptyMap<Int, Float>() to emptySet<Int>())
             withComicCancellation {
                 fun render(source: ComicChapter, cover: Boolean): List<File> = when (source.format) {
                     ComicFormat.WEBTOON_STRIP -> pageRenderer.renderWebtoonStrips(source, dir,
@@ -1739,7 +1743,8 @@ class ComicGenerationPipeline(
                         includeCoverPage = cover, authorWatermark = renderOptions.authorWatermark,
                         maxStripHeightPx = renderOptions.maxStripHeightPx, compressionFormat = renderOptions.compressionFormat,
                         compressionQuality = renderOptions.compressionQuality, verticalText = chapter.rightToLeft,
-                        panelTransitions = renderOptions.panelTransitions, forceSrgb = renderOptions.forceSrgb)
+                        panelTransitions = renderOptions.panelTransitions, forceSrgb = renderOptions.forceSrgb,
+                        panelRhythmGutterScale = rhythmGutterScales, fullBleedPanelIndices = fullBleedPanels)
                     ComicFormat.MANGA_PAGE, ComicFormat.ILLUSTRATION_PAGE -> {
                         val defaultWidth = if (source.format == ComicFormat.ILLUSTRATION_PAGE) 1448 else 1440
                         val pageW = (renderOptions.exportWidthPx ?: defaultWidth).coerceIn(720, 4096)

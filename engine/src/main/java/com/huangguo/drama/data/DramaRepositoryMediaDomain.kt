@@ -111,7 +111,9 @@ internal suspend fun DramaRepository.prepareShotImage(
         isImageToImage = settings.effectiveMode == ShotImageMode.IMAGE_TO_IMAGE,
         cameraAngle = settings.cameraAngle,
         panelRhythm = settings.panelRhythm,
-        lightingPreset = settings.lightingPreset
+        lightingPreset = settings.lightingPreset,
+        twoShotStaging = settings.twoShotStaging,
+        wardrobeState = settings.wardrobeState
     )
     val sources = linkedSetOf<String>()
     fun include(raw: String?) {

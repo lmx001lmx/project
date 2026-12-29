@@ -103,9 +103,11 @@ fun buildStudioWave8Actions(
         selectMode = { shot, mode -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.selectShotImageMode(shot, mode).getOrThrow() } } },
         selectChapterMode = { episodeId, ids, locked, mode -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.selectChapterImageMode(episodeId, ids, locked, mode).getOrThrow() } } },
         loadChapterModes = { episodeId -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.chapterImageModes(episodeId) } } },
-        selectDirection = { shot, angle, rhythm, lighting ->
+        selectDirection = { shot, angle, rhythm, lighting, staging, wardrobe, bubble ->
             withContext(Dispatchers.IO) {
-                runCatchingCancellable { repo.selectShotDirection(shot, angle, rhythm, lighting).getOrThrow() }
+                runCatchingCancellable {
+                    repo.selectShotDirection(shot, angle, rhythm, lighting, staging, wardrobe, bubble).getOrThrow()
+                }
             }
         },
         selectChapterLighting = { episodeId, ids, locked, preset ->

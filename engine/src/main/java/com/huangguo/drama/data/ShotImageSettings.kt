@@ -1,6 +1,7 @@
 package com.huangguo.drama.data
 
 import android.net.Uri
+import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicExporter
 import com.huangguo.drama.copyBounded
 import com.huangguo.drama.data.local.toDomain
@@ -34,7 +35,11 @@ data class ShotImageSummary(
     val customPromptPreview: String = "",
     val cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
     val panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
-    val lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
+    val lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO,
+    val twoShotStaging: TwoShotStaging = TwoShotStaging.NONE,
+    val wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
+    val bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
+    val sfxText: String = ""
 )
 
 /**
@@ -59,7 +64,11 @@ data class ShotImageSettings(
     val textNegativePrompt: String? = null,
     val cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
     val panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
-    val lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
+    val lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO,
+    val twoShotStaging: TwoShotStaging = TwoShotStaging.NONE,
+    val wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
+    val bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
+    val sfxText: String = ""
 ) {
     val effectiveMode: ShotImageMode
         get() = mode ?: if (references.isNotEmpty() || includeAutomatic) {
@@ -236,7 +245,11 @@ suspend fun DramaRepository.shotImageSummary(shot: StoryboardShot): ShotImageSum
             customPromptPreview = activePrompt.orEmpty(),
             cameraAngle = settings.cameraAngle,
             panelRhythm = settings.panelRhythm,
-            lightingPreset = settings.lightingPreset
+            lightingPreset = settings.lightingPreset,
+            twoShotStaging = settings.twoShotStaging,
+            wardrobeState = settings.wardrobeState,
+            bubbleStyle = settings.bubbleStyle,
+            sfxText = settings.sfxText
         )
     }
 
@@ -268,23 +281,54 @@ suspend fun DramaRepository.selectShotDirection(
     shot: StoryboardShot,
     cameraAngle: ShotCameraAngle,
     panelRhythm: WebtoonPanelRhythm,
-    lightingPreset: WebtoonLightingPreset
+    lightingPreset: WebtoonLightingPreset,
+    twoShotStaging: TwoShotStaging = TwoShotStaging.NONE,
+    wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
+    bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
+    sfxText: String? = null
 ): Result<String> = withShotImageAction(shot.id) {
     withContext(Dispatchers.IO) {
         val previous = readShotImageSettings(shot)
         val updated = previous.copy(
             cameraAngle = cameraAngle,
             panelRhythm = panelRhythm,
-            lightingPreset = lightingPreset
+            lightingPreset = lightingPreset,
+            twoShotStaging = twoShotStaging,
+            wardrobeState = wardrobeState,
+            bubbleStyle = bubbleStyle,
+            sfxText = sfxText?.trim() ?: previous.sfxText
         )
         commitShotImageSettings(shot, previous, updated)
         val tags = buildList {
             if (cameraAngle != ShotCameraAngle.EYE_LEVEL) add(cameraAngle.label)
             if (panelRhythm != WebtoonPanelRhythm.STANDARD) add(panelRhythm.shortBadge)
             if (lightingPreset != WebtoonLightingPreset.AUTO) add(lightingPreset.shortBadge)
+            if (twoShotStaging != TwoShotStaging.NONE) add(twoShotStaging.shortBadge)
+            if (wardrobeState != WardrobeDishevelment.NEAT) add(wardrobeState.shortBadge)
+            if (bubbleStyle != WebtoonBubbleStyle.STANDARD) add(bubbleStyle.shortBadge)
+            if (updated.sfxText.isNotBlank()) add("音效:${updated.sfxText}")
         }
         val summary = if (tags.isEmpty()) "默认导演预设（平视 · 标准格 · 跟随场景）" else tags.joinToString(" · ")
         "镜 #${shot.shotIndex} 已更新：$summary"
+    }
+}
+
+/**
+ * AI 拆镜落库后，为尚无 settings.json 的新分镜自动写入机位/条漫格高/光影/互动与气泡标签。
+ * 绝不覆盖用户已经手动配置过的分镜设置。
+ */
+internal suspend fun DramaRepository.autoPopulateShotDirectionSettings(
+    shots: List<StoryboardShot>,
+    projectVisualStyle: String
+) = withContext(Dispatchers.IO) {
+    val defaultSettings = ShotImageSettings()
+    for (shot in shots) {
+        val manifest = File(imageSettingsDir(shot), "settings.json")
+        if (manifest.exists()) continue
+        val inferred = ShotDirectionAutoTagger.inferForShot(shot, projectVisualStyle)
+        if (inferred != defaultSettings) {
+            runCatching { writeShotImageSettings(shot, inferred) }
+        }
     }
 }
 
@@ -440,4 +484,28 @@ private suspend fun DramaRepository.updateChapterImageSettings(
             reserved.forEach { activeShotImageActions.remove(it) }
         }
     }
+}
+
+/**
+ * 读取漫画章节关联分镜的条漫格高节奏，映射为成稿导出的留白倍率与跨屏出血分格集合。
+ */
+internal suspend fun DramaRepository.readWebtoonLayoutHintsForChapter(
+    chapter: ComicChapter
+): Pair<Map<Int, Float>, Set<Int>> = withContext(Dispatchers.IO) {
+    if (chapter.shotLinks.isEmpty()) return@withContext emptyMap<Int, Float>() to emptySet()
+    val scales = linkedMapOf<Int, Float>()
+    val bleeds = linkedSetOf<Int>()
+    for (panel in chapter.panels) {
+        val shotId = chapter.shotLinks[panel.id] ?: continue
+        val shot = dao.getShot(shotId)?.toDomain() ?: continue
+        val settings = runCatching { readShotImageSettings(shot) }.getOrNull() ?: continue
+        val rhythm = settings.panelRhythm
+        if (rhythm != WebtoonPanelRhythm.STANDARD) {
+            scales[panel.panelIndex] = rhythm.stripGutterMultiplier
+        }
+        if (rhythm.fullBleed) {
+            bleeds += panel.panelIndex
+        }
+    }
+    scales to bleeds
 }

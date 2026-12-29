@@ -45,6 +45,9 @@ import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotCameraAngle
 import com.huangguo.drama.data.ShotImageSummary
 import com.huangguo.drama.data.WebtoonLightingPreset
+import com.huangguo.drama.data.TwoShotStaging
+import com.huangguo.drama.data.WardrobeDishevelment
+import com.huangguo.drama.data.WebtoonBubbleStyle
 import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.domain.model.PersistenceScope
@@ -501,27 +504,38 @@ internal fun StoryboardShotCard(
             )
         }
 
-        // Per-shot Korean webtoon direction strip: Camera Angle / Panel Rhythm / Toptoon Lighting Preset
+        // Per-shot Korean webtoon direction strip: Angle / Rhythm / Lighting / Two-shot / Wardrobe / Bubble
         val activeAngle = imageSummary?.cameraAngle ?: ShotCameraAngle.EYE_LEVEL
         val activeRhythm = imageSummary?.panelRhythm ?: WebtoonPanelRhythm.STANDARD
         val activeLighting = imageSummary?.lightingPreset ?: WebtoonLightingPreset.AUTO
+        val activeStaging = imageSummary?.twoShotStaging ?: TwoShotStaging.NONE
+        val activeWardrobe = imageSummary?.wardrobeState ?: WardrobeDishevelment.NEAT
+        val activeBubble = imageSummary?.bubbleStyle ?: WebtoonBubbleStyle.STANDARD
+        val activeSfx = imageSummary?.sfxText.orEmpty()
         val canSwitchDirection = !isBusy && !isShotLocked && !shotHasBusyAction && !wave8Busy &&
             !isReorderingShots && !switchingDirection && modelActions?.selectDirection != null && !modelReadFailed
         var showAngleMenu by remember(shot.id) { mutableStateOf(false) }
         var showRhythmMenu by remember(shot.id) { mutableStateOf(false) }
         var showLightingMenu by remember(shot.id) { mutableStateOf(false) }
+        var showStagingMenu by remember(shot.id) { mutableStateOf(false) }
+        var showWardrobeMenu by remember(shot.id) { mutableStateOf(false) }
+        var showBubbleMenu by remember(shot.id) { mutableStateOf(false) }
         fun updateDirection(
             newAngle: ShotCameraAngle = activeAngle,
             newRhythm: WebtoonPanelRhythm = activeRhythm,
-            newLighting: WebtoonLightingPreset = activeLighting
+            newLighting: WebtoonLightingPreset = activeLighting,
+            newStaging: TwoShotStaging = activeStaging,
+            newWardrobe: WardrobeDishevelment = activeWardrobe,
+            newBubble: WebtoonBubbleStyle = activeBubble
         ) {
             val updater = modelActions?.selectDirection ?: return
             if (switchingDirection) return
-            if (newAngle == activeAngle && newRhythm == activeRhythm && newLighting == activeLighting) return
+            if (newAngle == activeAngle && newRhythm == activeRhythm && newLighting == activeLighting &&
+                newStaging == activeStaging && newWardrobe == activeWardrobe && newBubble == activeBubble) return
             switchingDirection = true
             scope.launch {
                 try {
-                    updater(shot, newAngle, newRhythm, newLighting).fold(
+                    updater(shot, newAngle, newRhythm, newLighting, newStaging, newWardrobe, newBubble).fold(
                         onSuccess = { msg -> onStatusMessage(msg) },
                         onFailure = { err -> onStatusMessage(err.message ?: "更新导演标签失败") }
                     )
@@ -614,6 +628,96 @@ internal fun StoryboardShotCard(
                         )
                     }
                 }
+            }
+            Box {
+                ChipButton(
+                    label = "互动:${activeStaging.shortBadge}",
+                    selected = activeStaging != TwoShotStaging.NONE,
+                    enabled = canSwitchDirection
+                ) { showStagingMenu = true }
+                DropdownMenu(
+                    expanded = showStagingMenu,
+                    onDismissRequest = { showStagingMenu = false }
+                ) {
+                    TwoShotStaging.entries.forEach { staging ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (staging == activeStaging) "✓ ${staging.label}" else staging.label,
+                                    fontWeight = if (staging == activeStaging) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = {
+                                showStagingMenu = false
+                                updateDirection(newStaging = staging)
+                            }
+                        )
+                    }
+                }
+            }
+            Box {
+                ChipButton(
+                    label = "仪态:${activeWardrobe.shortBadge}",
+                    selected = activeWardrobe != WardrobeDishevelment.NEAT,
+                    enabled = canSwitchDirection
+                ) { showWardrobeMenu = true }
+                DropdownMenu(
+                    expanded = showWardrobeMenu,
+                    onDismissRequest = { showWardrobeMenu = false }
+                ) {
+                    WardrobeDishevelment.entries.forEach { state ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (state == activeWardrobe) "✓ ${state.label}" else state.label,
+                                    fontWeight = if (state == activeWardrobe) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = {
+                                showWardrobeMenu = false
+                                updateDirection(newWardrobe = state)
+                            }
+                        )
+                    }
+                }
+            }
+            Box {
+                ChipButton(
+                    label = "气泡:${activeBubble.shortBadge}",
+                    selected = activeBubble != WebtoonBubbleStyle.STANDARD,
+                    enabled = canSwitchDirection
+                ) { showBubbleMenu = true }
+                DropdownMenu(
+                    expanded = showBubbleMenu,
+                    onDismissRequest = { showBubbleMenu = false }
+                ) {
+                    WebtoonBubbleStyle.entries.forEach { style ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (style == activeBubble) "✓ ${style.label}" else style.label,
+                                    fontWeight = if (style == activeBubble) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = {
+                                showBubbleMenu = false
+                                updateDirection(newBubble = style)
+                            }
+                        )
+                    }
+                }
+            }
+            if (activeSfx.isNotBlank()) {
+                Text(
+                    text = "音效:$activeSfx",
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(HuangguoColors.AccentSoftBg)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
             }
         }
 
