@@ -394,6 +394,16 @@ internal fun ProjectStudioStoryboardTabHost(
                                 modelRevision++
                             }
                         }
+                    },
+                    autoOptimizeRhythm = models.autoOptimizeRhythm?.let { optimize ->
+                        { episodeId, ids, locked ->
+                            try {
+                                optimize(episodeId, ids, locked)
+                            } finally {
+                                session.compiledPromptsByShot = session.compiledPromptsByShot - ids
+                                modelRevision++
+                            }
+                        }
                     }
                 )
             }

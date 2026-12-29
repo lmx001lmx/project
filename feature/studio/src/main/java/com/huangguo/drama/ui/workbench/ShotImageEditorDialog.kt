@@ -35,7 +35,10 @@ import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.TwoShotStaging
 import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonBubbleStyle
+import com.huangguo.drama.data.WebtoonExtraBubble
 import com.huangguo.drama.data.WebtoonPanelRhythm
+import java.util.Locale
+import kotlin.math.roundToInt
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -77,7 +80,8 @@ internal fun ShotImageEditorDialog(
     val limit = preview.referenceLimit
     val refs = draft.references
     val automaticCount = if (isI2I && draft.includeAutomatic) minOf(preview.automaticReferenceCount, (limit - refs.size).coerceAtLeast(0)) else 0
-    val effectiveRefCount = if (isI2I) refs.size + automaticCount else 0
+    val chainedRefCount = if (isI2I && draft.chainPreviousKeyframe && !previousShotKeyframePath.isNullOrBlank() && limit > 0) 1 else 0
+    val effectiveRefCount = if (isI2I) refs.size + maxOf(automaticCount, chainedRefCount) else 0
     val modeChanged = activeMode != saved.effectiveMode
     val hasChanges = draft.effectiveMode != saved.effectiveMode || draft.copy(mode = saved.mode) != saved
     val refsOverLimit = isI2I && refs.size > limit
@@ -229,6 +233,70 @@ internal fun ShotImageEditorDialog(
                                 Switch(checked = draft.includeAutomatic, enabled = enabled,
                                     onCheckedChange = { draft = draft.copy(mode = ShotImageMode.IMAGE_TO_IMAGE, includeAutomatic = it) })
                             }
+                            if (previousShotIndex != null) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text("链式承接上一镜(#$previousShotIndex)成图", fontSize = 13.sp, color = HuangguoColors.TextPrimary)
+                                        Text("批量生成时自动串行出图，上一镜完成后立刻作为本镜底图参考", fontSize = 11.sp, color = HuangguoColors.TextMuted)
+                                    }
+                                    Switch(
+                                        checked = draft.chainPreviousKeyframe,
+                                        enabled = enabled,
+                                        onCheckedChange = {
+                                            draft = draft.copy(mode = ShotImageMode.IMAGE_TO_IMAGE, chainPreviousKeyframe = it)
+                                            error = null
+                                        }
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(HuangguoColors.InsetSurface)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("重绘幅度 (Denoise / 参考强度)", Modifier.weight(1f), fontSize = 12.sp, color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        text = draft.denoiseStrength?.let { String.format(Locale.US, "%.2f", it) } ?: "默认",
+                                        fontSize = 12.sp,
+                                        color = HuangguoColors.MangoGold,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        "默认" to null,
+                                        "微调 0.45" to 0.45f,
+                                        "平衡 0.65" to 0.65f,
+                                        "大改 0.82" to 0.82f
+                                    ).forEach { (label, value) ->
+                                        val isSelected = if (value == null) draft.denoiseStrength == null
+                                        else draft.denoiseStrength != null && kotlin.math.abs(draft.denoiseStrength!! - value) < 0.015f
+                                        ChipButton(label, isSelected, enabled) {
+                                            draft = draft.copy(mode = ShotImageMode.IMAGE_TO_IMAGE, denoiseStrength = value)
+                                            error = null
+                                        }
+                                    }
+                                }
+                                Slider(
+                                    value = draft.denoiseStrength ?: 0.65f,
+                                    onValueChange = { raw ->
+                                        val snapped = (raw * 20f).roundToInt() / 20f
+                                        draft = draft.copy(mode = ShotImageMode.IMAGE_TO_IMAGE, denoiseStrength = snapped)
+                                        error = null
+                                    },
+                                    valueRange = 0.25f..0.95f,
+                                    enabled = enabled,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text("低值(0.40~0.55)保构图与人脸微调神态；高值(0.75~0.85)适合跨机位重绘。", fontSize = 10.5.sp, color = HuangguoColors.TextMuted)
+                            }
                             val transfer = if (preview.directUpload) "直传模型" else "本地图将先上传图床"
                             Text("手选 ${refs.size} 张优先，自动 $automaticCount 张，上限 $limit 张 · $transfer。可在提示词中按图号说明用途。",
                                 fontSize = 12.sp, color = HuangguoColors.TextMuted)
@@ -329,13 +397,97 @@ internal fun ShotImageEditorDialog(
                         }
                         OutlinedTextField(
                             value = draft.sfxText,
-                            onValueChange = { draft = draft.copy(sfxText = it.take(24)); error = null },
-                            label = { Text("氛围音效字 / 拟声词（如：扑通… / 咔哒 / 呼…）") },
+                            onValueChange = { draft = draft.copy(sfxText = it.take(60)); error = null },
+                            label = { Text("氛围音效字 / 多拟声词（可用 | 或 、 分隔，如：扑通… | 呼…）") },
                             modifier = Modifier.fillMaxWidth(),
                             readOnly = !enabled,
                             singleLine = true,
                             colors = studioFieldColors()
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "同格追加气泡（${draft.extraBubbles.size}/4 条 · 交替短对白/喘息/独白）",
+                                color = HuangguoColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            ChipButton("+ 添加气泡", false, enabled && draft.extraBubbles.size < 4) {
+                                draft = draft.copy(extraBubbles = draft.extraBubbles + WebtoonExtraBubble())
+                                error = null
+                            }
+                        }
+                        draft.extraBubbles.forEachIndexed { idx, bubble ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(HuangguoColors.SurfaceCard)
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ChipButton(bubble.style.shortBadge, true, enabled) {
+                                        val entries = WebtoonBubbleStyle.entries
+                                        val nextStyle = entries[(entries.indexOf(bubble.style) + 1) % entries.size]
+                                        val updated = draft.extraBubbles.toMutableList().apply {
+                                            this[idx] = bubble.copy(style = nextStyle)
+                                        }
+                                        draft = draft.copy(extraBubbles = updated)
+                                        error = null
+                                    }
+                                    OutlinedTextField(
+                                        value = bubble.speaker,
+                                        onValueChange = { v ->
+                                            val updated = draft.extraBubbles.toMutableList().apply {
+                                                this[idx] = bubble.copy(speaker = v.take(16))
+                                            }
+                                            draft = draft.copy(extraBubbles = updated)
+                                            error = null
+                                        },
+                                        label = { Text("说话人(选填)") },
+                                        singleLine = true,
+                                        readOnly = !enabled,
+                                        colors = studioFieldColors(),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (enabled) {
+                                        IconButton(
+                                            onClick = {
+                                                val updated = draft.extraBubbles.toMutableList().apply { removeAt(idx) }
+                                                draft = draft.copy(extraBubbles = updated)
+                                                error = null
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "删除追加气泡", tint = HuangguoColors.TextMuted, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = bubble.text,
+                                    onValueChange = { v ->
+                                        val updated = draft.extraBubbles.toMutableList().apply {
+                                            this[idx] = bubble.copy(text = v.take(120))
+                                        }
+                                        draft = draft.copy(extraBubbles = updated)
+                                        error = null
+                                    },
+                                    label = { Text("第 ${idx + 2} 句交替对白 / 喘息 / 独白") },
+                                    singleLine = true,
+                                    readOnly = !enabled,
+                                    colors = studioFieldColors(),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
                         val presetNote = when {
                             promptOverride != null ->
                                 "当前为自定义提示词，机位/格高/光影预设仅在「自动」模式下自动拼接（可点下方恢复自动）。"

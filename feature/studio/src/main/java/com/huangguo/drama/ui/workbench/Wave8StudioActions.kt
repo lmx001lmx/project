@@ -43,7 +43,9 @@ data class ShotModelActions(
     val selectChapterMode: (suspend (episodeId: String, ids: Set<String>, locked: Set<String>, mode: ShotImageMode) -> Result<String>)? = null,
     val loadChapterModes: (suspend (episodeId: String) -> Result<Map<String, ShotImageMode>>)? = null,
     val selectDirection: (suspend (StoryboardShot, ShotCameraAngle, WebtoonPanelRhythm, WebtoonLightingPreset, TwoShotStaging, WardrobeDishevelment, WebtoonBubbleStyle) -> Result<String>)? = null,
-    val selectChapterLighting: (suspend (episodeId: String, ids: Set<String>, locked: Set<String>, preset: WebtoonLightingPreset) -> Result<String>)? = null
+    val selectChapterLighting: (suspend (episodeId: String, ids: Set<String>, locked: Set<String>, preset: WebtoonLightingPreset) -> Result<String>)? = null,
+    val loadChapterDirections: (suspend (episodeId: String) -> Result<Map<String, ShotImageSettings>>)? = null,
+    val autoOptimizeRhythm: (suspend (episodeId: String, ids: Set<String>, locked: Set<String>) -> Result<String>)? = null
 )
 
 typealias SetChapterImagePrompt = suspend (
@@ -65,13 +67,14 @@ data class StudioWave8Actions(
     val shotModels: ShotModelActions? = null,
     val onSetChapterImagePrompt: SetChapterImagePrompt? = null,
     val continuityV2: ContinuityV2UiActions? = null,
+    val onRepairShotRegion: (suspend (shotId: String, instruction: String, denoiseStrength: Float?) -> Result<StoryboardShot>)? = null,
 ) {
 
     /**
      * 诊断辅助：检查当前动作包是否挂载了至少一个非默认（非 noop）的自定义业务回调。
      */
     fun hasAnyCustomHandler(): Boolean =
-        continuityV2 != null || onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
+        onRepairShotRegion != null || continuityV2 != null || onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
             onSplitShot !== NOOP_SPLIT_SHOT ||
             onMergeWithNextShot !== NOOP_MERGE_WITH_NEXT_SHOT ||
             onMoveShot !== NOOP_MOVE_SHOT ||

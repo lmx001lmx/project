@@ -596,7 +596,8 @@ class ImageGenerationService(
         aspectRatio: String? = null,
         seed: Long? = null,
         negativePrompt: String = "",
-        strictReferences: Boolean = false
+        strictReferences: Boolean = false,
+        denoise: Double? = null
     ): GeneratedKeyframeResult {
         val outputFile = keyframeOutputFile(outputName)
         val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
@@ -652,7 +653,8 @@ class ImageGenerationService(
                     outputFile = outputFile,
                     referenceImageUrls = referenceImageUrls,
                     bindings = coroutineContext[ComfyUiPanelContext]?.bindings.orEmpty(),
-                    seed = seed
+                    seed = seed,
+                    denoise = denoise
                 )
                 ImageProviderType.LOCAL_KEYFRAME -> {
                     renderLocalKeyframe(
@@ -687,7 +689,8 @@ class ImageGenerationService(
         maskImageFile: File? = null,
         referenceImageUrls: List<String> = emptyList(),
         referenceFallbackBlockedReason: String? = null,
-        referenceInstructions: List<String> = emptyList()
+        referenceInstructions: List<String> = emptyList(),
+        denoise: Double? = null
     ): GeneratedKeyframeResult {
         val cleanInstruction = editInstruction.trim()
         require(cleanInstruction.isNotEmpty()) { "局部重绘指令不能为空" }
@@ -747,7 +750,7 @@ class ImageGenerationService(
                             seed = seed,
                             originalImageFile = localOriginal!!,
                             maskImageFile = localMask!!,
-                            denoise = 0.78,
+                            denoise = denoise ?: 0.78,
                             requireInpaint = true
                         )
                         else -> generateViaOpenAiCompatEdit(
@@ -823,6 +826,7 @@ class ImageGenerationService(
             prompt = redrawPrompt,
             shotLabel = "局部重绘",
             outputName = outputName,
+            denoise = denoise,
             referenceImageUrls = refs,
             aspectRatio = aspectRatio,
             seed = seed,

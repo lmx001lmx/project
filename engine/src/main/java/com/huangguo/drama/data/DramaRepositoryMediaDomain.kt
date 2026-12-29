@@ -124,6 +124,13 @@ internal suspend fun DramaRepository.prepareShotImage(
         return if (imgCfg.usesLocalAssetUpload() && file != null) file.absolutePath
             else remote?.trim()?.takeIf(String::isNotEmpty) ?: file?.absolutePath ?: local?.trim()?.takeIf(String::isNotEmpty)
     }
+    // 若开启「链式承接上一镜成图」，优先将上一镜最新本地成图置为参考底图 #1
+    if (settings.chainPreviousKeyframe && shot.shotIndex > 1) {
+        val prevShot = dao.getEpisodeShots(shot.episodeId)
+            .map { it.toDomain() }
+            .firstOrNull { it.shotIndex == shot.shotIndex - 1 }
+        prevShot?.keyframeLocalPath?.let { resolveExistingLocalFile(it)?.absolutePath }?.let { include(it) }
+    }
     // 优先挂接银行空镜 / 高频场景多机位预设 / 无缝衔接上章尾锚点图
     resolvedContinuity?.recommendedAnchorImagePath?.trim()?.takeIf { it.isNotEmpty() }?.let { anchor ->
         if (anchor.startsWith("https://", true) || anchor.startsWith("http://", true)) {
@@ -217,7 +224,8 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
             aspectRatio = project.aspectRatio,
             seed = prepared.seed,
             negativePrompt = preview.negativePrompt,
-            strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE
+            strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE,
+            denoise = preview.settings.denoiseStrength?.toDouble()
         )
         if (result.usedRemote && estImageCost > 0.0) {
             charge(
@@ -587,3 +595,97 @@ internal suspend fun DramaRepository.clearActualCostLedgerImpl(): Int =
         }
     }
 
+
+
+/**
+ * 分镜局部修图（修手 / 修脸 / 改微表情 / 清理噪点）：基于当前成图引导重绘，保留整体构图与光影。
+ */
+internal suspend fun DramaRepository.repairShotRegionImpl(
+    shotId: String,
+    instruction: String,
+    denoiseStrength: Float? = null
+): Result<StoryboardShot> = withShotImageAction(shotId) {
+    val cleanInstruction = instruction.trim()
+    require(cleanInstruction.isNotEmpty()) { "局部修图指令不能为空" }
+    val svc = imageService ?: error("文生图服务未初始化")
+    val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
+    requireShotEditable(shot)
+    val localOriginal = resolveExistingLocalFile(shot.keyframeLocalPath)
+        ?: error("本镜尚无本地成图，请先生成或导入图片后再局部修图")
+    val prepared = prepareShotImage(shot)
+    val imgCfg = prepared.config
+    if (imgCfg.providerType != ImageProviderType.LOCAL_KEYFRAME && !imgCfg.isReadyForRemote()) {
+        error("绘图模型未就绪（${imgCfg.providerType.displayName} 缺少接口地址或 API Key）")
+    }
+    val originalRef = if (imgCfg.usesLocalAssetUpload()) {
+        localOriginal.absolutePath
+    } else {
+        uploadLocalImageToHost(localOriginal).getOrThrow().trim().also {
+            require(it.startsWith("https://", true) || it.startsWith("http://", true)) {
+                "原图上传图床失败，无法提交局部修图"
+            }
+        }
+    }
+    val estImageCost = estimateImageCallCostCny(imgCfg)
+    val effectiveDenoise = (denoiseStrength ?: prepared.preview.settings.denoiseStrength ?: 0.55f)
+        .coerceIn(0.15f, 0.95f)
+        .toDouble()
+    val generated = withMediaBudgetReservation(
+        projectId = prepared.project.id,
+        estimatedCostCny = estImageCost,
+        stageLabel = "分镜局部修图(${imgCfg.providerType.displayName})",
+        beforeDispatch = {
+            check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
+                "分镜已变化或锁定，已取消局部修图"
+            }
+        }
+    ) { charge ->
+        val result = svc.editPanelRegion(
+            config = imgCfg,
+            originalReferenceUrl = originalRef,
+            maskReferenceUrl = null,
+            editInstruction = cleanInstruction,
+            outputName = "kf_repair_${shot.id}_${System.currentTimeMillis()}",
+            aspectRatio = prepared.project.aspectRatio,
+            seed = prepared.seed,
+            negativePrompt = prepared.preview.negativePrompt,
+            originalImageFile = localOriginal,
+            denoise = effectiveDenoise
+        )
+        if (result.usedRemote && estImageCost > 0.0) {
+            charge(
+                ActualCostLedgerEntry(
+                    id = UUID.randomUUID().toString(),
+                    timestamp = System.currentTimeMillis(),
+                    shotId = shot.id,
+                    providerId = imgCfg.providerType.id,
+                    providerName = imgCfg.providerType.displayName,
+                    modelName = imgCfg.modelName,
+                    action = "IMAGE_KEYFRAME_REPAIR",
+                    durationSeconds = 0,
+                    amountCny = estImageCost,
+                    outcome = "SUCCEEDED",
+                    costBasis = "provider_rate_estimate",
+                    stage = "IMAGE",
+                    projectId = prepared.project.id,
+                    episodeId = shot.episodeId,
+                    quantity = 1.0,
+                    unit = "image"
+                )
+            )
+        }
+        result
+    }
+    val now = System.currentTimeMillis()
+    val updated = shot.copy(
+        keyframeLocalPath = generated.localFile.absolutePath,
+        status = ShotStatus.COMPLETED,
+        progressPercent = 100,
+        errorMessage = "",
+        updatedAt = now
+    )
+    runInRoomTransaction {
+        dao.upsertShots(listOf(updated.toEntity()))
+    }
+    updated
+}

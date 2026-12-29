@@ -305,3 +305,206 @@ object ShotDirectionAutoTagger {
         )
     }
 }
+
+
+/**
+ * 同格追加气泡：用于顶通韩漫在一格内上下错落排布多句交替短对白、低语喘息或内心独白。
+ */
+@Serializable
+data class WebtoonExtraBubble(
+    val speaker: String = "",
+    val text: String = "",
+    val style: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD
+)
+
+private val WEBTOON_SFX_SPLIT_REGEX = Regex("[|｜/、\n]+")
+
+/** 将氛围音效字字符串拆分为多个独立拟声词（支持 | 、/ 或换行分隔）。 */
+fun parseWebtoonSfxList(raw: String): List<String> =
+    raw.split(WEBTOON_SFX_SPLIT_REGEX)
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+
+enum class WebtoonRhythmIssueKind(val label: String) {
+    MONOTONOUS_STREAK("连续平视标准格"),
+    CLOSEUP_OVERLOAD("连续特写缺空间交代"),
+    MISSING_BREATHING_CLIMAX("缺少情绪长格/大格留白")
+}
+
+data class WebtoonRhythmIssue(
+    val kind: WebtoonRhythmIssueKind,
+    val startShotIndex: Int,
+    val endShotIndex: Int,
+    val firstShotId: String,
+    val summary: String,
+    val suggestion: String
+)
+
+data class WebtoonRhythmAuditReport(
+    val totalShots: Int,
+    val issues: List<WebtoonRhythmIssue>
+) {
+    val hasIssues: Boolean get() = issues.isNotEmpty()
+}
+
+/**
+ * 整章条漫视觉节奏体检与一键破局优化器。
+ */
+object WebtoonRhythmAuditor {
+
+    private const val MONOTONOUS_THRESHOLD = 5
+    private const val CLOSEUP_THRESHOLD = 4
+    private const val LONG_CHAPTER_THRESHOLD = 12
+
+    fun audit(
+        shots: List<StoryboardShot>,
+        settingsByShotId: Map<String, ShotImageSettings>
+    ): WebtoonRhythmAuditReport {
+        if (shots.isEmpty()) return WebtoonRhythmAuditReport(0, emptyList())
+        val ordered = shots.sortedBy { it.shotIndex }
+        val issues = mutableListOf<WebtoonRhythmIssue>()
+
+        // 1. Detect >= 5 consecutive shots with EYE_LEVEL + STANDARD
+        var runStart = 0
+        while (runStart < ordered.size) {
+            val s = settingsByShotId[ordered[runStart].id] ?: ShotImageSettings()
+            if (s.cameraAngle == ShotCameraAngle.EYE_LEVEL && s.panelRhythm == WebtoonPanelRhythm.STANDARD) {
+                var runEnd = runStart
+                while (runEnd + 1 < ordered.size) {
+                    val nextS = settingsByShotId[ordered[runEnd + 1].id] ?: ShotImageSettings()
+                    if (nextS.cameraAngle == ShotCameraAngle.EYE_LEVEL && nextS.panelRhythm == WebtoonPanelRhythm.STANDARD) {
+                        runEnd++
+                    } else break
+                }
+                val len = runEnd - runStart + 1
+                if (len >= MONOTONOUS_THRESHOLD) {
+                    val first = ordered[runStart]
+                    val last = ordered[runEnd]
+                    issues += WebtoonRhythmIssue(
+                        kind = WebtoonRhythmIssueKind.MONOTONOUS_STREAK,
+                        startShotIndex = first.shotIndex,
+                        endShotIndex = last.shotIndex,
+                        firstShotId = first.id,
+                        summary = "镜 #${first.shotIndex}–#${last.shotIndex} 连续 $len 格均为「平视 + 标准竖格」",
+                        suggestion = "建议插入局部特写、俯/仰拍或情绪长格打破单调感"
+                    )
+                }
+                runStart = runEnd + 1
+            } else {
+                runStart++
+            }
+        }
+
+        // 2. Detect >= 4 consecutive close-up shots without a medium/wide spatial anchor
+        var cuStart = 0
+        while (cuStart < ordered.size) {
+            val shot = ordered[cuStart]
+            val s = settingsByShotId[shot.id] ?: ShotImageSettings()
+            val isClose = shot.scale == ShotScale.CU || shot.scale == ShotScale.ECU || s.cameraAngle == ShotCameraAngle.DETAIL_INSERT
+            if (isClose) {
+                var cuEnd = cuStart
+                while (cuEnd + 1 < ordered.size) {
+                    val nextShot = ordered[cuEnd + 1]
+                    val nextS = settingsByShotId[nextShot.id] ?: ShotImageSettings()
+                    val nextClose = nextShot.scale == ShotScale.CU || nextShot.scale == ShotScale.ECU || nextS.cameraAngle == ShotCameraAngle.DETAIL_INSERT
+                    if (nextClose) cuEnd++ else break
+                }
+                val len = cuEnd - cuStart + 1
+                if (len >= CLOSEUP_THRESHOLD) {
+                    val first = ordered[cuStart]
+                    val last = ordered[cuEnd]
+                    issues += WebtoonRhythmIssue(
+                        kind = WebtoonRhythmIssueKind.CLOSEUP_OVERLOAD,
+                        startShotIndex = first.shotIndex,
+                        endShotIndex = last.shotIndex,
+                        firstShotId = first.id,
+                        summary = "镜 #${first.shotIndex}–#${last.shotIndex} 连续 $len 格特写，缺少空间关系交代",
+                        suggestion = "建议在中间一格切为中景/全景或跨屏大格重置空间感"
+                    )
+                }
+                cuStart = cuEnd + 1
+            } else {
+                cuStart++
+            }
+        }
+
+        // 3. Detect long chapters with zero LONG_EMOTION or FULL_BLEED_HERO breathing panels
+        if (ordered.size >= LONG_CHAPTER_THRESHOLD) {
+            val hasBreathing = ordered.any { shot ->
+                val r = (settingsByShotId[shot.id] ?: ShotImageSettings()).panelRhythm
+                r == WebtoonPanelRhythm.LONG_EMOTION || r == WebtoonPanelRhythm.FULL_BLEED_HERO
+            }
+            if (!hasBreathing) {
+                val climax = ordered[(ordered.size * 2) / 3]
+                issues += WebtoonRhythmIssue(
+                    kind = WebtoonRhythmIssueKind.MISSING_BREATHING_CLIMAX,
+                    startShotIndex = ordered.first().shotIndex,
+                    endShotIndex = ordered.last().shotIndex,
+                    firstShotId = climax.id,
+                    summary = "本章共 ${ordered.size} 镜，但全程缺少「情绪长格 / 跨屏出血大格」",
+                    suggestion = "建议在情绪高潮（如镜 #${climax.shotIndex} 附近）加入情绪长格拉开呼吸感"
+                )
+            }
+        }
+
+        return WebtoonRhythmAuditReport(ordered.size, issues)
+    }
+
+    /**
+     * 为单调连拍段落生成非破坏性的破局优化方案（仅调整仍为默认平视+标准格的分镜）。
+     */
+    fun buildAutoOptimizePatches(
+        shots: List<StoryboardShot>,
+        settingsByShotId: Map<String, ShotImageSettings>
+    ): Map<String, ShotImageSettings> {
+        val ordered = shots.sortedBy { it.shotIndex }
+        val patches = linkedMapOf<String, ShotImageSettings>()
+        val angleCycle = listOf(ShotCameraAngle.DETAIL_INSERT, ShotCameraAngle.HIGH_ANGLE, ShotCameraAngle.LOW_ANGLE)
+        var cycleIdx = 0
+
+        var runStart = 0
+        while (runStart < ordered.size) {
+            val s = settingsByShotId[ordered[runStart].id] ?: ShotImageSettings()
+            if (s.cameraAngle == ShotCameraAngle.EYE_LEVEL && s.panelRhythm == WebtoonPanelRhythm.STANDARD) {
+                var runEnd = runStart
+                while (runEnd + 1 < ordered.size) {
+                    val nextS = settingsByShotId[ordered[runEnd + 1].id] ?: ShotImageSettings()
+                    if (nextS.cameraAngle == ShotCameraAngle.EYE_LEVEL && nextS.panelRhythm == WebtoonPanelRhythm.STANDARD) {
+                        runEnd++
+                    } else break
+                }
+                val len = runEnd - runStart + 1
+                if (len >= MONOTONOUS_THRESHOLD) {
+                    var offset = 2
+                    while (runStart + offset <= runEnd) {
+                        val target = ordered[runStart + offset]
+                        val cur = settingsByShotId[target.id] ?: ShotImageSettings()
+                        val nextAngle = angleCycle[cycleIdx % angleCycle.size]
+                        val nextRhythm = if (cycleIdx % 2 == 0) WebtoonPanelRhythm.LONG_EMOTION else WebtoonPanelRhythm.COMPACT_BEAT
+                        patches[target.id] = cur.copy(cameraAngle = nextAngle, panelRhythm = nextRhythm)
+                        cycleIdx++
+                        offset += 3
+                    }
+                }
+                runStart = runEnd + 1
+            } else {
+                runStart++
+            }
+        }
+
+        if (ordered.size >= LONG_CHAPTER_THRESHOLD) {
+            val hasBreathing = ordered.any { shot ->
+                val effective = patches[shot.id] ?: settingsByShotId[shot.id] ?: ShotImageSettings()
+                effective.panelRhythm == WebtoonPanelRhythm.LONG_EMOTION ||
+                    effective.panelRhythm == WebtoonPanelRhythm.FULL_BLEED_HERO
+            }
+            if (!hasBreathing) {
+                val climax = ordered[(ordered.size * 2) / 3]
+                val cur = patches[climax.id] ?: settingsByShotId[climax.id] ?: ShotImageSettings()
+                patches[climax.id] = cur.copy(panelRhythm = WebtoonPanelRhythm.LONG_EMOTION)
+            }
+        }
+        return patches
+    }
+}

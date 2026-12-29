@@ -50,7 +50,9 @@ import coil.compose.AsyncImage
 import com.huangguo.drama.data.ShotCameraAngle
 import com.huangguo.drama.data.ShotImageSummary
 import com.huangguo.drama.data.WebtoonBubbleStyle
+import com.huangguo.drama.data.WebtoonExtraBubble
 import com.huangguo.drama.data.WebtoonPanelRhythm
+import com.huangguo.drama.data.parseWebtoonSfxList
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.components.StudioBottomSheet
@@ -658,27 +660,38 @@ internal fun StoryboardWebtoonPreviewPanel(
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             )
 
-            // Stylized Korean webtoon SFX badge (top-right)
-            if (sfxText.isNotEmpty()) {
-                Text(
-                    text = sfxText,
-                    color = Color(0xFFFFD6E0),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontStyle = FontStyle.Italic,
+            // Stylized Korean webtoon multi-SFX badges (top-right, staggered)
+            val sfxItems = remember(sfxText) { parseWebtoonSfxList(sfxText) }
+            if (sfxItems.isNotEmpty()) {
+                Column(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(12.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black.copy(alpha = 0.42f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                )
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.End
+                ) {
+                    sfxItems.forEachIndexed { idx, sfx ->
+                        Text(
+                            text = sfx,
+                            color = if (idx == 0) Color(0xFFFFD6E0) else Color(0xFFFFE6EE),
+                            fontSize = if (idx == 0) 16.sp else 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontStyle = FontStyle.Italic,
+                            modifier = Modifier
+                                .padding(end = if (idx % 2 == 1) 14.dp else 0.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black.copy(alpha = 0.42f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
             }
 
-            // Bottom dialogue / narration overlay styled per WebtoonBubbleStyle
+            // Bottom dialogue / narration / staggered extra bubbles overlay
             val hasDialogue = shot.dialogue.isNotBlank()
             val hasNarration = shot.narration.isNotBlank()
-            if (hasDialogue || hasNarration) {
+            val extraBubbles = summary?.extraBubbles.orEmpty().filter { it.text.isNotBlank() }
+            if (hasDialogue || hasNarration || extraBubbles.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -714,81 +727,103 @@ internal fun StoryboardWebtoonPreviewPanel(
                         }
                     }
                     if (hasDialogue) {
-                        when (bubbleStyle) {
-                            WebtoonBubbleStyle.STANDARD -> {
-                                Text(
-                                    text = shot.dialogue,
-                                    color = Color(0xFF1A1A1A),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    lineHeight = 17.sp,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(Color.White.copy(alpha = 0.94f))
-                                        .border(1.dp, Color(0x26000000), RoundedCornerShape(16.dp))
-                                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
-                            }
-                            WebtoonBubbleStyle.WHISPER_FLOATING -> {
-                                Text(
-                                    text = shot.dialogue,
-                                    color = Color.White.copy(alpha = 0.92f),
-                                    fontSize = 11.sp,
-                                    fontStyle = FontStyle.Italic,
-                                    lineHeight = 15.sp,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Color.Black.copy(alpha = 0.34f))
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                            WebtoonBubbleStyle.MONOLOGUE_GRADIENT -> {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.88f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(Color(0xB81E1A26), Color(0x8A1E1A26))
-                                            )
-                                        )
-                                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                                ) {
-                                    Text(
-                                        text = shot.dialogue,
-                                        color = Color(0xFFF6ECF2),
-                                        fontSize = 12.sp,
-                                        lineHeight = 17.sp,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            WebtoonBubbleStyle.TREMBLING_EMOTION -> {
-                                Text(
-                                    text = shot.dialogue,
-                                    color = Color(0xFF2B1218),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    lineHeight = 17.sp,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color(0xF5FFF5F7))
-                                        .border(1.5.dp, Color(0xFFD94A68), RoundedCornerShape(14.dp))
-                                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
-                            }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (extraBubbles.isNotEmpty()) Arrangement.Start else Arrangement.Center
+                        ) {
+                            WebtoonPreviewBubblePill(text = shot.dialogue, style = bubbleStyle)
+                        }
+                    }
+                    extraBubbles.forEachIndexed { idx, extra: WebtoonExtraBubble ->
+                        val label = extra.speaker.trim().takeIf { it.isNotEmpty() }?.let { "$it：${extra.text.trim()}" } ?: extra.text.trim()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (idx % 2 == 0) Arrangement.End else Arrangement.Start
+                        ) {
+                            WebtoonPreviewBubblePill(text = label, style = extra.style)
                         }
                     }
                 }
             }
         }
         Spacer(modifier = Modifier.height(bottomBreathingGap))
+    }
+}
+
+@Composable
+private fun WebtoonPreviewBubblePill(
+    text: String,
+    style: WebtoonBubbleStyle
+) {
+    when (style) {
+        WebtoonBubbleStyle.STANDARD -> {
+            Text(
+                text = text,
+                color = Color(0xFF1A1A1A),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 17.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.White.copy(alpha = 0.94f))
+                    .border(1.dp, Color(0x26000000), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+            )
+        }
+        WebtoonBubbleStyle.WHISPER_FLOATING -> {
+            Text(
+                text = text,
+                color = Color.White.copy(alpha = 0.92f),
+                fontSize = 11.sp,
+                fontStyle = FontStyle.Italic,
+                lineHeight = 15.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.34f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
+        WebtoonBubbleStyle.MONOLOGUE_GRADIENT -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.88f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xB81E1A26), Color(0x8A1E1A26))
+                        )
+                    )
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = text,
+                    color = Color(0xFFF6ECF2),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        WebtoonBubbleStyle.TREMBLING_EMOTION -> {
+            Text(
+                text = text,
+                color = Color(0xFF2B1218),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                lineHeight = 17.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xF5FFF5F7))
+                    .border(1.5.dp, Color(0xFFD94A68), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+            )
+        }
     }
 }

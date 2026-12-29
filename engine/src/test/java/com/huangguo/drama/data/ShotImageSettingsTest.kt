@@ -214,4 +214,37 @@ class ShotImageSettingsTest {
         assertEquals(WardrobeDishevelment.DISHEVELED_FLUSHED, autoTagged.wardrobeState)
         assertEquals(WebtoonBubbleStyle.WHISPER_FLOATING, autoTagged.bubbleStyle)
     }
+
+    @Test fun chainedI2iDenoiseExtraBubblesAndRhythmAuditorWorkWithoutBreakingLegacyJson() {
+        val defaultJson = Json.encodeToString(ShotImageSettings(prompt = "雨", includeAutomatic = false))
+        assertEquals("""{"prompt":"雨","includeAutomatic":false}""", defaultJson)
+
+        val advanced = ShotImageSettings(
+            mode = ShotImageMode.IMAGE_TO_IMAGE,
+            denoiseStrength = 0.5f,
+            chainPreviousKeyframe = true,
+            sfxText = "扑通… | 呼…、咔哒",
+            extraBubbles = listOf(
+                WebtoonExtraBubble(speaker = "女主", text = "别靠这么近…", style = WebtoonBubbleStyle.WHISPER_FLOATING),
+                WebtoonExtraBubble(speaker = "男主", text = "已经晚了。", style = WebtoonBubbleStyle.TREMBLING_EMOTION)
+            )
+        )
+        val roundTripped = Json.decodeFromString<ShotImageSettings>(Json.encodeToString(advanced))
+        assertEquals(advanced, roundTripped)
+        assertEquals(listOf("扑通…", "呼…", "咔哒"), parseWebtoonSfxList(roundTripped.sfxText))
+        assertEquals(listOf("prev_keyframe.png"), roundTripped.selectReferences(listOf("prev_keyframe.png", "char.png"), 2))
+
+        val monotonousShots = (1..12).map { idx ->
+            shot.copy(id = "s_$idx", shotIndex = idx, visualPrompt = "普通室内对话镜头 $idx")
+        }
+        val report = WebtoonRhythmAuditor.audit(monotonousShots, emptyMap())
+        assertTrue(report.hasIssues)
+        assertTrue(report.issues.any { it.kind == WebtoonRhythmIssueKind.MONOTONOUS_EYE_LEVEL_STREAK })
+        assertTrue(report.issues.any { it.kind == WebtoonRhythmIssueKind.MISSING_CLIMAX_BREATHING })
+
+        val patches = WebtoonRhythmAuditor.buildAutoOptimizePatches(monotonousShots, emptyMap(), emptySet())
+        assertTrue(patches.isNotEmpty())
+        val afterAudit = WebtoonRhythmAuditor.audit(monotonousShots, patches)
+        assertFalse(afterAudit.issues.any { it.kind == WebtoonRhythmIssueKind.MISSING_CLIMAX_BREATHING })
+    }
 }

@@ -21,8 +21,13 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import java.util.Locale
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -93,6 +98,8 @@ internal fun ShotAdvancedActionsAndDrawersSection(
 ) {
     val dupBusy = "dup:${shot.id}" in busyShotActions
     val promptPreviewBusy = "prompt_preview:${shot.id}" in busyShotActions
+    var showRepairDialog by remember(shot.id) { mutableStateOf(false) }
+    var repairingRegion by remember(shot.id) { mutableStateOf(false) }
 
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -114,6 +121,15 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                 enabled = !isBusy && !wave8Busy && shot.id !in lockedShotIds
             ) {
                 onPickLocalImage(shot)
+            }
+        }
+        if (hasKeyframe && wave8Actions.onRepairShotRegion != null) {
+            ChipButton(
+                label = if (repairingRegion) "修图中..." else "局部修图",
+                selected = false,
+                enabled = !isBusy && !wave8Busy && !repairingRegion && shot.id !in lockedShotIds
+            ) {
+                showRepairDialog = true
             }
         }
         ChipButton(
@@ -380,4 +396,105 @@ internal fun ShotAdvancedActionsAndDrawersSection(
         )
         StudioDeleteButton(shot.id, "分镜", "镜 #${shot.shotIndex}", onDeleteShot)
     }
+
+    if (showRepairDialog && wave8Actions.onRepairShotRegion != null) {
+        ShotRegionRepairDialog(
+            shotIndex = shot.shotIndex,
+            busy = repairingRegion,
+            onDismiss = { if (!repairingRegion) showRepairDialog = false },
+            onConfirm = { instruction, denoise ->
+                showRepairDialog = false
+                repairingRegion = true
+                onWave8BusyChange(true)
+                scope.launch {
+                    try {
+                        wave8Actions.onRepairShotRegion.invoke(shot.id, instruction, denoise).fold(
+                            onSuccess = { onStatusMessage("镜 #${shot.shotIndex} 局部修图已完成") },
+                            onFailure = { onStatusMessage("镜 #${shot.shotIndex} 局部修图失败：${it.message ?: "未知错误"}") }
+                        )
+                    } finally {
+                        repairingRegion = false
+                        onWave8BusyChange(false)
+                    }
+                }
+            }
+        )
+    }
+}
+
+private val TOPTOON_REPAIR_PRESETS = listOf(
+    "修手/指节" to "修正人物手部结构与手指粘连问题，保持五指自然纤细，其余构图、人物五官、服装和光影完全不变",
+    "修脸/眼神" to "精修人物面部五官与眼眸水光微表情，眼神更具情绪张力，保持构图、姿势与整体光影不变",
+    "绯红/微汗" to "增强人物双颊绯红、锁骨红晕与肌肤微汗高光质感，其余构图、五官和动作完全不变",
+    "清噪点/线稿" to "清理画面局部杂乱线稿、穿模瑕疵与色块噪点，提升韩漫厚涂线条清晰度，保持原构图与人物一致"
+)
+
+@Composable
+private fun ShotRegionRepairDialog(
+    shotIndex: Int,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (instruction: String, denoise: Float) -> Unit
+) {
+    var instruction by remember { mutableStateOf(TOPTOON_REPAIR_PRESETS.first().second) }
+    var denoise by remember { mutableStateOf(0.55f) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("镜 #$shotIndex · 局部重绘 / 快捷修图", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("基于当前成图定向微调，保留原有构图、光影与人物特征。", fontSize = 12.sp, color = HuangguoColors.TextSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TOPTOON_REPAIR_PRESETS.forEach { (label, prompt) ->
+                        ChipButton(label, instruction == prompt, !busy) {
+                            instruction = prompt
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = instruction,
+                    onValueChange = { instruction = it },
+                    label = { Text("局部修图指令") },
+                    minLines = 3,
+                    maxLines = 5,
+                    readOnly = busy,
+                    colors = studioFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("重绘幅度 (Denoise)", Modifier.weight(1f), fontSize = 12.sp, color = HuangguoColors.TextPrimary)
+                    Text(String.format(Locale.US, "%.2f", denoise), fontSize = 12.sp, color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("轻修 0.42" to 0.42f, "标准 0.55" to 0.55f, "强修 0.72" to 0.72f).forEach { (label, v) ->
+                        ChipButton(label, kotlin.math.abs(denoise - v) < 0.02f, !busy) { denoise = v }
+                    }
+                }
+                Slider(
+                    value = denoise,
+                    onValueChange = { denoise = (it * 20f).roundToInt() / 20f },
+                    valueRange = 0.25f..0.85f,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && instruction.isNotBlank(),
+                onClick = { onConfirm(instruction.trim(), denoise) }
+            ) {
+                Text("开始局部修图")
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") }
+        }
+    )
 }

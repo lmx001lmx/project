@@ -3,11 +3,21 @@ package com.huangguo.drama.ui.workbench
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -35,7 +45,10 @@ import com.huangguo.drama.data.EpisodeSnapshot
 import com.huangguo.drama.data.ProofreadDialogueLine
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotImageMode
+import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.data.WebtoonLightingPreset
+import com.huangguo.drama.data.WebtoonRhythmAuditReport
+import com.huangguo.drama.data.WebtoonRhythmAuditor
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.local.EpisodeShotProgressRow
 import com.huangguo.drama.domain.ProductionCostEstimate
@@ -272,6 +285,35 @@ internal fun StoryboardPipelineTab(
             }
         }
     }
+    var chapterDirections by remember(selectedEpisodeId) { mutableStateOf<Map<String, ShotImageSettings>>(emptyMap()) }
+    LaunchedEffect(selectedEpisodeId, shots, modelActions?.chapterRevision) {
+        val loader = modelActions?.loadChapterDirections ?: return@LaunchedEffect
+        if (selectedEpisodeId.isBlank() || shots.isEmpty()) {
+            chapterDirections = emptyMap()
+            return@LaunchedEffect
+        }
+        loader(selectedEpisodeId).onSuccess { chapterDirections = it }
+    }
+    val rhythmAuditReport = remember(shots, chapterDirections) {
+        WebtoonRhythmAuditor.audit(shots, chapterDirections)
+    }
+    var rhythmAuditExpanded by remember(selectedEpisodeId) { mutableStateOf(false) }
+    val autoOptimizeRhythm = modelActions?.autoOptimizeRhythm
+    fun runAutoOptimizeRhythm() {
+        val optimize = autoOptimizeRhythm ?: return
+        if (!chapterSettingsEnabled || wave8Busy) return
+        wave8Busy = true
+        scope.launch {
+            try {
+                optimize(selectedEpisodeId, chapterIds, lockedInChapter).fold(
+                    onSuccess = { msg -> onStatusMessage(msg) },
+                    onFailure = { onStatusMessage(it.message ?: "条漫节奏一键破局失败") }
+                )
+            } finally {
+                wave8Busy = false
+            }
+        }
+    }
     if (confirmUnlock) {
         AlertDialog(
             onDismissRequest = { confirmUnlock = false },
@@ -382,6 +424,7 @@ internal fun StoryboardPipelineTab(
             if (currentEp != null && currentEp.sourceNovelText.isNotBlank()) headerCount += 1
             if (selectedEpisodeId.isNotBlank()) headerCount += 1
             if (currentEp != null || selectedEpisodeId.isNotBlank()) headerCount += 1
+            if (rhythmAuditReport.hasIssues) headerCount += 1
 
             val offsetInList = 1 + if (viewMode == StoryboardViewMode.WALL) shotPos / wallColumns else shotPos
             highlightedShotId = targetId
@@ -735,6 +778,21 @@ internal fun StoryboardPipelineTab(
             }
 
             if (filteredShots.isNotEmpty()) {
+                if (rhythmAuditReport.hasIssues) {
+                    item(key = "webtoon_rhythm_audit_${selectedEpisodeId}") {
+                        WebtoonRhythmAuditCard(
+                            report = rhythmAuditReport,
+                            expanded = rhythmAuditExpanded,
+                            onToggleExpanded = { rhythmAuditExpanded = !rhythmAuditExpanded },
+                            canAutoOptimize = autoOptimizeRhythm != null && chapterSettingsEnabled && !wave8Busy,
+                            onAutoOptimize = ::runAutoOptimizeRhythm,
+                            onJumpToShot = { targetShotId ->
+                                highlightedShotId = targetShotId
+                                inspectedShotId = targetShotId
+                            }
+                        )
+                    }
+                }
                 item(key = "storyboard_view_mode_bar_${selectedEpisodeId}") {
                     StoryboardViewModeBar(
                         totalCount = filteredShots.size,
@@ -884,6 +942,87 @@ internal fun StoryboardPipelineTab(
                     }
                 }
             )
+        }
+    }
+}
+@Composable
+private fun WebtoonRhythmAuditCard(
+    report: WebtoonRhythmAuditReport,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    canAutoOptimize: Boolean,
+    onAutoOptimize: () -> Unit,
+    onJumpToShot: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(HuangguoColors.SurfaceCard)
+            .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onToggleExpanded),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "条漫视觉节奏体检 · 发现 ${report.issues.size} 处待破局",
+                    color = HuangguoColors.FlameOrange,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (expanded) "点击单条预警可直接打开该镜精修抽屉" else "${report.issues.first().title}（点此展开详情）",
+                    color = HuangguoColors.TextSecondary,
+                    fontSize = 11.sp
+                )
+            }
+            if (canAutoOptimize) {
+                ChipButton(
+                    label = "一键破局优化",
+                    selected = true,
+                    onClick = onAutoOptimize
+                )
+            }
+            ChipButton(
+                label = if (expanded) "收起" else "展开",
+                selected = false,
+                onClick = onToggleExpanded
+            )
+        }
+        if (expanded) {
+            report.issues.take(5).forEach { issue ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(HuangguoColors.InsetSurface)
+                        .clickable { onJumpToShot(issue.firstShotId) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = issue.title,
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = issue.detail,
+                        color = HuangguoColors.TextMuted,
+                        fontSize = 10.5.sp
+                    )
+                }
+            }
         }
     }
 }

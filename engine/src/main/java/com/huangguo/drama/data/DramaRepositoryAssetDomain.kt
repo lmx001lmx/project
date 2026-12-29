@@ -560,18 +560,23 @@ internal suspend fun DramaRepository.batchGenerateShotKeyframesImpl(
 ): BatchShotGenerationResult {
     if (shotIds.isEmpty()) return BatchShotGenerationResult(0, 0)
     // Freeze the selected routes while queued. A broken binding fails only its own shot.
+    var hasChainedShot = false
     val routes = withContext(Dispatchers.IO) {
         val configs = mutableMapOf<String, ImageModelConfig>()
         shotIds.associateWith { id ->
             runSuspendCatching {
                 val shot = dao.getShot(id)?.toDomain() ?: error("未找到分镜")
-                val profile = readShotImageSettings(shot).profileId
+                val shotSettings = readShotImageSettings(shot)
+                if (shotSettings.chainPreviousKeyframe) hasChainedShot = true
+                val profile = shotSettings.profileId
                 configs.getOrPut(profile) { configStore.imageConfigForShot(profile) }
             }
         }
     }
     val configs = routes.values.mapNotNull { it.getOrNull() }
-    val maxConcurrency = configs.minOfOrNull { it.effectiveMaxConcurrency() } ?: 1
+    val baseConcurrency = configs.minOfOrNull { it.effectiveMaxConcurrency() } ?: 1
+    // When any shot chains the previous shot's keyframe, run serially in order so shot N finishes before shot N+1 reads it.
+    val maxConcurrency = if (hasChainedShot) 1 else baseConcurrency
     val maxConsecutiveFailures = configs.minOfOrNull { it.effectiveMaxConsecutiveFailures() }
         ?: ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
     return runBoundedShotKeyframes(shotIds, maxConcurrency, maxConsecutiveFailures) { shotId ->

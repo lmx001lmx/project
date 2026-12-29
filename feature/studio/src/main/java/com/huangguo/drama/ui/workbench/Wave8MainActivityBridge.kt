@@ -22,6 +22,8 @@ import com.huangguo.drama.data.removeShotContinuityOverride
 import com.huangguo.drama.data.saveForeshadowing
 import com.huangguo.drama.data.saveShotImageSettings
 import com.huangguo.drama.data.selectChapterImageMode
+import com.huangguo.drama.data.autoOptimizeChapterWebtoonRhythm
+import com.huangguo.drama.data.loadChapterDirectionSettings
 import com.huangguo.drama.data.selectChapterLightingPreset
 import com.huangguo.drama.data.selectChapterImageProfile
 import com.huangguo.drama.data.selectShotDirection
@@ -114,6 +116,16 @@ fun buildStudioWave8Actions(
             withContext(Dispatchers.IO) {
                 runCatchingCancellable { repo.selectChapterLightingPreset(episodeId, ids, locked, preset).getOrThrow() }
             }
+        },
+        loadChapterDirections = { episodeId ->
+            withContext(Dispatchers.IO) {
+                runCatchingCancellable { repo.loadChapterDirectionSettings(episodeId) }
+            }
+        },
+        autoOptimizeRhythm = { episodeId, ids, locked ->
+            withContext(Dispatchers.IO) {
+                runCatchingCancellable { repo.autoOptimizeChapterWebtoonRhythm(episodeId, ids, locked).getOrThrow() }
+            }
         }
     ),
     onSetChapterImagePrompt = { episodeId, ids, locked, prompt, source, targetMode ->
@@ -164,6 +176,9 @@ fun buildStudioWave8Actions(
             withContext(Dispatchers.IO) { runCatchingCancellable { repo.proofreadEpisodeDialogue(projectId, episodeId) } }
         }
     ),
+    onRepairShotRegion = { shotId, instruction, denoise ->
+        withContext(Dispatchers.IO) { repo.repairShotRegion(shotId, instruction, denoise) }
+    },
 )
 
 /**

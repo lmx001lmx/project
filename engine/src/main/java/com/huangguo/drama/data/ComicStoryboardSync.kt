@@ -39,7 +39,8 @@ private fun ComicPanel.replaceText(
     field: SyncField,
     text: String,
     bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
-    sfxText: String = ""
+    sfxText: String = "",
+    extraBubbles: List<WebtoonExtraBubble> = emptyList()
 ): List<ComicSpeechBubble> {
     val lines = if (text.isEmpty()) emptyList() else text.split('\n')
     val count = bubbles.count { it.belongsTo(field) }
@@ -65,17 +66,32 @@ private fun ComicPanel.replaceText(
         if (count == 0 && text.isNotEmpty()) add(ComicSpeechBubble("sync_${UUID.randomUUID()}", text = text,
             type = if (field == SyncField.NARRATION) ComicBubbleType.NARRATION else targetDialogueType))
     }
-    val cleanSfx = sfxText.trim()
-    return if (cleanSfx.isNotEmpty() && result.none { it.type == ComicBubbleType.SFX && it.text.trim() == cleanSfx }) {
-        result + ComicSpeechBubble(
-            id = "sync_sfx_${UUID.randomUUID()}",
-            text = cleanSfx,
-            type = ComicBubbleType.SFX,
-            anchor = ComicBubbleAnchor.TOP_RIGHT
-        )
-    } else {
-        result
+    val merged = result.toMutableList()
+    if (field == SyncField.DIALOGUE) {
+        extraBubbles.forEachIndexed { idx, extra ->
+            val body = extra.text.trim()
+            if (body.isNotEmpty() && merged.none { it.text.trim() == body }) {
+                merged += ComicSpeechBubble(
+                    id = "sync_extra_${UUID.randomUUID()}",
+                    speaker = extra.speaker.trim(),
+                    text = body,
+                    type = extra.style.toComicBubbleType(),
+                    anchor = if (idx % 2 == 0) ComicBubbleAnchor.BOTTOM_LEFT else ComicBubbleAnchor.BOTTOM_RIGHT
+                )
+            }
+        }
     }
+    parseWebtoonSfxList(sfxText).forEachIndexed { idx, sfx ->
+        if (merged.none { it.type == ComicBubbleType.SFX && it.text.trim() == sfx }) {
+            merged += ComicSpeechBubble(
+                id = "sync_sfx_${UUID.randomUUID()}",
+                text = sfx,
+                type = ComicBubbleType.SFX,
+                anchor = if (idx % 2 == 0) ComicBubbleAnchor.TOP_RIGHT else ComicBubbleAnchor.BOTTOM_RIGHT
+            )
+        }
+    }
+    return merged
 }
 
 data class ComicShotReport(
@@ -146,7 +162,8 @@ data class ComicShotReport(
         shot: StoryboardShot,
         field: SyncField,
         bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
-        sfxText: String = ""
+        sfxText: String = "",
+        extraBubbles: List<WebtoonExtraBubble> = emptyList()
     ): ComicPanel {
         val draft = when (field) {
             SyncField.CAST -> {
@@ -159,7 +176,8 @@ data class ComicShotReport(
                     field = field,
                     text = if (field == SyncField.DIALOGUE) shot.dialogue else shot.narration,
                     bubbleStyle = bubbleStyle,
-                    sfxText = sfxText
+                    sfxText = sfxText,
+                    extraBubbles = extraBubbles
                 )
             )
         }
@@ -231,7 +249,8 @@ suspend fun DramaRepository.syncComicShot(expected: ComicChapter, report: ComicS
                         shot = shot,
                         field = field,
                         bubbleStyle = shotSettings?.bubbleStyle ?: WebtoonBubbleStyle.STANDARD,
-                        sfxText = shotSettings?.sfxText.orEmpty()
+                        sfxText = shotSettings?.sfxText.orEmpty(),
+                        extraBubbles = shotSettings?.extraBubbles.orEmpty()
                     )
                 )
             }

@@ -39,7 +39,10 @@ data class ShotImageSummary(
     val twoShotStaging: TwoShotStaging = TwoShotStaging.NONE,
     val wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
     val bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
-    val sfxText: String = ""
+    val sfxText: String = "",
+    val denoiseStrength: Float? = null,
+    val chainPreviousKeyframe: Boolean = false,
+    val extraBubbles: List<WebtoonExtraBubble> = emptyList()
 )
 
 /**
@@ -68,7 +71,10 @@ data class ShotImageSettings(
     val twoShotStaging: TwoShotStaging = TwoShotStaging.NONE,
     val wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
     val bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
-    val sfxText: String = ""
+    val sfxText: String = "",
+    val denoiseStrength: Float? = null,
+    val chainPreviousKeyframe: Boolean = false,
+    val extraBubbles: List<WebtoonExtraBubble> = emptyList()
 ) {
     val effectiveMode: ShotImageMode
         get() = mode ?: if (references.isNotEmpty() || includeAutomatic) {
@@ -112,7 +118,12 @@ data class ShotImageSettings(
         references.forEachIndexed { index, path ->
             check(ComicExporter.isDecodableImage(File(path))) { "手选参考图 ${index + 1} 缺失或损坏，请移除后重新选择" }
         }
-        val selected = (references + if (includeAutomatic) automatic else emptyList()).distinct().take(limit)
+        val autoPool = when {
+            includeAutomatic -> automatic
+            chainPreviousKeyframe -> automatic.take(1)
+            else -> emptyList()
+        }
+        val selected = (references + autoPool).distinct().take(limit)
         check(selected.isNotEmpty()) {
             if (limit <= 0) "当前模型参考图上限为 0，无法图生图；请切换支持参考图的模型或改用文生图"
             else "图生图模式至少需要 1 张参考图，请添加参考图、开启自动补图，或切回文生图"
@@ -249,9 +260,51 @@ suspend fun DramaRepository.shotImageSummary(shot: StoryboardShot): ShotImageSum
             twoShotStaging = settings.twoShotStaging,
             wardrobeState = settings.wardrobeState,
             bubbleStyle = settings.bubbleStyle,
-            sfxText = settings.sfxText
+            sfxText = settings.sfxText,
+            denoiseStrength = settings.denoiseStrength,
+            chainPreviousKeyframe = settings.chainPreviousKeyframe,
+            extraBubbles = settings.extraBubbles
         )
     }
+
+suspend fun DramaRepository.loadChapterDirectionSettings(episodeId: String): Map<String, ShotImageSettings> =
+    withContext(Dispatchers.IO) {
+        dao.getEpisodeShots(episodeId).map { it.toDomain() }.associate { it.id to readShotImageSettings(it) }
+    }
+
+suspend fun DramaRepository.autoOptimizeChapterWebtoonRhythm(
+    episodeId: String,
+    expectedIds: Set<String>,
+    expectedLocked: Set<String>
+): Result<String> = runSuspendCatching {
+    val shots = withContext(Dispatchers.IO) {
+        dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+    }
+    val currentMap = withContext(Dispatchers.IO) {
+        shots.associate { it.id to readShotImageSettings(it) }
+    }
+    val patches = WebtoonRhythmAuditor.buildAutoOptimizePatches(
+        shots = shots.filterNot { it.id in expectedLocked },
+        settingsByShotId = currentMap
+    )
+    if (patches.isEmpty()) {
+        return@runSuspendCatching "本章条漫节奏已较均衡，无需自动破局"
+    }
+    val patchedCount = withContext(Dispatchers.IO) {
+        var count = 0
+        for (shot in shots) {
+            if (shot.id in expectedLocked) continue
+            val target = patches[shot.id] ?: continue
+            val prev = readShotImageSettings(shot)
+            if (prev != target) {
+                commitShotImageSettings(shot, prev, target)
+                count++
+            }
+        }
+        count
+    }
+    "已为本章 $patchedCount 个单调连拍分镜自动破局（插入局部特写/俯仰机位/情绪长格）"
+}
 
 suspend fun DramaRepository.chapterImageModes(episodeId: String): Map<String, ShotImageMode> =
     withContext(Dispatchers.IO) {
