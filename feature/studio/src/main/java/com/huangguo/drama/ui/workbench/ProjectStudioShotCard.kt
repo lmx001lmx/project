@@ -3,6 +3,8 @@ package com.huangguo.drama.ui.workbench
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,7 +42,10 @@ import coil.compose.AsyncImage
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotImageMode
+import com.huangguo.drama.data.ShotCameraAngle
 import com.huangguo.drama.data.ShotImageSummary
+import com.huangguo.drama.data.WebtoonLightingPreset
+import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.domain.model.PersistenceScope
 import com.huangguo.drama.domain.model.ResolvedShotContinuity
@@ -111,6 +116,7 @@ internal fun StoryboardShotCard(
         mutableStateOf<ShotImageSummary?>(if (modelActions?.loadSummary == null) ShotImageSummary(ShotImageMode.TEXT_TO_IMAGE, "", 0, false, false) else null)
     }
     var switchingMode by remember(shot.id) { mutableStateOf(false) }
+    var switchingDirection by remember(shot.id) { mutableStateOf(false) }
     var modelReadFailed by remember(shot.id, modelActions?.chapterRevision) { mutableStateOf(false) }
     LaunchedEffect(shot.id, modelActions?.chapterRevision) {
         val loader = modelActions?.loadSummary
@@ -229,6 +235,19 @@ internal fun StoryboardShotCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .background(HuangguoColors.AccentSoftBg)
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+                val headerAngle = imageSummary?.cameraAngle ?: ShotCameraAngle.EYE_LEVEL
+                if (headerAngle != ShotCameraAngle.EYE_LEVEL) {
+                    Text(
+                        text = headerAngle.label,
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(HuangguoColors.SurfaceElevated)
                             .padding(horizontal = 5.dp, vertical = 2.dp)
                     )
                 }
@@ -480,6 +499,122 @@ internal fun StoryboardShotCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+        }
+
+        // Per-shot Korean webtoon direction strip: Camera Angle / Panel Rhythm / Toptoon Lighting Preset
+        val activeAngle = imageSummary?.cameraAngle ?: ShotCameraAngle.EYE_LEVEL
+        val activeRhythm = imageSummary?.panelRhythm ?: WebtoonPanelRhythm.STANDARD
+        val activeLighting = imageSummary?.lightingPreset ?: WebtoonLightingPreset.AUTO
+        val canSwitchDirection = !isBusy && !isShotLocked && !shotHasBusyAction && !wave8Busy &&
+            !isReorderingShots && !switchingDirection && modelActions?.selectDirection != null && !modelReadFailed
+        var showAngleMenu by remember(shot.id) { mutableStateOf(false) }
+        var showRhythmMenu by remember(shot.id) { mutableStateOf(false) }
+        var showLightingMenu by remember(shot.id) { mutableStateOf(false) }
+        fun updateDirection(
+            newAngle: ShotCameraAngle = activeAngle,
+            newRhythm: WebtoonPanelRhythm = activeRhythm,
+            newLighting: WebtoonLightingPreset = activeLighting
+        ) {
+            val updater = modelActions?.selectDirection ?: return
+            if (switchingDirection) return
+            if (newAngle == activeAngle && newRhythm == activeRhythm && newLighting == activeLighting) return
+            switchingDirection = true
+            scope.launch {
+                try {
+                    updater(shot, newAngle, newRhythm, newLighting).fold(
+                        onSuccess = { msg -> onStatusMessage(msg) },
+                        onFailure = { err -> onStatusMessage(err.message ?: "更新导演标签失败") }
+                    )
+                } finally {
+                    switchingDirection = false
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box {
+                ChipButton(
+                    label = "机位:${activeAngle.label}",
+                    selected = activeAngle != ShotCameraAngle.EYE_LEVEL,
+                    enabled = canSwitchDirection
+                ) { showAngleMenu = true }
+                DropdownMenu(
+                    expanded = showAngleMenu,
+                    onDismissRequest = { showAngleMenu = false }
+                ) {
+                    ShotCameraAngle.entries.forEach { angle ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (angle == activeAngle) "✓ ${angle.label}" else angle.label,
+                                    fontWeight = if (angle == activeAngle) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = {
+                                showAngleMenu = false
+                                updateDirection(newAngle = angle)
+                            }
+                        )
+                    }
+                }
+            }
+            Box {
+                ChipButton(
+                    label = "格高:${activeRhythm.shortBadge}",
+                    selected = activeRhythm != WebtoonPanelRhythm.STANDARD,
+                    enabled = canSwitchDirection
+                ) { showRhythmMenu = true }
+                DropdownMenu(
+                    expanded = showRhythmMenu,
+                    onDismissRequest = { showRhythmMenu = false }
+                ) {
+                    WebtoonPanelRhythm.entries.forEach { rhythm ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (rhythm == activeRhythm) "✓ ${rhythm.label}" else rhythm.label,
+                                    fontWeight = if (rhythm == activeRhythm) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = {
+                                showRhythmMenu = false
+                                updateDirection(newRhythm = rhythm)
+                            }
+                        )
+                    }
+                }
+            }
+            Box {
+                ChipButton(
+                    label = "光影:${activeLighting.shortBadge}",
+                    selected = activeLighting != WebtoonLightingPreset.AUTO,
+                    enabled = canSwitchDirection
+                ) { showLightingMenu = true }
+                DropdownMenu(
+                    expanded = showLightingMenu,
+                    onDismissRequest = { showLightingMenu = false }
+                ) {
+                    WebtoonLightingPreset.entries.forEach { preset ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (preset == activeLighting) "✓ ${preset.label}" else preset.label,
+                                    fontWeight = if (preset == activeLighting) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = {
+                                showLightingMenu = false
+                                updateDirection(newLighting = preset)
+                            }
+                        )
+                    }
+                }
+            }
         }
 
         // Keyframe Thumbnail + Effective Visual Prompt

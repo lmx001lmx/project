@@ -1,5 +1,8 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.data.ShotCameraAngle
+import com.huangguo.drama.data.WebtoonLightingPreset
+import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.DramaGenre
@@ -191,6 +194,40 @@ class PromptCompilerTest {
         )
         assertTrue(squarePrompt.contains("1:1 正方形"))
         assertFalse(squarePrompt.contains("竖屏微短剧"))
+    }
+
+    @Test
+    fun compilePrompts_injectsCameraAnglePanelRhythmAndToptoonLightingAntiDrift() {
+        val frame = PromptCompiler.compileKeyframePrompt(
+            project = sampleProject,
+            shot = sampleShot,
+            characters = sampleCharacters,
+            scene = sampleScene,
+            cameraAngle = ShotCameraAngle.POV,
+            panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
+            lightingPreset = WebtoonLightingPreset.DARK_ROOM_RIM
+        )
+        assertTrue(frame.contains("主观POV"))
+        assertTrue(frame.contains("第一人称主观POV视角"))
+        assertTrue(frame.contains("情绪长格"))
+        assertTrue(frame.contains("顶通系韩漫光影预设（暗室冷暖逆光）"))
+        assertTrue(frame.contains("廉价日漫平涂赛璐璐"))
+
+        val compiled = PromptCompiler.compileShotPrompt(
+            project = sampleProject,
+            shot = sampleShot,
+            characters = sampleCharacters,
+            scene = sampleScene,
+            cameraAngle = ShotCameraAngle.DETAIL_INSERT,
+            panelRhythm = WebtoonPanelRhythm.FULL_BLEED_HERO,
+            lightingPreset = WebtoonLightingPreset.TOPTOON_SOFT_GLOW
+        )
+        assertTrue(compiled.prompt.contains("机位：局部特写"))
+        assertTrue(compiled.prompt.contains("条漫格高：跨屏出血大格"))
+        assertTrue(compiled.prompt.contains("【机位角度与条漫节奏】"))
+        assertTrue(compiled.prompt.contains("【顶通系韩漫光影预设（顶通柔光氛围）】"))
+        assertTrue(compiled.negativePrompt.contains("廉价日漫平涂赛璐璐"))
+        assertTrue(compiled.negativePrompt.contains("塑料感3D建模"))
     }
 
 }

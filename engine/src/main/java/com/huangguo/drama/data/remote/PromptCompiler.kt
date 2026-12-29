@@ -1,6 +1,9 @@
 package com.huangguo.drama.data.remote
 import com.huangguo.drama.domain.model.ComicAspectRatio
 
+import com.huangguo.drama.data.ShotCameraAngle
+import com.huangguo.drama.data.WebtoonLightingPreset
+import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.data.local.ResolvedCharacterVariant
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.CharacterContinuityProfile
@@ -47,16 +50,21 @@ object PromptCompiler {
         project: DramaProject,
         customNegativePrompt: String = "",
         characterNegativeAnchors: List<String> = emptyList(),
-        worldForbiddenTokens: String = ""
+        worldForbiddenTokens: String = "",
+        lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
     ): String {
         val base = "畸变手指, 多余肢体, 串脸, 画面模糊, 水印, 字幕, 文字, Logo"
         val extras = buildList {
+            if (lightingPreset.antiDriftNegativeTokens.isNotBlank()) add(lightingPreset.antiDriftNegativeTokens)
             if (customNegativePrompt.isNotBlank()) add(customNegativePrompt)
             if (worldForbiddenTokens.isNotBlank()) add(worldForbiddenTokens)
             characterNegativeAnchors.filter { it.isNotBlank() }.forEach { add(it) }
         }.joinToString(", ")
         return mergeNegativePrompts(base, extras)
     }
+
+    internal fun mergeNegativeTokens(base: String, extra: String): String =
+        mergeNegativePrompts(base, extra)
 
     fun compileShotPrompt(
         project: DramaProject,
@@ -71,7 +79,10 @@ object PromptCompiler {
         characterProfiles: Map<String, CharacterContinuityProfile> = emptyMap(),
         visualStandards: ProjectVisualStandards? = null,
         colorScript: ColorScriptPreset? = null,
-        isImageToImage: Boolean = false
+        isImageToImage: Boolean = false,
+        cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
+        panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
+        lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
     ): CompiledShotPrompt {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val prompt = compileChineseDirectorPrompt(
@@ -86,14 +97,18 @@ object PromptCompiler {
             characterProfiles = characterProfiles,
             visualStandards = visualStandards,
             colorScript = colorScript,
-            isImageToImage = isImageToImage
+            isImageToImage = isImageToImage,
+            cameraAngle = cameraAngle,
+            panelRhythm = panelRhythm,
+            lightingPreset = lightingPreset
         )
         val charNegatives = collectCharacterNegativeAnchors(activeCharacters, characterProfiles)
         val negativePrompt = compileNegativePrompt(
             project = project,
             customNegativePrompt = customNegativePrompt,
             characterNegativeAnchors = charNegatives,
-            worldForbiddenTokens = visualStandards?.worldForbiddenTokens.orEmpty()
+            worldForbiddenTokens = visualStandards?.worldForbiddenTokens.orEmpty(),
+            lightingPreset = lightingPreset
         )
         return CompiledShotPrompt(
             prompt = prompt,
@@ -356,7 +371,10 @@ object PromptCompiler {
         characterProfiles: Map<String, CharacterContinuityProfile> = emptyMap(),
         visualStandards: ProjectVisualStandards? = null,
         colorScript: ColorScriptPreset? = null,
-        isImageToImage: Boolean = false
+        isImageToImage: Boolean = false,
+        cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
+        panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
+        lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val primaryCharacters = activeCharacters.filter { it.roleTier != CharacterRoleTier.MINOR }
@@ -364,7 +382,16 @@ object PromptCompiler {
         val aspect = resolveAspectRatio(project)
         val parts = mutableListOf<String>()
 
-        parts += "漫画单格，${aspect.displayName}，${shot.scale.label}构图，主体清晰，画面层次分明"
+        val angleTag = if (cameraAngle != ShotCameraAngle.EYE_LEVEL) "，${cameraAngle.label}" else ""
+        val rhythmTag = if (panelRhythm != WebtoonPanelRhythm.STANDARD) "，${panelRhythm.label}" else ""
+        parts += "漫画单格，${aspect.displayName}，${shot.scale.label}构图$angleTag$rhythmTag，主体清晰，画面层次分明"
+        val directionNotes = buildList {
+            if (cameraAngle.promptDirective.isNotBlank()) add(cameraAngle.promptDirective)
+            if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
+        }
+        if (directionNotes.isNotEmpty()) {
+            parts += "机位与条漫节奏：${directionNotes.joinToString("；")}"
+        }
         val subject = buildString {
             append("主体画面：")
             append(
@@ -457,6 +484,10 @@ object PromptCompiler {
             }
         }
 
+        if (lightingPreset.positiveDirective.isNotBlank()) {
+            parts += "顶通系韩漫光影预设（${lightingPreset.label}）：${lightingPreset.positiveDirective}"
+        }
+
         if (project.visualStyle.isNotBlank()) {
             parts += "视觉画风：${project.visualStyle.trim()}"
         }
@@ -473,6 +504,7 @@ object PromptCompiler {
 
         val charNegatives = collectCharacterNegativeAnchors(primaryCharacters, characterProfiles)
         val combinedNegativeExtras = buildList {
+            if (lightingPreset.antiDriftNegativeTokens.isNotBlank()) add(lightingPreset.antiDriftNegativeTokens)
             if (customNegativePrompt.isNotBlank()) add(customNegativePrompt)
             visualStandards?.worldForbiddenTokens?.takeIf { it.isNotBlank() }?.let { add(it) }
             charNegatives.forEach { add(it) }
@@ -527,7 +559,10 @@ object PromptCompiler {
         characterProfiles: Map<String, CharacterContinuityProfile> = emptyMap(),
         visualStandards: ProjectVisualStandards? = null,
         colorScript: ColorScriptPreset? = null,
-        isImageToImage: Boolean = false
+        isImageToImage: Boolean = false,
+        cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
+        panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
+        lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
     ): String {
         val sections = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
@@ -629,7 +664,21 @@ object PromptCompiler {
         }
         sections += "【场景与布光】$sceneContent"
 
-        sections += "【景别与画幅】${shot.scale.label}，画幅${ratio}"
+        val angleSuffix = if (cameraAngle != ShotCameraAngle.EYE_LEVEL) "，机位：${cameraAngle.label}" else ""
+        val rhythmSuffix = if (panelRhythm != WebtoonPanelRhythm.STANDARD) "，条漫格高：${panelRhythm.label}" else ""
+        sections += "【景别与画幅】${shot.scale.label}$angleSuffix$rhythmSuffix，画幅${ratio}"
+
+        val directionDirectives = buildList {
+            if (cameraAngle.promptDirective.isNotBlank()) add(cameraAngle.promptDirective)
+            if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
+        }
+        if (directionDirectives.isNotEmpty()) {
+            sections += "【机位角度与条漫节奏】${directionDirectives.joinToString("；")}"
+        }
+
+        if (lightingPreset.positiveDirective.isNotBlank()) {
+            sections += "【顶通系韩漫光影预设（${lightingPreset.label}）】${lightingPreset.positiveDirective}"
+        }
 
         val styleContent = project.visualStyle.trim().ifBlank { "漫画单格，造型统一，层次清晰" }
         sections += "【风格】$styleContent"

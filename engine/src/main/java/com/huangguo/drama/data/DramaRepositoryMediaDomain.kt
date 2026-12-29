@@ -108,7 +108,10 @@ internal suspend fun DramaRepository.prepareShotImage(
         characterProfiles = v2CharProfiles,
         visualStandards = v2Snapshot?.visualStandards,
         colorScript = v2ColorScript,
-        isImageToImage = settings.effectiveMode == ShotImageMode.IMAGE_TO_IMAGE
+        isImageToImage = settings.effectiveMode == ShotImageMode.IMAGE_TO_IMAGE,
+        cameraAngle = settings.cameraAngle,
+        panelRhythm = settings.panelRhythm,
+        lightingPreset = settings.lightingPreset
     )
     val sources = linkedSetOf<String>()
     fun include(raw: String?) {
@@ -135,8 +138,16 @@ internal suspend fun DramaRepository.prepareShotImage(
     }
     include(preferred(scene?.localImagePath, scene?.referenceImageUrl))
     include(styleControls.moodboardUrl)
+    val automaticNegative = if (settings.lightingPreset.antiDriftNegativeTokens.isNotBlank()) {
+        PromptCompiler.mergeNegativeTokens(
+            glossary.customNegativePrompt,
+            settings.lightingPreset.antiDriftNegativeTokens
+        )
+    } else {
+        glossary.customNegativePrompt
+    }
     val preview = CompiledPromptPreview(
-        shot, settings, prompt, glossary.customNegativePrompt, sources.size,
+        shot, settings, prompt, automaticNegative, sources.size,
         imgCfg.effectiveReferenceLimit(), imgCfg.usesLocalAssetUpload(), imgCfg.providerType, 0, imgCfg.modelName
     )
     PreparedShotImage(

@@ -31,7 +31,10 @@ data class ShotImageSummary(
     val manualReferenceCount: Int,
     val includeAutomatic: Boolean,
     val hasCustomPrompt: Boolean,
-    val customPromptPreview: String = ""
+    val customPromptPreview: String = "",
+    val cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
+    val panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
+    val lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
 )
 
 /**
@@ -53,7 +56,10 @@ data class ShotImageSettings(
     // Null preserves legacy manifests: infer I2I only when references or automatic refs are enabled.
     val mode: ShotImageMode? = null,
     val textPrompt: String? = null,
-    val textNegativePrompt: String? = null
+    val textNegativePrompt: String? = null,
+    val cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
+    val panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
+    val lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
 ) {
     val effectiveMode: ShotImageMode
         get() = mode ?: if (references.isNotEmpty() || includeAutomatic) {
@@ -223,7 +229,10 @@ suspend fun DramaRepository.shotImageSummary(shot: StoryboardShot): ShotImageSum
             manualReferenceCount = settings.references.size,
             includeAutomatic = mode == ShotImageMode.IMAGE_TO_IMAGE && settings.includeAutomatic,
             hasCustomPrompt = activePrompt != null,
-            customPromptPreview = activePrompt.orEmpty()
+            customPromptPreview = activePrompt.orEmpty(),
+            cameraAngle = settings.cameraAngle,
+            panelRhythm = settings.panelRhythm,
+            lightingPreset = settings.lightingPreset
         )
     }
 
@@ -249,6 +258,31 @@ suspend fun DramaRepository.selectShotImageMode(shot: StoryboardShot, mode: Shot
             }
         }
     }
+
+/** Updates per-shot camera angle, webtoon panel rhythm, and Toptoon lighting preset without touching prompts or references. */
+suspend fun DramaRepository.selectShotDirection(
+    shot: StoryboardShot,
+    cameraAngle: ShotCameraAngle,
+    panelRhythm: WebtoonPanelRhythm,
+    lightingPreset: WebtoonLightingPreset
+): Result<String> = withShotImageAction(shot.id) {
+    withContext(Dispatchers.IO) {
+        val previous = readShotImageSettings(shot)
+        val updated = previous.copy(
+            cameraAngle = cameraAngle,
+            panelRhythm = panelRhythm,
+            lightingPreset = lightingPreset
+        )
+        commitShotImageSettings(shot, previous, updated)
+        val tags = buildList {
+            if (cameraAngle != ShotCameraAngle.EYE_LEVEL) add(cameraAngle.label)
+            if (panelRhythm != WebtoonPanelRhythm.STANDARD) add(panelRhythm.shortBadge)
+            if (lightingPreset != WebtoonLightingPreset.AUTO) add(lightingPreset.shortBadge)
+        }
+        val summary = if (tags.isEmpty()) "默认导演预设（平视 · 标准格 · 跟随场景）" else tags.joinToString(" · ")
+        "镜 #${shot.shotIndex} 已更新：$summary"
+    }
+}
 
 /** A route change never drops references, rewrites the prompt or submits a paid request. */
 suspend fun DramaRepository.selectShotImageProfile(shot: StoryboardShot, profileId: String): Result<String> =

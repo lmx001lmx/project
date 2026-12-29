@@ -29,7 +29,10 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.huangguo.drama.data.CompiledPromptPreview
 import com.huangguo.drama.data.ShotImageMode
+import com.huangguo.drama.data.ShotCameraAngle
 import com.huangguo.drama.data.ShotImageSettings
+import com.huangguo.drama.data.WebtoonLightingPreset
+import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -211,6 +214,76 @@ internal fun ShotImageEditorDialog(
                             Text("手选 ${refs.size} 张优先，自动 $automaticCount 张，上限 $limit 张 · $transfer。可在提示词中按图号说明用途。",
                                 fontSize = 12.sp, color = HuangguoColors.TextMuted)
                         } else Text("当前模型参考图上限为 0，无法图生图，请切换模型或改用「文生图」。", fontSize = 12.sp, color = HuangguoColors.WarningInk)
+                    }
+                    // Korean webtoon direction tags: camera angle, panel rhythm, and Toptoon lighting preset
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HuangguoColors.InsetSurface)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "韩漫分镜机位 · 条漫格高 · 顶通光影预设",
+                            color = HuangguoColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("机位", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            ShotCameraAngle.entries.forEach { angle ->
+                                ChipButton(angle.label, draft.cameraAngle == angle, enabled) {
+                                    draft = draft.copy(cameraAngle = angle)
+                                    error = null
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("格高", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            WebtoonPanelRhythm.entries.forEach { rhythm ->
+                                ChipButton(rhythm.shortBadge, draft.panelRhythm == rhythm, enabled) {
+                                    draft = draft.copy(panelRhythm = rhythm)
+                                    error = null
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("光影", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            WebtoonLightingPreset.entries.forEach { preset ->
+                                ChipButton(preset.shortBadge, draft.lightingPreset == preset, enabled) {
+                                    draft = draft.copy(lightingPreset = preset)
+                                    error = null
+                                }
+                            }
+                        }
+                        val presetNote = when {
+                            promptOverride != null ->
+                                "当前为自定义提示词，机位/格高/光影预设仅在「自动」模式下自动拼接（可点下方恢复自动）。"
+                            draft.lightingPreset != WebtoonLightingPreset.AUTO ->
+                                "已启用「${draft.lightingPreset.label}」：保存后将自动注入顶通系韩漫光影与防跑偏负向词。"
+                            draft.cameraAngle != ShotCameraAngle.EYE_LEVEL || draft.panelRhythm != WebtoonPanelRhythm.STANDARD ->
+                                "保存后将按所选机位与条漫格高重新编译最终提示词。"
+                            else ->
+                                "默认平视与标准竖格不额外注入冗余词；切换顶通光影后自动启用韩漫防跑偏约束。"
+                        }
+                        Text(
+                            text = presetNote,
+                            color = if (promptOverride != null) HuangguoColors.WarningInk else HuangguoColors.TextMuted,
+                            fontSize = 11.sp
+                        )
                     }
                     OutlinedTextField(
                         value = prompt,

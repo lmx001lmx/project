@@ -6,7 +6,10 @@ import com.huangguo.drama.data.EpisodeContinuityV2Bundle
 import com.huangguo.drama.data.ProofreadDialogueLine
 import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotImageSettings
+import com.huangguo.drama.data.ShotCameraAngle
 import com.huangguo.drama.data.ShotImageSummary
+import com.huangguo.drama.data.WebtoonLightingPreset
+import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.data.local.ShotImageModel
 import com.huangguo.drama.domain.model.ArcBaselineCheckpoint
 import com.huangguo.drama.domain.model.ForeshadowingEntry
@@ -35,7 +38,8 @@ data class ShotModelActions(
     val loadSummary: (suspend (StoryboardShot) -> Result<ShotImageSummary>)? = null,
     val selectMode: (suspend (StoryboardShot, ShotImageMode) -> Result<String>)? = null,
     val selectChapterMode: (suspend (episodeId: String, ids: Set<String>, locked: Set<String>, mode: ShotImageMode) -> Result<String>)? = null,
-    val loadChapterModes: (suspend (episodeId: String) -> Result<Map<String, ShotImageMode>>)? = null
+    val loadChapterModes: (suspend (episodeId: String) -> Result<Map<String, ShotImageMode>>)? = null,
+    val selectDirection: (suspend (StoryboardShot, ShotCameraAngle, WebtoonPanelRhythm, WebtoonLightingPreset) -> Result<String>)? = null
 )
 
 typealias SetChapterImagePrompt = suspend (

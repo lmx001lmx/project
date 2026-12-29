@@ -23,6 +23,7 @@ import com.huangguo.drama.data.saveForeshadowing
 import com.huangguo.drama.data.saveShotImageSettings
 import com.huangguo.drama.data.selectChapterImageMode
 import com.huangguo.drama.data.selectChapterImageProfile
+import com.huangguo.drama.data.selectShotDirection
 import com.huangguo.drama.data.selectShotImageMode
 import com.huangguo.drama.data.selectShotImageProfile
 import com.huangguo.drama.data.shotImageProfileId
@@ -100,7 +101,12 @@ fun buildStudioWave8Actions(
         loadSummary = { shot -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.shotImageSummary(shot) } } },
         selectMode = { shot, mode -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.selectShotImageMode(shot, mode).getOrThrow() } } },
         selectChapterMode = { episodeId, ids, locked, mode -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.selectChapterImageMode(episodeId, ids, locked, mode).getOrThrow() } } },
-        loadChapterModes = { episodeId -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.chapterImageModes(episodeId) } } }
+        loadChapterModes = { episodeId -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.chapterImageModes(episodeId) } } },
+        selectDirection = { shot, angle, rhythm, lighting ->
+            withContext(Dispatchers.IO) {
+                runCatchingCancellable { repo.selectShotDirection(shot, angle, rhythm, lighting).getOrThrow() }
+            }
+        }
     ),
     onSetChapterImagePrompt = { episodeId, ids, locked, prompt, source, targetMode ->
         withContext(Dispatchers.IO) { runCatchingCancellable { repo.setChapterImagePrompt(episodeId, ids, locked, prompt, source, targetMode).getOrThrow() } }

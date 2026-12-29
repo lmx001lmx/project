@@ -177,4 +177,21 @@ class ShotImageSettingsTest {
             assertEquals(2, server.requestCount)
         }
     }
+
+    @Test fun directionPresetsRoundTripWithoutBreakingLegacyJsonDefaults() {
+        val defaultJson = Json.encodeToString(ShotImageSettings(prompt = "雨", includeAutomatic = false))
+        assertEquals("""{"prompt":"雨","includeAutomatic":false}""", defaultJson)
+
+        val directed = ShotImageSettings(
+            cameraAngle = ShotCameraAngle.LOW_ANGLE,
+            panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
+            lightingPreset = WebtoonLightingPreset.DARK_ROOM_RIM
+        )
+        val encoded = Json.encodeToString(directed)
+        val decoded = Json.decodeFromString<ShotImageSettings>(encoded)
+        assertEquals(directed, decoded)
+        assertEquals(ShotCameraAngle.LOW_ANGLE, decoded.cameraAngle)
+        assertEquals(WebtoonPanelRhythm.LONG_EMOTION, decoded.panelRhythm)
+        assertEquals(WebtoonLightingPreset.DARK_ROOM_RIM, decoded.lightingPreset)
+    }
 }

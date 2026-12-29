@@ -335,7 +335,10 @@ internal fun ProjectStudioStoryboardTabHost(
         wave8Actions = wave8Actions.copy(
             onSaveShotImage = wave8Actions.onSaveShotImage?.let { save ->
                 { preview, edited ->
-                    save(preview, edited).onSuccess { modelRevision++ }
+                    save(preview, edited).onSuccess {
+                        session.compiledPromptsByShot = session.compiledPromptsByShot - preview.shot.id
+                        modelRevision++
+                    }
                 }
             },
             onSetChapterImagePrompt = wave8Actions.onSetChapterImagePrompt?.let { apply ->
@@ -370,6 +373,14 @@ internal fun ProjectStudioStoryboardTabHost(
                             try {
                                 changeChapterMode(episodeId, ids, locked, mode)
                             } finally {
+                                modelRevision++
+                            }
+                        }
+                    },
+                    selectDirection = models.selectDirection?.let { changeDirection ->
+                        { shot, angle, rhythm, lighting ->
+                            changeDirection(shot, angle, rhythm, lighting).onSuccess {
+                                session.compiledPromptsByShot = session.compiledPromptsByShot - shot.id
                                 modelRevision++
                             }
                         }
