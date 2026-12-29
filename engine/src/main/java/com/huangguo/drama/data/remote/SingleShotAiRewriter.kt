@@ -11,8 +11,14 @@ import com.huangguo.drama.agent.scriptChatProtocol
 import com.huangguo.drama.agent.scriptProviderAuthHeaders
 import com.huangguo.drama.agent.toScriptProtocolBody
 import com.huangguo.drama.data.ScriptRequestBudget
+import com.huangguo.drama.data.ShotCameraAngle
+import com.huangguo.drama.data.ShotPovMode
+import com.huangguo.drama.data.TwoShotStaging
+import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonBubbleStyle
 import com.huangguo.drama.data.WebtoonExtraBubble
+import com.huangguo.drama.data.WebtoonPanelRhythm
+import com.huangguo.drama.domain.model.ShotScale
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 
@@ -89,8 +95,33 @@ data class ShotRewriteProposal(
     val dialogue: String,
     val rationale: String,
     val narration: String = "",
+    val innerMonologue: String = "",
     val sfxText: String = "",
     val extraBubbles: List<WebtoonExtraBubble> = emptyList()
+)
+
+/**
+ * 单拍扩写为 3～5 格慢动作微镜头时的单格提案。
+ */
+data class SlowMotionBeatItem(
+    val scale: ShotScale = ShotScale.CU,
+    val visualPrompt: String,
+    val dialogue: String = "",
+    val narration: String = "",
+    val innerMonologue: String = "",
+    val emotionMood: String = "",
+    val cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
+    val panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
+    val twoShotStaging: TwoShotStaging = TwoShotStaging.NONE,
+    val wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
+    val bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
+    val sfxText: String = "",
+    val povMode: ShotPovMode = ShotPovMode.NONE
+)
+
+data class SlowMotionExpansionProposal(
+    val beats: List<SlowMotionBeatItem>,
+    val rationale: String
 )
 
 /**
@@ -262,6 +293,98 @@ class SingleShotAiRewriter(
         }
     }
 
+    suspend fun expandShotToSlowMotionBeats(
+        config: LlmModelConfig,
+        context: ShotRewriteContext,
+        beatCount: Int = 4,
+        customInstruction: String = "",
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
+    ): Result<SlowMotionExpansionProposal> {
+        val safeCount = beatCount.coerceIn(3, 5)
+        if (config.apiKey.isBlank() || config.baseUrl.isBlank()) {
+            return Result.success(buildLocalSlowMotionFallback(context.currentShot, safeCount))
+        }
+        return try {
+            val model = config.modelName.ifBlank { DEFAULT_MODEL_NAME }
+            val execution = currentCoroutineContext()[AgentExecutionConfig]
+            val profile = execution?.let { bound -> bound.scriptProfile?.takeIf { bound.script == config } }
+            val protocol = scriptChatProtocol(profile?.providerKind ?: inferLlmProviderKind(config.baseUrl, config.providerKindId))
+            val endpoint = when (protocol) {
+                ScriptChatProtocol.OPENAI -> {
+                    val base = support.normalizeBaseUrl(config.baseUrl)
+                    if (base.endsWith("/chat/completions", ignoreCase = true)) base else "$base/chat/completions"
+                }
+                ScriptChatProtocol.ANTHROPIC -> anthropicMessagesEndpoint(config.baseUrl)
+                ScriptChatProtocol.GEMINI -> geminiGenerateContentEndpoint(config.baseUrl, model)
+            }
+            val userPrompt = buildSlowMotionExpandPrompt(context, safeCount, customInstruction)
+            val openAiBody = buildJsonObject {
+                put("model", model)
+                if (profile != null) {
+                    putOpenAiGenerationOptions(profile)
+                } else {
+                    put("temperature", config.temperature.toDouble().coerceIn(0.0, 1.5))
+                    put("max_tokens", 3072)
+                }
+                put("messages", buildJsonArray {
+                    add(buildJsonObject {
+                        put("role", "system")
+                        put("content", SLOW_MOTION_SYSTEM_PROMPT)
+                    })
+                    add(buildJsonObject {
+                        put("role", "user")
+                        put("content", userPrompt)
+                    })
+                })
+            }.toString()
+            val body = if (protocol == ScriptChatProtocol.OPENAI) {
+                openAiBody
+            } else {
+                val parsed = JsonPathExtractor.parseOrNull(openAiBody) as? JsonObject
+                    ?: throw AdapterException(0, "慢动作扩镜请求体无法解析为 JSON 对象")
+                parsed.toScriptProtocolBody(protocol, profile).toString()
+            }
+            val estimate = estimateRewriteCostCny(body.length)
+            (budgetGate ?: defaultBudgetGate)?.invoke(estimate, "单拍慢动作扩镜($model)")
+            val headers = scriptProviderAuthHeaders(protocol, config.apiKey)
+            val providerId = config.providerLabel.ifBlank { model }
+            val rpmBucket = profile?.id?.trim()?.ifEmpty { providerId } ?: providerId
+            val rpmLimit = profile?.rpmLimit ?: 0
+            val timeoutSec = profile?.timeoutSec ?: config.timeoutSec
+            val doPost: suspend () -> HttpCallResult = {
+                if (rpmLimit > 0) ProviderRpmLimiter.shared.acquire(rpmBucket, rpmLimit)
+                if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
+                    support.postJsonSseAssembled(endpoint, body, headers, protocol, timeoutSec)
+                } else {
+                    support.postJson(endpoint, body, headers, timeoutSec = timeoutSec)
+                }
+            }
+            val send: suspend () -> HttpCallResult = {
+                circuitBreaker.withProviderRequest(providerId, support) { doPost() }
+            }
+            val budget = currentCoroutineContext()[ScriptRequestBudget]
+            val resp = if (budget == null) send() else budget.post(estimate, model, body, send)
+            if (!resp.isSuccessful) {
+                return Result.failure(
+                    AdapterException(resp.code, support.extractErrorMessage(resp), SecretRedactor.redactKnown(resp.body, config.apiKey))
+                )
+            }
+            val respJson = resp.parsedJson as? JsonObject
+                ?: return Result.failure(AdapterException(resp.code, "LLM 返回非 JSON 对象响应"))
+            val content = extractScriptResponseText(respJson, protocol)
+            parseSlowMotionExpansionResponse(content, context.currentShot, safeCount)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (be: BudgetExceededException) {
+            Result.failure(be)
+        } catch (ae: AdapterException) {
+            Result.failure(ae)
+        } catch (err: Exception) {
+            val safeMsg = SecretRedactor.redactKnown(err.message ?: err.javaClass.simpleName, config.apiKey)
+            Result.failure(IllegalStateException("慢动作扩镜请求失败：$safeMsg"))
+        }
+    }
+
     private fun rewriteBackoffDelayMs(attempt: Int, retryAfterMs: Long?): Long {
         val retryAfter = retryAfterMs?.takeIf { it > 0 }
         if (retryAfter != null) return retryAfter.coerceAtMost(REWRITE_MAX_BACKOFF_MS)
@@ -296,7 +419,8 @@ class SingleShotAiRewriter(
             {
               "visualPrompt": "优化后的详细画面描述（含构图、光影、人物动作与微表情）",
               "dialogue": "优化后的角色台词（若原镜无台词且无需新增可留空）",
-              "narration": "优化后的旁白（可选，无改动可省略）",
+              "narration": "优化后的客观旁白（可选，无改动可省略）",
+              "innerMonologue": "角色内心独白/心理活动（可选，独立于客观旁白）",
               "sfxText": "独立感官拟声词如 扑通|哈啊…（可选，无则留空）",
               "extraBubbles": [{"speaker": "另一说话人", "text": "打断/低语短句", "style": "WHISPER_FLOATING"}],
               "rationale": "简明说明本次改写如何提升画面与台词表现力并与前后镜衔接"
@@ -391,6 +515,7 @@ class SingleShotAiRewriter(
             }
 
             val narrationRaw = obj.firstString("narration")
+            val monologueRaw = obj.firstString("innerMonologue", "inner_monologue", "monologue")
             val sfxRaw = obj.firstString("sfxText", "sfx_text", "sfx")
             val extraBubbles = (obj["extraBubbles"] as? JsonArray).orEmpty()
                 .filterIsInstance<JsonObject>()
@@ -409,6 +534,7 @@ class SingleShotAiRewriter(
                 dialogue = if (dialogueRaw != null) dialogueRaw.trim() else fallbackShot.dialogue,
                 rationale = rationaleRaw?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_RATIONALE,
                 narration = narrationRaw?.trim() ?: fallbackShot.narration,
+                innerMonologue = monologueRaw?.trim().orEmpty(),
                 sfxText = sfxRaw?.trim().orEmpty(),
                 extraBubbles = extraBubbles
             )
@@ -424,6 +550,176 @@ class SingleShotAiRewriter(
                 - 画面描述：${shot.visualPrompt}
                 - 台词：${shot.dialogue.ifBlank { "（无台词）" }}$narrationPart
             """.trimIndent()
+        }
+
+        private val SLOW_MOTION_SYSTEM_PROMPT = """
+            你是一位精通韩国顶通（Toptoon）成人情感条漫分镜节奏的导演编剧。
+            任务：将用户选中的 1 个关键高张力/亲密拍子，拆解扩写为指定数量（3～5 格）的慢动作微镜头组镜。
+            节奏原则：
+            - 第 1 格：眼神定格或贴近起势（CU / 俯仰角或主观凝视）
+            - 第 2 格：局部感官特写（ECU / DETAIL_INSERT：手指紧攥、衣领滑落、喉结滚动、耳尖泛红）
+            - 第 3 格：呼吸停顿与微表情反应（CU / LONG_EMOTION，可配气音低语或内心独白 innerMonologue）
+            - 第 4～5 格：双人空间张力定格与情绪余韵（MS/CU / FULL_BLEED_HERO 或 LONG_EMOTION）
+            请严格只返回纯 JSON 对象：
+            {
+              "rationale": "简述组镜慢放节奏设计",
+              "beats": [
+                {
+                  "scale": "CU",
+                  "visualPrompt": "具体画面描述",
+                  "dialogue": "短促台词或留空",
+                  "narration": "客观旁白或留空",
+                  "innerMonologue": "角色内心独白或留空",
+                  "emotionMood": "情绪标签",
+                  "cameraAngle": "EYE_LEVEL|LOW_ANGLE|HIGH_ANGLE|POV|DETAIL_INSERT",
+                  "panelRhythm": "COMPACT_BEAT|STANDARD|LONG_EMOTION|FULL_BLEED_HERO",
+                  "twoShotStaging": "NONE|OVER_DOMINANT|WALL_PIN|BACK_HUG|FACE_TO_FACE_CLOSE",
+                  "wardrobeState": "NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION",
+                  "bubbleStyle": "STANDARD|WHISPER_FLOATING|MONOLOGUE_GRADIENT|TREMBLING_EMOTION",
+                  "sfxText": "感官拟声词如 扑通|哈啊…",
+                  "povMode": "NONE|FIRST_PERSON_SUBJECTIVE|OVER_SHOULDER_INTIMATE|THIRD_PERSON_OBSERVER"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        fun buildSlowMotionExpandPrompt(
+            context: ShotRewriteContext,
+            beatCount: Int,
+            customInstruction: String = ""
+        ): String {
+            val safeCount = beatCount.coerceIn(3, 5)
+            val prevBlock = context.previousShot?.let { formatShotBlock("上一镜（承接前情）", it) } ?: "上一镜：无"
+            val currentBlock = formatShotBlock("待扩写的原关键拍子", context.currentShot)
+            val nextBlock = context.nextShot?.let { formatShotBlock("下一镜（衔接去向）", it) } ?: "下一镜：无"
+            val customNote = customInstruction.trim().takeIf { it.isNotEmpty() }?.let { "\n补充要求：$it" }.orEmpty()
+            return """
+                作品：《${context.projectTitle.ifBlank { "未命名项目" }}》 | 章节：${context.episodeTitle.ifBlank { "当前章节" }}
+                画幅：${ComicAspectRatio.fromRatio(context.aspectRatio).displayName} | 画风：${context.visualStyle.ifBlank { "韩漫顶通厚涂" }}
+                ${context.characterNotes.trim().takeIf { it.isNotEmpty() }?.let { "出场角色：$it" }.orEmpty()}
+
+                $prevBlock
+
+                $currentBlock
+
+                $nextBlock
+
+                请将上述原分镜扩写为恰好 $safeCount 格连续慢动作微镜头组镜，严格保持人物、服化道与视线连戏。$customNote
+            """.trimIndent()
+        }
+
+        fun parseSlowMotionExpansionResponse(
+            rawContent: String,
+            fallbackShot: StoryboardShot,
+            targetBeatCount: Int
+        ): Result<SlowMotionExpansionProposal> {
+            val extracted = extractJsonObjectPayload(rawContent)
+            if (extracted.isBlank()) {
+                return Result.failure(IllegalArgumentException("慢动作扩镜响应为空或未包含有效 JSON"))
+            }
+            val obj = runCatching { lenientJson.parseToJsonElement(extracted) as? JsonObject }.getOrNull()
+                ?: return Result.failure(IllegalArgumentException("慢动作扩镜响应 JSON 解析失败"))
+            val beatsArray = (obj["beats"] as? JsonArray) ?: (obj["shots"] as? JsonArray)
+                ?: return Result.failure(IllegalArgumentException("慢动作扩镜响应缺少 beats 数组"))
+            val parsed = beatsArray.filterIsInstance<JsonObject>().mapNotNull { item ->
+                val visual = item.firstString("visualPrompt", "visual_prompt")?.trim().orEmpty()
+                if (visual.isEmpty()) return@mapNotNull null
+                SlowMotionBeatItem(
+                    scale = item.firstString("scale")?.trim()?.uppercase()
+                        ?.let { runCatching { ShotScale.valueOf(it) }.getOrNull() } ?: fallbackShot.scale,
+                    visualPrompt = visual,
+                    dialogue = item.firstString("dialogue")?.trim().orEmpty(),
+                    narration = item.firstString("narration")?.trim().orEmpty(),
+                    innerMonologue = item.firstString("innerMonologue", "inner_monologue")?.trim().orEmpty(),
+                    emotionMood = item.firstString("emotionMood", "emotion_mood")?.trim().orEmpty()
+                        .ifBlank { fallbackShot.emotionMood },
+                    cameraAngle = item.firstString("cameraAngle", "camera_angle")?.trim()?.uppercase()
+                        ?.let { runCatching { ShotCameraAngle.valueOf(it) }.getOrNull() } ?: ShotCameraAngle.EYE_LEVEL,
+                    panelRhythm = item.firstString("panelRhythm", "panel_rhythm")?.trim()?.uppercase()
+                        ?.let { runCatching { WebtoonPanelRhythm.valueOf(it) }.getOrNull() } ?: WebtoonPanelRhythm.STANDARD,
+                    twoShotStaging = item.firstString("twoShotStaging", "two_shot_staging")?.trim()?.uppercase()
+                        ?.let { runCatching { TwoShotStaging.valueOf(it) }.getOrNull() } ?: TwoShotStaging.NONE,
+                    wardrobeState = item.firstString("wardrobeState", "wardrobe_state")?.trim()?.uppercase()
+                        ?.let { runCatching { WardrobeDishevelment.valueOf(it) }.getOrNull() } ?: WardrobeDishevelment.NEAT,
+                    bubbleStyle = item.firstString("bubbleStyle", "bubble_style")?.trim()?.uppercase()
+                        ?.let { runCatching { WebtoonBubbleStyle.valueOf(it) }.getOrNull() } ?: WebtoonBubbleStyle.STANDARD,
+                    sfxText = item.firstString("sfxText", "sfx_text", "sfx")?.trim().orEmpty(),
+                    povMode = item.firstString("povMode", "pov_mode")?.trim()?.uppercase()
+                        ?.let { runCatching { ShotPovMode.valueOf(it) }.getOrNull() } ?: ShotPovMode.NONE
+                )
+            }.take(5)
+            if (parsed.size < 2) {
+                return Result.failure(IllegalArgumentException("慢动作扩镜返回的有效镜头数不足（需至少 2 格）"))
+            }
+            val rationale = obj.firstString("rationale", "reason")?.trim().orEmpty()
+                .ifBlank { "已将原镜拆解为 ${parsed.size} 格慢动作微镜头组镜。" }
+            return Result.success(SlowMotionExpansionProposal(beats = parsed, rationale = rationale))
+        }
+
+        fun buildLocalSlowMotionFallback(
+            shot: StoryboardShot,
+            beatCount: Int = 4
+        ): SlowMotionExpansionProposal {
+            val safeCount = beatCount.coerceIn(3, 5)
+            val baseVisual = shot.visualPrompt.trim().ifBlank { "两人近距离对峙的暧昧瞬间" }
+            val template = listOf(
+                SlowMotionBeatItem(
+                    scale = ShotScale.CU,
+                    visualPrompt = "$baseVisual；第一拍定格双方贴近时的眼神交锋，睫毛轻颤，柔光勾勒眼底水光",
+                    dialogue = "",
+                    emotionMood = shot.emotionMood.ifBlank { "暧昧凝视" },
+                    cameraAngle = ShotCameraAngle.POV,
+                    panelRhythm = WebtoonPanelRhythm.COMPACT_BEAT,
+                    wardrobeState = WardrobeDishevelment.NEAT,
+                    povMode = ShotPovMode.FIRST_PERSON_SUBJECTIVE
+                ),
+                SlowMotionBeatItem(
+                    scale = ShotScale.ECU,
+                    visualPrompt = "$baseVisual；局部微距特写：修长手指缓缓收紧衣领与手腕，指节泛白，衣料轻褶摩擦",
+                    dialogue = "",
+                    emotionMood = "感官特写",
+                    cameraAngle = ShotCameraAngle.DETAIL_INSERT,
+                    panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
+                    wardrobeState = WardrobeDishevelment.SLIGHTLY_LOOSE,
+                    sfxText = "沙沙…|扑通"
+                ),
+                SlowMotionBeatItem(
+                    scale = ShotScale.CU,
+                    visualPrompt = "$baseVisual；微表情慢放：呼吸停顿、双颊与耳尖染上自然红晕，唇瓣微启带气音张力",
+                    dialogue = shot.dialogue,
+                    innerMonologue = shot.narration.takeIf { it.isNotBlank() }.orEmpty(),
+                    emotionMood = "呼吸停顿",
+                    cameraAngle = ShotCameraAngle.HIGH_ANGLE,
+                    panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
+                    wardrobeState = WardrobeDishevelment.DISHEVELED_FLUSHED,
+                    bubbleStyle = WebtoonBubbleStyle.WHISPER_FLOATING,
+                    sfxText = "哈啊…"
+                ),
+                SlowMotionBeatItem(
+                    scale = ShotScale.MS,
+                    visualPrompt = "$baseVisual；双人空间张力高潮定格，光影明暗对比拉满，情绪与肢体层次清晰",
+                    dialogue = "",
+                    emotionMood = "高潮张力",
+                    cameraAngle = ShotCameraAngle.LOW_ANGLE,
+                    panelRhythm = WebtoonPanelRhythm.FULL_BLEED_HERO,
+                    twoShotStaging = if (shot.characterIds.size >= 2) TwoShotStaging.OVER_DOMINANT else TwoShotStaging.NONE,
+                    wardrobeState = WardrobeDishevelment.HEAVY_TENSION
+                ),
+                SlowMotionBeatItem(
+                    scale = ShotScale.CU,
+                    visualPrompt = "$baseVisual；余韵缓释特写，散落碎发与微湿锁骨在逆光中留白，视线久久未移开",
+                    dialogue = "",
+                    emotionMood = "余韵留白",
+                    cameraAngle = ShotCameraAngle.EYE_LEVEL,
+                    panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
+                    wardrobeState = WardrobeDishevelment.HEAVY_TENSION,
+                    bubbleStyle = WebtoonBubbleStyle.MONOLOGUE_GRADIENT
+                )
+            )
+            return SlowMotionExpansionProposal(
+                beats = template.take(safeCount),
+                rationale = "已按顶通慢放节奏（眼神定格 → 局部细节 → 呼吸微表情 → 张力定格）拆解为 $safeCount 格微镜头。"
+            )
         }
 
         private fun extractJsonObjectPayload(raw: String): String = LlmJsonPayloads.extractJsonObjectPayload(raw)

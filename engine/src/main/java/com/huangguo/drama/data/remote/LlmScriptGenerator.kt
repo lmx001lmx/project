@@ -12,6 +12,7 @@ import com.huangguo.drama.data.WebtoonExtraBubble
 import com.huangguo.drama.data.ShotCameraAngle
 import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.data.TwoShotStaging
+import com.huangguo.drama.data.ShotPovMode
 import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.data.estimateModelRequestCny
@@ -157,8 +158,11 @@ data class GeneratedShotItem(
     val panelRhythm: String = "",
     val twoShotStaging: String = "",
     val wardrobeState: String = "",
+    val characterWardrobeStates: Map<String, String> = emptyMap(),
     val bubbleStyle: String = "",
-    val sfxText: String = ""
+    val sfxText: String = "",
+    val innerMonologue: String = "",
+    val povMode: String = ""
 )
 
 data class ScriptGenerationOutput(
@@ -2473,7 +2477,7 @@ class LlmScriptGenerator(
                 if (parsedExtraBubbles.isNotEmpty()) {
                     extraBubblesByShotId[shotId] = parsedExtraBubbles
                 }
-                val parsedDirectionHint = parseShotDirectionHint(sItem)
+                val parsedDirectionHint = parseShotDirectionHint(sItem, allCharactersForMatching)
                 if (parsedDirectionHint != null) {
                     directionHintsByShotId[shotId] = parsedDirectionHint
                 }
@@ -3406,9 +3410,12 @@ class LlmScriptGenerator(
 
     companion object {
         private const val PANEL_RULES = "遵循项目画幅与视觉风格，每格定格一个动作或表情，保持视线方向和前后空间一致。用 WS 建立环境，MS/OTS 交代人物关系，CU/ECU 突出情绪。"
-        private const val TOPTOON_PACING_AND_DUAL_SPEAKER_RULES = "条漫节奏配额：日常过渡/赶路/说明段落精炼压缩为 1～2 格快切；暧昧拉扯、亲密互动、眼神交锋与情绪爆发名场面主动放慢节奏，拆分视线、呼吸、指尖、衣领与反应特写等慢镜头微动作，给予更高分镜占比。\n双人交叠与称呼递进：单格若出现双人贴近打断、抢话或交替低语，将主对白写入 characterName/dialogue，另一人的打断或气音短句写入可选数组 extraBubbles（含 speaker、text、style=STANDARD|WHISPER_FLOATING|MONOLOGUE_GRADIENT|TREMBLING_EMOTION，单人对白可省略）；严格追踪人物亲密度与称呼演变（如敬称滑向亲昵称呼/直呼其名），同一场戏升温后不得无故退回生分敬语。\n感官拟声词与导演直出：原著中的心跳、喘息、衣料摩擦、门锁声等感官拟声词请提取到可选字段 sfxText（如“扑通|哈啊…”）而非混入旁白；需要强调镜头语言时可在单镜附带可选字段 cameraAngle(EYE_LEVEL|HIGH_ANGLE|LOW_ANGLE|POV|DETAIL_INSERT)、panelRhythm(COMPACT_BEAT|STANDARD|LONG_EMOTION|FULL_BLEED_HERO)、twoShotStaging(NONE|OVER_DOMINANT|WALL_PIN|BACK_HUG|FACE_TO_FACE_CLOSE)、wardrobeState(NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION)、bubbleStyle。"
+        private const val TOPTOON_PACING_AND_DUAL_SPEAKER_RULES = "条漫节奏配额：日常过渡/赶路/说明段落精炼压缩为 1～2 格快切；暧昧拉扯、亲密互动、眼神交锋与情绪爆发名场面主动放慢节奏，拆分视线、呼吸、指尖、衣领与反应特写等慢镜头微动作，给予更高分镜占比。\n双人交叠与称呼递进：单格若出现双人贴近打断、抢话或交替低语，将主对白写入 characterName/dialogue，另一人的打断或气音短句写入可选数组 extraBubbles（含 speaker、text、style=STANDARD|WHISPER_FLOATING|MONOLOGUE_GRADIENT|TREMBLING_EMOTION，单人对白可省略）；严格追踪人物亲密度与称呼演变（如敬称滑向亲昵称呼/直呼其名），同一场戏升温后不得无故退回生分敬语。\n旁白与内心独白分层、视角锚点与分角色着装：客观叙述写 narration，角色心理活动/心声请单独写入可选字段 innerMonologue（不要混在 narration 里）；需要明确主观凝视或过肩视角时填 povMode(FIRST_PERSON_SUBJECTIVE|OVER_SHOULDER_INTIMATE|THIRD_PERSON_OBSERVER)；若同镜两位角色着装状态不对称（如一方西装整洁、另一方领口散乱），请用可选对象 characterWardrobeStates 按角色名分别标注（如 {\"男主\":\"NEAT\",\"女主\":\"SLIGHTLY_LOOSE\"}）。\n感官拟声词与导演直出：原著中的心跳、喘息、衣料摩擦、门锁声等感官拟声词请提取到可选字段 sfxText（如“扑通|哈啊…”）而非混入旁白；需要强调镜头语言时可在单镜附带可选字段 cameraAngle(EYE_LEVEL|HIGH_ANGLE|LOW_ANGLE|POV|DETAIL_INSERT)、panelRhythm(COMPACT_BEAT|STANDARD|LONG_EMOTION|FULL_BLEED_HERO)、twoShotStaging(NONE|OVER_DOMINANT|WALL_PIN|BACK_HUG|FACE_TO_FACE_CLOSE)、wardrobeState(NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION)、bubbleStyle。"
         private val logger: Logger = Logger.getLogger(LlmScriptGenerator::class.java.name)
-        private fun parseShotDirectionHint(item: GeneratedShotItem): ShotImageSettings? {
+        internal fun parseShotDirectionHint(
+            item: GeneratedShotItem,
+            characters: List<CharacterAsset> = emptyList()
+        ): ShotImageSettings? {
             val angle = item.cameraAngle.trim().uppercase().takeIf { it.isNotEmpty() }
                 ?.let { runCatching { ShotCameraAngle.valueOf(it) }.getOrNull() }
             val rhythm = item.panelRhythm.trim().uppercase().takeIf { it.isNotEmpty() }
@@ -3419,8 +3426,27 @@ class LlmScriptGenerator(
                 ?.let { runCatching { WardrobeDishevelment.valueOf(it) }.getOrNull() }
             val bubble = item.bubbleStyle.trim().uppercase().takeIf { it.isNotEmpty() }
                 ?.let { runCatching { WebtoonBubbleStyle.valueOf(it) }.getOrNull() }
+            val pov = item.povMode.trim().uppercase().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { ShotPovMode.valueOf(it) }.getOrNull() }
             val sfx = item.sfxText.trim()
-            if (angle == null && rhythm == null && staging == null && wardrobe == null && bubble == null && sfx.isEmpty()) {
+            val monologue = item.innerMonologue.trim()
+            val perCharWardrobe = linkedMapOf<String, WardrobeDishevelment>()
+            item.characterWardrobeStates.forEach { (rawKey, rawState) ->
+                val cleanKey = rawKey.trim()
+                val parsedState = runCatching {
+                    WardrobeDishevelment.valueOf(rawState.trim().uppercase())
+                }.getOrNull() ?: return@forEach
+                if (cleanKey.isEmpty()) return@forEach
+                val matchedChar = characters.firstOrNull { char ->
+                    char.id.equals(cleanKey, ignoreCase = true) ||
+                        char.name.trim().equals(cleanKey, ignoreCase = true) ||
+                        char.aliases.any { it.trim().equals(cleanKey, ignoreCase = true) }
+                }
+                perCharWardrobe[matchedChar?.id ?: cleanKey] = parsedState
+            }
+            if (angle == null && rhythm == null && staging == null && wardrobe == null &&
+                bubble == null && pov == null && sfx.isEmpty() && monologue.isEmpty() && perCharWardrobe.isEmpty()
+            ) {
                 return null
             }
             return ShotImageSettings(
@@ -3428,8 +3454,11 @@ class LlmScriptGenerator(
                 panelRhythm = rhythm ?: WebtoonPanelRhythm.STANDARD,
                 twoShotStaging = staging ?: TwoShotStaging.NONE,
                 wardrobeState = wardrobe ?: WardrobeDishevelment.NEAT,
+                characterWardrobeStates = perCharWardrobe,
                 bubbleStyle = bubble ?: WebtoonBubbleStyle.STANDARD,
-                sfxText = sfx
+                sfxText = sfx,
+                innerMonologue = monologue,
+                povMode = pov ?: ShotPovMode.NONE
             )
         }
         private const val MAX_REMOTE_NOVEL_CHARS = 24_000

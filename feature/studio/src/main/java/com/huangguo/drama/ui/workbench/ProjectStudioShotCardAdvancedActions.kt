@@ -51,7 +51,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -136,6 +138,8 @@ internal fun ShotAdvancedActionsAndDrawersSection(
     var showSavePoseDialog by remember(shot.id) { mutableStateOf(false) }
     var showPosePickerDialog by remember(shot.id) { mutableStateOf(false) }
     var poseBusy by remember(shot.id) { mutableStateOf(false) }
+    var showSlowMotionDialog by remember(shot.id) { mutableStateOf(false) }
+    var expandingSlowMotion by remember(shot.id) { mutableStateOf(false) }
 
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -224,6 +228,15 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                         }
                     }
                 }
+            }
+        }
+        if (wave8Actions.onExpandShotToSlowMotion != null) {
+            ChipButton(
+                label = if (expandingSlowMotion) "扩镜中..." else "慢放扩镜",
+                selected = false,
+                enabled = !isBusy && !wave8Busy && !expandingSlowMotion && shot.id !in lockedShotIds
+            ) {
+                showSlowMotionDialog = true
             }
         }
         ChipButton(
@@ -541,6 +554,74 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                     } finally {
                         poseBusy = false
                     }
+                }
+            }
+        )
+    }
+    if (showSlowMotionDialog && wave8Actions.onExpandShotToSlowMotion != null) {
+        var selectedBeatCount by remember(shot.id) { mutableStateOf(4) }
+        AlertDialog(
+            onDismissRequest = { if (!expandingSlowMotion) showSlowMotionDialog = false },
+            containerColor = HuangguoColors.SurfaceCard,
+            title = {
+                Text(
+                    text = "镜 #${shot.shotIndex} · 慢动作微镜头扩镜",
+                    color = HuangguoColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "将本镜拆解为连续慢放组镜（眼神定格 → 局部细节特写 → 呼吸微表情 → 张力定格），并自动开启后续镜的链式接续。",
+                        color = HuangguoColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(3, 4, 5).forEach { count ->
+                            ChipButton(
+                                label = "扩为 $count 格",
+                                selected = selectedBeatCount == count,
+                                enabled = !expandingSlowMotion
+                            ) { selectedBeatCount = count }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !expandingSlowMotion,
+                    onClick = {
+                        expandingSlowMotion = true
+                        onWave8BusyChange(true)
+                        scope.launch {
+                            try {
+                                wave8Actions.onExpandShotToSlowMotion.invoke(shot.id, selectedBeatCount).fold(
+                                    onSuccess = { n ->
+                                        showSlowMotionDialog = false
+                                        onStatusMessage("镜 #${shot.shotIndex} 已扩写为 $n 格慢动作微镜头（已自动开启链式接续）")
+                                    },
+                                    onFailure = { err ->
+                                        onStatusMessage("慢动作扩镜失败：${err.message ?: "未知错误"}")
+                                    }
+                                )
+                            } finally {
+                                expandingSlowMotion = false
+                                onWave8BusyChange(false)
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (expandingSlowMotion) "生成中..." else "开始扩镜", color = HuangguoColors.MangoGold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !expandingSlowMotion,
+                    onClick = { showSlowMotionDialog = false }
+                ) {
+                    Text("取消", color = HuangguoColors.TextMuted)
                 }
             }
         )

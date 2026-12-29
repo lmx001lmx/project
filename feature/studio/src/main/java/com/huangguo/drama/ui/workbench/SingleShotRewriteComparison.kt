@@ -107,6 +107,46 @@ internal fun RewriteComparisonCard(
                 beforeText = context.currentShot.dialogue.ifBlank { "（无台词）" },
                 afterText = proposal.dialogue.ifBlank { "（无台词）" }
             )
+
+            if (proposal.narration.isNotBlank() && proposal.narration != context.currentShot.narration) {
+                HorizontalDivider(color = HuangguoColors.BorderSubtle)
+                BeforeAfterFieldBlock(
+                    fieldTitle = "客观旁白 (Narration)",
+                    beforeText = context.currentShot.narration.ifBlank { "（无旁白）" },
+                    afterText = proposal.narration
+                )
+            }
+
+            if (proposal.innerMonologue.isNotBlank()) {
+                HorizontalDivider(color = HuangguoColors.BorderSubtle)
+                BeforeAfterFieldBlock(
+                    fieldTitle = "角色内心独白 (Inner Monologue)",
+                    beforeText = "（新增/独立分层）",
+                    afterText = proposal.innerMonologue
+                )
+            }
+
+            if (proposal.sfxText.isNotBlank()) {
+                HorizontalDivider(color = HuangguoColors.BorderSubtle)
+                BeforeAfterFieldBlock(
+                    fieldTitle = "感官拟声词 (SFX)",
+                    beforeText = "（写入音效层）",
+                    afterText = proposal.sfxText
+                )
+            }
+
+            if (proposal.extraBubbles.isNotEmpty()) {
+                HorizontalDivider(color = HuangguoColors.BorderSubtle)
+                val formattedExtras = proposal.extraBubbles.joinToString("\n") { b ->
+                    val prefix = b.speaker.takeIf { it.isNotBlank() }?.let { "$it：" }.orEmpty()
+                    "【${b.style.shortBadge}】$prefix${b.text}"
+                }
+                BeforeAfterFieldBlock(
+                    fieldTitle = "双人追加气泡 (${proposal.extraBubbles.size} 条)",
+                    beforeText = "（同格错落排布）",
+                    afterText = formattedExtras
+                )
+            }
         }
     }
 }

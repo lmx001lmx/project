@@ -36,7 +36,12 @@ import com.huangguo.drama.data.ShotLoraOverride
 import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
 import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.TwoShotStaging
+import com.huangguo.drama.data.ShotPovMode
+import com.huangguo.drama.data.ToptoonNegativePreset
+import com.huangguo.drama.data.TwoShotSpatialAnchor
 import com.huangguo.drama.data.WardrobeDishevelment
+import com.huangguo.drama.data.WebtoonBubbleTailDirection
+import com.huangguo.drama.data.WebtoonSfxStylePreset
 import com.huangguo.drama.data.WebtoonBubblePlacement
 import com.huangguo.drama.data.WebtoonBubbleStyle
 import com.huangguo.drama.data.inheritDirectionAndLoraFrom
@@ -414,6 +419,51 @@ internal fun ShotImageEditorDialog(
                                 }
                             }
                         }
+                        if (preview.shot.characterIds.size >= 2) {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("槽位", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                                TwoShotSpatialAnchor.entries.forEach { anchorOpt ->
+                                    ChipButton(anchorOpt.shortBadge, draft.spatialAnchor == anchorOpt, enabled) {
+                                        draft = draft.copy(spatialAnchor = anchorOpt)
+                                        error = null
+                                    }
+                                }
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("主位", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                                ChipButton("默认顺序", draft.dominantCharacterId.isBlank(), enabled) {
+                                    draft = draft.copy(dominantCharacterId = "")
+                                    error = null
+                                }
+                                preview.shot.characterIds.take(2).forEachIndexed { cIdx, cid ->
+                                    ChipButton("角色${cIdx + 1}主导", draft.dominantCharacterId == cid, enabled) {
+                                        draft = draft.copy(dominantCharacterId = cid)
+                                        error = null
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("视角", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            ShotPovMode.entries.forEach { pov ->
+                                ChipButton(pov.shortBadge, draft.povMode == pov, enabled) {
+                                    draft = draft.copy(povMode = pov)
+                                    error = null
+                                }
+                            }
+                        }
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -423,6 +473,43 @@ internal fun ShotImageEditorDialog(
                             WardrobeDishevelment.entries.forEach { state ->
                                 ChipButton(state.shortBadge, draft.wardrobeState == state, enabled) {
                                     draft = draft.copy(wardrobeState = state)
+                                    error = null
+                                }
+                            }
+                        }
+                        if (preview.shot.characterIds.size >= 2) {
+                            preview.shot.characterIds.take(3).forEachIndexed { cIdx, cid ->
+                                val charState = draft.characterWardrobeStates[cid]
+                                Row(
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("角${cIdx + 1}衣", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                                    ChipButton("跟随整镜", charState == null, enabled) {
+                                        val nextMap = draft.characterWardrobeStates.toMutableMap().apply { remove(cid) }
+                                        draft = draft.copy(characterWardrobeStates = nextMap)
+                                        error = null
+                                    }
+                                    WardrobeDishevelment.entries.forEach { st ->
+                                        ChipButton(st.shortBadge, charState == st, enabled) {
+                                            val nextMap = draft.characterWardrobeStates.toMutableMap().apply { put(cid, st) }
+                                            draft = draft.copy(characterWardrobeStates = nextMap)
+                                            error = null
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("防崩", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            ToptoonNegativePreset.entries.forEach { negPreset ->
+                                ChipButton(negPreset.shortBadge, draft.negativePreset == negPreset, enabled) {
+                                    draft = draft.copy(negativePreset = negPreset)
                                     error = null
                                 }
                             }
@@ -453,6 +540,41 @@ internal fun ShotImageEditorDialog(
                                 }
                             }
                         }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("尾向", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            WebtoonBubbleTailDirection.entries.forEach { dir ->
+                                ChipButton(dir.label, draft.primaryBubbleTailDirection == dir, enabled) {
+                                    draft = draft.copy(primaryBubbleTailDirection = dir)
+                                    error = null
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("字号", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            listOf("小 0.85x" to 0.85f, "标准 1.0x" to 1.0f, "大 1.15x" to 1.15f, "特大 1.3x" to 1.3f).forEach { (lbl, scaleVal) ->
+                                ChipButton(lbl, kotlin.math.abs(draft.primaryBubbleFontScale - scaleVal) < 0.03f, enabled) {
+                                    draft = draft.copy(primaryBubbleFontScale = scaleVal)
+                                    error = null
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = draft.innerMonologue,
+                            onValueChange = { draft = draft.copy(innerMonologue = it.take(140)); error = null },
+                            label = { Text("角色内心独白（独立分层，导出自动套用渐变独白框）") },
+                            modifier = Modifier.fillMaxWidth(),
+                            readOnly = !enabled,
+                            singleLine = true,
+                            colors = studioFieldColors()
+                        )
                         OutlinedTextField(
                             value = draft.sfxText,
                             onValueChange = { draft = draft.copy(sfxText = it.take(60)); error = null },
@@ -462,6 +584,19 @@ internal fun ShotImageEditorDialog(
                             singleLine = true,
                             colors = studioFieldColors()
                         )
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("音效风", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            WebtoonSfxStylePreset.entries.forEach { sfxOpt ->
+                                ChipButton(sfxOpt.shortBadge, draft.sfxStylePreset == sfxOpt, enabled) {
+                                    draft = draft.copy(sfxStylePreset = sfxOpt)
+                                    error = null
+                                }
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -497,6 +632,15 @@ internal fun ShotImageEditorDialog(
                                         val nextStyle = entries[(entries.indexOf(bubble.style) + 1) % entries.size]
                                         val updated = draft.extraBubbles.toMutableList().apply {
                                             this[idx] = bubble.copy(style = nextStyle)
+                                        }
+                                        draft = draft.copy(extraBubbles = updated)
+                                        error = null
+                                    }
+                                    ChipButton("尾:${bubble.tailDirection.label}", bubble.tailDirection != WebtoonBubbleTailDirection.AUTO, enabled) {
+                                        val dirs = WebtoonBubbleTailDirection.entries
+                                        val nextDir = dirs[(dirs.indexOf(bubble.tailDirection) + 1) % dirs.size]
+                                        val updated = draft.extraBubbles.toMutableList().apply {
+                                            this[idx] = bubble.copy(tailDirection = nextDir)
                                         }
                                         draft = draft.copy(extraBubbles = updated)
                                         error = null

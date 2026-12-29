@@ -2,6 +2,11 @@ package com.huangguo.drama.data
 
 import com.huangguo.drama.agent.AgentQualityInspector
 import com.huangguo.drama.data.local.toDomain
+import com.huangguo.drama.data.remote.ShotRewriteContext
+import com.huangguo.drama.data.remote.SingleShotAiRewriter
+import com.huangguo.drama.data.remote.SlowMotionBeatItem
+import com.huangguo.drama.domain.model.ShotStatus
+import java.util.UUID
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.media.ExportDeliveryHelper
@@ -89,6 +94,7 @@ suspend fun DramaRepository.applySingleShotRewrite(
     dialogue: String,
     expectedShot: StoryboardShot? = null,
     narration: String? = null,
+    innerMonologue: String? = null,
     sfxText: String? = null,
     extraBubbles: List<WebtoonExtraBubble>? = null
 ): Result<StoryboardShot> = runWave8Catching {
@@ -118,10 +124,11 @@ suspend fun DramaRepository.applySingleShotRewrite(
             saved to StoryboardEditStep("AI 改写分镜 #${existing.shotIndex}", before, after)
         }
     }
-    if (!sfxText.isNullOrBlank() || !extraBubbles.isNullOrEmpty()) {
+    if (!sfxText.isNullOrBlank() || !extraBubbles.isNullOrEmpty() || !innerMonologue.isNullOrBlank()) {
         runCatching {
             val prevSettings = readShotImageSettings(saved)
             val mergedSettings = prevSettings.copy(
+                innerMonologue = innerMonologue?.trim()?.takeIf { it.isNotEmpty() } ?: prevSettings.innerMonologue,
                 sfxText = sfxText?.trim()?.takeIf { it.isNotEmpty() } ?: prevSettings.sfxText,
                 extraBubbles = extraBubbles?.filter { it.text.isNotBlank() }?.takeIf { it.isNotEmpty() } ?: prevSettings.extraBubbles
             )
@@ -133,6 +140,131 @@ suspend fun DramaRepository.applySingleShotRewrite(
     undoRedoManager.recordEdit(edit)
     saved
 }
+
+/**
+ * 将单个分镜原子替换为 3～5 格慢动作微镜头组镜，自动顺延后续镜号、写入每格导演/独白/音效配置并开启链式接续。
+ */
+suspend fun DramaRepository.applySlowMotionExpansion(
+    shotId: String,
+    beats: List<SlowMotionBeatItem>,
+    expectedShot: StoryboardShot? = null
+): Result<List<StoryboardShot>> = runWave8Catching {
+    val cleanShotId = shotId.trim()
+    require(cleanShotId.isNotEmpty()) { "分镜 ID 不能为空" }
+    require(beats.size in 2..5) { "慢动作微镜头数量需在 2～5 格之间" }
+
+    val existing = dao.getShot(cleanShotId)?.toDomain()
+        ?: error("未找到指定分镜: $cleanShotId")
+    check(expectedShot == null || expectedShot == existing) { "扩镜期间原分镜已变化，请重试" }
+    require(!isShotLocked(existing.id)) { "已锁定的分镜不支持慢动作扩镜，请先解锁" }
+
+    val baseSettings = withContext(Dispatchers.IO) { readShotImageSettings(existing) }
+    val ordered = observeEpisodeShots(existing.episodeId).first().sortedBy { it.shotIndex }
+    val idx = ordered.indexOfFirst { it.id == existing.id }
+    require(idx >= 0) { "当前章节中未找到该分镜" }
+
+    val now = System.currentTimeMillis()
+    val expandedShots = beats.mapIndexed { beatIdx, beat ->
+        val newId = if (beatIdx == 0) existing.id else "shot_${UUID.randomUUID().toString().take(8)}"
+        existing.copy(
+            id = newId,
+            scale = beat.scale,
+            visualPrompt = beat.visualPrompt.trim().ifBlank { existing.visualPrompt },
+            dialogue = beat.dialogue.trim(),
+            narration = beat.narration.trim(),
+            emotionMood = beat.emotionMood.trim().ifBlank { existing.emotionMood },
+            keyframeLocalPath = if (beatIdx == 0) existing.keyframeLocalPath else "",
+            status = if (beatIdx == 0) existing.status else ShotStatus.DRAFT,
+            progressPercent = if (beatIdx == 0) existing.progressPercent else 0,
+            errorMessage = "",
+            updatedAt = now
+        )
+    }
+
+    val updatedList = buildList {
+        addAll(ordered.subList(0, idx))
+        addAll(expandedShots)
+        if (idx + 1 < ordered.size) addAll(ordered.subList(idx + 1, ordered.size))
+    }.mapIndexed { pos, s ->
+        val targetIndex = pos + 1
+        if (s.shotIndex == targetIndex) s else s.copy(shotIndex = targetIndex, updatedAt = now)
+    }
+
+    replaceEpisodeShotsAtomically(existing.episodeId, updatedList, ordered)
+
+    withContext(Dispatchers.IO) {
+        expandedShots.forEachIndexed { beatIdx, newShot ->
+            val beat = beats[beatIdx]
+            val mergedSettings = baseSettings.copy(
+                cameraAngle = beat.cameraAngle,
+                panelRhythm = beat.panelRhythm,
+                twoShotStaging = if (beat.twoShotStaging != TwoShotStaging.NONE) beat.twoShotStaging else baseSettings.twoShotStaging,
+                wardrobeState = beat.wardrobeState,
+                bubbleStyle = beat.bubbleStyle,
+                sfxText = beat.sfxText.trim(),
+                innerMonologue = beat.innerMonologue.trim(),
+                povMode = beat.povMode,
+                chainPreviousKeyframe = if (beatIdx > 0) true else baseSettings.chainPreviousKeyframe,
+                denoiseStrength = if (beatIdx > 0) (baseSettings.denoiseStrength ?: 0.55f) else baseSettings.denoiseStrength,
+                keyframeHistory = if (beatIdx == 0) baseSettings.keyframeHistory else emptyList()
+            )
+            runCatching { writeShotImageSettings(newShot, mergedSettings) }
+        }
+    }
+    expandedShots
+}
+
+/**
+ * 端到端单拍慢动作扩镜：结合前后相邻分镜调用 AI（未配置模型时自动走本地顶通慢放模板），
+ * 将 1 镜拆解为 3～5 格微镜头组镜并原子落库。
+ */
+suspend fun DramaRepository.expandShotToSlowMotionBeats(
+    shotId: String,
+    beatCount: Int = 4,
+    customInstruction: String = "",
+    rewriter: SingleShotAiRewriter = SingleShotAiRewriter()
+): Result<Int> = runWave8Catching {
+    val cleanShotId = shotId.trim()
+    require(cleanShotId.isNotEmpty()) { "分镜 ID 不能为空" }
+    val safeCount = beatCount.coerceIn(3, 5)
+    val target = dao.getShot(cleanShotId)?.toDomain() ?: error("未找到指定分镜")
+    require(!isShotLocked(target.id)) { "已锁定的分镜不支持慢动作扩镜，请先解锁" }
+    val project = dao.getProject(target.projectId)?.toDomain() ?: error("未找到所属项目")
+    val episode = dao.getEpisode(target.episodeId)?.toDomain()
+    val epShots = dao.getEpisodeShots(target.episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+    val idx = epShots.indexOfFirst { it.id == target.id }
+    val chars = dao.getCharacters(project.id).map { it.toDomain() }
+    val charNotes = chars.filter { it.id in target.characterIds }
+        .joinToString("；") { "${it.name}：${it.appearancePrompt}" }
+    val context = ShotRewriteContext(
+        projectTitle = project.title,
+        episodeTitle = episode?.title.orEmpty(),
+        previousShot = epShots.getOrNull(idx - 1),
+        currentShot = target,
+        nextShot = epShots.getOrNull(idx + 1),
+        characterNotes = charNotes,
+        aspectRatio = project.aspectRatio,
+        visualStyle = project.visualStyle
+    )
+    val proposal = withScriptBilling(project.id) {
+        val llmCfg = resolveLlmConfigForProject(project.id)
+        rewriter.expandShotToSlowMotionBeats(
+            config = llmCfg,
+            context = context,
+            beatCount = safeCount,
+            customInstruction = customInstruction
+        ) { amount, label ->
+            assertWithinBudget(project.id, amount, label)
+        }.getOrThrow()
+    }
+    val inserted = applySlowMotionExpansion(
+        shotId = target.id,
+        beats = proposal.beats,
+        expectedShot = target
+    ).getOrThrow()
+    inserted.size
+}
+
 
 /** 复制选中章节的有效漫画导出文件，全部成功后才打包为 ZIP。 */
 suspend fun DramaRepository.batchArchiveAssembledEpisodes(

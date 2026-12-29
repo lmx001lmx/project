@@ -113,7 +113,13 @@ internal suspend fun DramaRepository.prepareShotImage(
         panelRhythm = settings.panelRhythm,
         lightingPreset = settings.lightingPreset,
         twoShotStaging = settings.twoShotStaging,
-        wardrobeState = settings.wardrobeState
+        wardrobeState = settings.wardrobeState,
+        characterWardrobeStates = settings.characterWardrobeStates,
+        dominantCharacterId = settings.dominantCharacterId,
+        spatialAnchor = settings.spatialAnchor,
+        negativePreset = settings.negativePreset,
+        povMode = settings.povMode,
+        innerMonologue = settings.innerMonologue
     )
     val sources = linkedSetOf<String>()
     fun include(raw: String?) {
@@ -147,13 +153,12 @@ internal suspend fun DramaRepository.prepareShotImage(
     }
     include(preferred(scene?.localImagePath, scene?.referenceImageUrl))
     include(styleControls.moodboardUrl)
-    val automaticNegative = if (settings.lightingPreset.antiDriftNegativeTokens.isNotBlank()) {
-        PromptCompiler.mergeNegativeTokens(
-            glossary.customNegativePrompt,
-            settings.lightingPreset.antiDriftNegativeTokens
-        )
-    } else {
-        glossary.customNegativePrompt
+    val automaticNegative = listOf(
+        glossary.customNegativePrompt,
+        settings.negativePreset.negativeTerms,
+        settings.lightingPreset.antiDriftNegativeTokens
+    ).filter { it.isNotBlank() }.fold("") { acc, tokens ->
+        if (acc.isEmpty()) tokens else PromptCompiler.mergeNegativeTokens(acc, tokens)
     }
     val preview = CompiledPromptPreview(
         shot, settings, prompt, automaticNegative, sources.size,

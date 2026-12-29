@@ -47,7 +47,16 @@ data class ShotImageSummary(
     val extraBubbles: List<WebtoonExtraBubble> = emptyList(),
     val seed: Long? = null,
     val aspectRatioOverride: String = "",
-    val keyframeHistory: List<String> = emptyList()
+    val keyframeHistory: List<String> = emptyList(),
+    val dominantCharacterId: String = "",
+    val spatialAnchor: TwoShotSpatialAnchor = TwoShotSpatialAnchor.AUTO,
+    val characterWardrobeStates: Map<String, WardrobeDishevelment> = emptyMap(),
+    val negativePreset: ToptoonNegativePreset = ToptoonNegativePreset.NONE,
+    val povMode: ShotPovMode = ShotPovMode.NONE,
+    val innerMonologue: String = "",
+    val sfxStylePreset: WebtoonSfxStylePreset = WebtoonSfxStylePreset.AUTO,
+    val primaryBubbleFontScale: Float = 1.0f,
+    val primaryBubbleTailDirection: WebtoonBubbleTailDirection = WebtoonBubbleTailDirection.AUTO
 )
 
 /**
@@ -85,7 +94,18 @@ data class ShotImageSettings(
     val controlNetOverride: ShotControlNetOverride? = null,
     val seed: Long? = null,
     val aspectRatioOverride: String = "",
-    val keyframeHistory: List<String> = emptyList()
+    val keyframeHistory: List<String> = emptyList(),
+    val dominantCharacterId: String = "",
+    val spatialAnchor: TwoShotSpatialAnchor = TwoShotSpatialAnchor.AUTO,
+    val characterWardrobeStates: Map<String, WardrobeDishevelment> = emptyMap(),
+    val negativePreset: ToptoonNegativePreset = ToptoonNegativePreset.NONE,
+    val povMode: ShotPovMode = ShotPovMode.NONE,
+    val innerMonologue: String = "",
+    val sfxStylePreset: WebtoonSfxStylePreset = WebtoonSfxStylePreset.AUTO,
+    val sfxRotationOverride: Float? = null,
+    val sfxFontScale: Float = 1.0f,
+    val primaryBubbleFontScale: Float = 1.0f,
+    val primaryBubbleTailDirection: WebtoonBubbleTailDirection = WebtoonBubbleTailDirection.AUTO
 ) {
     /**
      * 计算本镜最终生图画幅比例：支持跟随项目、显式指定比例，或按条漫格高节奏自动切换。
@@ -346,7 +366,16 @@ suspend fun DramaRepository.shotImageSummary(shot: StoryboardShot): ShotImageSum
             extraBubbles = settings.extraBubbles,
             seed = settings.seed,
             aspectRatioOverride = settings.aspectRatioOverride,
-            keyframeHistory = settings.keyframeHistory
+            keyframeHistory = settings.keyframeHistory,
+            dominantCharacterId = settings.dominantCharacterId,
+            spatialAnchor = settings.spatialAnchor,
+            characterWardrobeStates = settings.characterWardrobeStates,
+            negativePreset = settings.negativePreset,
+            povMode = settings.povMode,
+            innerMonologue = settings.innerMonologue,
+            sfxStylePreset = settings.sfxStylePreset,
+            primaryBubbleFontScale = settings.primaryBubbleFontScale,
+            primaryBubbleTailDirection = settings.primaryBubbleTailDirection
         )
     }
 
@@ -472,6 +501,12 @@ internal suspend fun DramaRepository.autoPopulateShotDirectionSettings(
             panelRhythm = hint?.panelRhythm?.takeIf { it != WebtoonPanelRhythm.STANDARD } ?: inferred.panelRhythm,
             twoShotStaging = hint?.twoShotStaging?.takeIf { it != TwoShotStaging.NONE } ?: inferred.twoShotStaging,
             wardrobeState = hint?.wardrobeState?.takeIf { it != WardrobeDishevelment.NEAT } ?: inferred.wardrobeState,
+            characterWardrobeStates = hint?.characterWardrobeStates?.takeIf { it.isNotEmpty() } ?: inferred.characterWardrobeStates,
+            dominantCharacterId = hint?.dominantCharacterId?.takeIf { it.isNotBlank() } ?: inferred.dominantCharacterId,
+            spatialAnchor = hint?.spatialAnchor?.takeIf { it != TwoShotSpatialAnchor.AUTO } ?: inferred.spatialAnchor,
+            negativePreset = hint?.negativePreset?.takeIf { it != ToptoonNegativePreset.NONE } ?: inferred.negativePreset,
+            povMode = hint?.povMode?.takeIf { it != ShotPovMode.NONE } ?: inferred.povMode,
+            innerMonologue = hint?.innerMonologue?.takeIf { it.isNotBlank() } ?: inferred.innerMonologue,
             bubbleStyle = hint?.bubbleStyle?.takeIf { it != WebtoonBubbleStyle.STANDARD } ?: inferred.bubbleStyle,
             sfxText = hint?.sfxText?.takeIf { it.isNotBlank() } ?: inferred.sfxText,
             extraBubbles = if (extraBubbles.isNotEmpty()) extraBubbles else inferred.extraBubbles
@@ -687,7 +722,9 @@ suspend fun DramaRepository.batchApplyShotDirection(
     aspectRatioOverride: String? = null,
     chainPreviousKeyframe: Boolean? = null,
     denoiseStrength: Float? = null,
-    applyWardrobeProgression: Boolean = false
+    applyWardrobeProgression: Boolean = false,
+    negativePreset: ToptoonNegativePreset? = null,
+    wardrobeProgressionCharacterId: String? = null
 ): Result<String> = runSuspendCatching {
     withContext(Dispatchers.IO) {
         val targetIdSet = shotIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -751,8 +788,18 @@ suspend fun DramaRepository.batchApplyShotDirection(
                     if (denoiseStrength != null) {
                         updated = updated.copy(denoiseStrength = denoiseStrength.coerceIn(0.15f, 0.95f))
                     }
+                    if (negativePreset != null) {
+                        updated = updated.copy(negativePreset = negativePreset)
+                    }
                     if (applyWardrobeProgression && idx < progression.size) {
-                        updated = updated.copy(wardrobeState = progression[idx])
+                        val targetCharId = wardrobeProgressionCharacterId?.trim().orEmpty()
+                        if (targetCharId.isNotEmpty()) {
+                            val nextMap = updated.characterWardrobeStates.toMutableMap()
+                            nextMap[targetCharId] = progression[idx]
+                            updated = updated.copy(characterWardrobeStates = nextMap)
+                        } else {
+                            updated = updated.copy(wardrobeState = progression[idx])
+                        }
                     }
                     if (updated != previous) {
                         writeShotImageSettings(shot, updated)

@@ -1,5 +1,6 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.comic.ComicSfxFont
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
 import com.huangguo.drama.domain.model.ComfyUiLoraEntry
@@ -314,11 +315,151 @@ object ShotDirectionAutoTagger {
 /**
  * 同格追加气泡：用于顶通韩漫在一格内上下错落排布多句交替短对白、低语喘息或内心独白。
  */
+/**
+ * 单气泡尾巴朝向微调，用于在长条漫导出时精准指向对应说话人。
+ */
+@Serializable
+enum class WebtoonBubbleTailDirection(
+    val label: String,
+    val tailTowardX: Float?,
+    val tailTowardY: Float?
+) {
+    AUTO("自动", null, null),
+    LEFT("向左", 0.12f, 0.50f),
+    RIGHT("向右", 0.88f, 0.50f),
+    TOP("向上", 0.50f, 0.12f),
+    BOTTOM("向下", 0.50f, 0.88f),
+    NONE("无尾巴", null, null)
+}
+
+/**
+ * 顶通系高频崩坏一键负向提示词预设包。
+ */
+@Serializable
+enum class ToptoonNegativePreset(
+    val label: String,
+    val shortBadge: String,
+    val negativeTerms: String
+) {
+    NONE(
+        label = "默认负向",
+        shortBadge = "默认负向",
+        negativeTerms = ""
+    ),
+    TWO_SHOT_ANATOMY(
+        label = "双人防穿模/防串色",
+        shortBadge = "防穿模",
+        negativeTerms = "肢体融合, 多余手指, 手指粘连, 畸形手掌, 错位关节, 身体穿透, 串脸, 双人发色混淆, 服饰互换, 第三只手"
+    ),
+    SEMI_REALISTIC_PAINTERLY(
+        label = "顶通厚涂防跑偏",
+        shortBadge = "厚涂防偏",
+        negativeTerms = "廉价日漫平涂赛璐璐, 粗黑死板外轮廓线, 塑料感3D建模, 油腻高光, 过度磨皮, 低幼Q版大头比例, 真人实拍照片感, 脏污暗部噪点"
+    ),
+    CLOSEUP_EXPRESSION(
+        label = "特写眼神防崩坏",
+        shortBadge = "眼神防崩",
+        negativeTerms = "斗鸡眼, 眼距过宽, 不对称瞳孔, 僵硬死鱼眼, 牙齿畸形, 嘴唇模糊, 脸部崩坏, 过度曝光死白"
+    ),
+    FULL_TOPTOON_BUNDLE(
+        label = "顶通全套防崩包",
+        shortBadge = "全套防崩",
+        negativeTerms = "肢体融合, 多余手指, 手指粘连, 畸形手掌, 串脸, 双人发色混淆, 服饰互换, 廉价日漫平涂赛璐璐, 粗黑死板外轮廓线, 塑料感3D建模, 油腻高光, 低幼Q版大头比例, 真人实拍照片感, 斗鸡眼, 不对称瞳孔, 脸部崩坏, 过度曝光死白, 脏污暗部噪点"
+    )
+}
+
+/**
+ * 双人同框主客位空间槽位锚定，防止双人贴近交叠时发色、服饰与主次位置串乱。
+ */
+@Serializable
+enum class TwoShotSpatialAnchor(
+    val label: String,
+    val shortBadge: String,
+    val dominantSlotDirective: String,
+    val receptiveSlotDirective: String
+) {
+    AUTO("自动站位", "自动槽位", "", ""),
+    DOMINANT_TOP_RECEPTIVE_BOTTOM(
+        label = "上位压制 / 下位仰视",
+        shortBadge = "上压/下仰",
+        dominantSlotDirective = "画面上方主导俯身位（压迫侧）",
+        receptiveSlotDirective = "画面下方受制仰视位（承接侧）"
+    ),
+    DOMINANT_LEFT_RECEPTIVE_RIGHT(
+        label = "左侧主导 / 右侧贴近",
+        shortBadge = "左主/右客",
+        dominantSlotDirective = "画面左侧主导推进位（面向右）",
+        receptiveSlotDirective = "画面右侧受迫贴近位（面向左）"
+    ),
+    DOMINANT_RIGHT_RECEPTIVE_LEFT(
+        label = "右侧主导 / 左侧贴近",
+        shortBadge = "右主/左客",
+        dominantSlotDirective = "画面右侧主导推进位（面向左）",
+        receptiveSlotDirective = "画面左侧受迫贴近位（面向右）"
+    ),
+    DOMINANT_BACK_RECEPTIVE_FRONT(
+        label = "后方环抱 / 前方背靠",
+        shortBadge = "后抱/前靠",
+        dominantSlotDirective = "画面后方环抱贴耳位（主导侧）",
+        receptiveSlotDirective = "画面前方背靠肩颈受制位（承接侧）"
+    )
+}
+
+/**
+ * 镜头叙事视角锚点：区分第一人称主观凝视、亲密过肩与第三人称旁观。
+ */
+@Serializable
+enum class ShotPovMode(
+    val label: String,
+    val shortBadge: String,
+    val promptDirective: String
+) {
+    NONE("默认机位视角", "默认视角", ""),
+    FIRST_PERSON_SUBJECTIVE(
+        label = "第一人称主观凝视",
+        shortBadge = "主观凝视",
+        promptDirective = "第一人称主观凝视视角，镜头即观察者双眼高度，画中人物直视镜头产生近距离眼神锁死与沉浸压迫感"
+    ),
+    OVER_SHOULDER_INTIMATE(
+        label = "亲密过肩贴近",
+        shortBadge = "亲密过肩",
+        promptDirective = "近距离亲密过肩视角，前景虚化肩颈耳廓，焦点死锁对方微表情与呼吸起伏"
+    ),
+    THIRD_PERSON_OBSERVER(
+        label = "第三人称旁观/窥视",
+        shortBadge = "第三人称",
+        promptDirective = "第三人称电影感旁观构图，借前景门框或帘幕遮挡营造私密空间纵深感"
+    )
+}
+
+/**
+ * 顶通条漫导出拟声词排版预设（半透明气音、心跳红晕、衣料摩擦斜体、重击粗字）。
+ */
+@Serializable
+enum class WebtoonSfxStylePreset(
+    val label: String,
+    val shortBadge: String,
+    val font: ComicSfxFont,
+    val defaultRotationDeg: Float,
+    val outlineScale: Float,
+    val defaultFontScale: Float,
+    val fillHex: String,
+    val glowHex: String
+) {
+    AUTO("默认拟声", "默认音效", ComicSfxFont.DEFAULT, -11f, 1.0f, 1.0f, "", ""),
+    BREATH_SOFT("柔和气音/喘息", "气音柔光", ComicSfxFont.SERIF, -6f, 0.45f, 0.88f, "#FFF4F7", "#F29BB2"),
+    HEARTBEAT_GLOW("心跳红晕发光", "心跳发光", ComicSfxFont.HEAVY, -14f, 0.85f, 1.15f, "#E63956", "#FFB3C1"),
+    FABRIC_WHISPER("衣料摩擦斜体", "摩擦斜体", ComicSfxFont.SERIF, 12f, 0.55f, 0.92f, "#DCE7F5", "#7B9ACC"),
+    IMPACT_HEAVY("强冲击厚重字", "重击粗字", ComicSfxFont.HEAVY, -18f, 1.35f, 1.25f, "#D92638", "#FFFFFF")
+}
+
 @Serializable
 data class WebtoonExtraBubble(
     val speaker: String = "",
     val text: String = "",
-    val style: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD
+    val style: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
+    val fontScale: Float = 1.0f,
+    val tailDirection: WebtoonBubbleTailDirection = WebtoonBubbleTailDirection.AUTO
 )
 
 private val WEBTOON_SFX_SPLIT_REGEX = Regex("[|｜/、\n]+")
@@ -624,6 +765,16 @@ fun ShotImageSettings.inheritDirectionAndLoraFrom(
     lightingPreset = previous.lightingPreset,
     twoShotStaging = previous.twoShotStaging,
     wardrobeState = if (advanceWardrobe) previous.wardrobeState.advanceOneStep() else previous.wardrobeState,
+    dominantCharacterId = previous.dominantCharacterId,
+    spatialAnchor = previous.spatialAnchor,
+    characterWardrobeStates = if (advanceWardrobe) {
+        previous.characterWardrobeStates.mapValues { (_, state) -> state.advanceOneStep() }
+    } else {
+        previous.characterWardrobeStates
+    },
+    negativePreset = previous.negativePreset,
+    povMode = previous.povMode,
+    sfxStylePreset = previous.sfxStylePreset,
     bubbleStyle = previous.bubbleStyle,
     bubblePlacement = previous.bubblePlacement,
     denoiseStrength = previous.denoiseStrength,

@@ -12,6 +12,7 @@ import com.huangguo.drama.data.ShotReviewNote
 import com.huangguo.drama.data.applyChapterOpeningContinuityChoice
 import com.huangguo.drama.data.applyShotContinuityOverride
 import com.huangguo.drama.data.applySingleShotRewrite
+import com.huangguo.drama.data.expandShotToSlowMotionBeats
 import com.huangguo.drama.data.batchDeleteShots
 import com.huangguo.drama.data.batchSetShotsLocked
 import com.huangguo.drama.data.chapterImageModes
@@ -229,6 +230,9 @@ fun buildStudioWave8Actions(
     onInsertEmotionBeatAfter = { afterShotId ->
         withContext(Dispatchers.IO) { repo.insertWebtoonEmotionInsertAfter(afterShotId) }
     },
+    onExpandShotToSlowMotion = { shotId, beatCount ->
+        withContext(Dispatchers.IO) { repo.expandShotToSlowMotionBeats(shotId, beatCount) }
+    },
 )
 
 /**
@@ -351,7 +355,11 @@ fun Wave8StudioModalHost(
                                             shotId = targetShot.id,
                                             visualPrompt = proposal.visualPrompt,
                                             dialogue = proposal.dialogue,
-                                            expectedShot = targetShot
+                                            expectedShot = targetShot,
+                                            narration = proposal.narration,
+                                            innerMonologue = proposal.innerMonologue,
+                                            sfxText = proposal.sfxText,
+                                            extraBubbles = proposal.extraBubbles
                                         ).getOrThrow()
                                     }
                                 }

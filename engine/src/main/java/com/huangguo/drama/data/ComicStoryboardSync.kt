@@ -41,7 +41,13 @@ private fun ComicPanel.replaceText(
     bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
     sfxText: String = "",
     extraBubbles: List<WebtoonExtraBubble> = emptyList(),
-    bubblePlacement: WebtoonBubblePlacement = WebtoonBubblePlacement.BOTTOM
+    bubblePlacement: WebtoonBubblePlacement = WebtoonBubblePlacement.BOTTOM,
+    innerMonologue: String = "",
+    sfxStylePreset: WebtoonSfxStylePreset = WebtoonSfxStylePreset.AUTO,
+    sfxRotationOverride: Float? = null,
+    sfxFontScale: Float = 1.0f,
+    primaryBubbleFontScale: Float = 1.0f,
+    primaryBubbleTailDirection: WebtoonBubbleTailDirection = WebtoonBubbleTailDirection.AUTO
 ): List<ComicSpeechBubble> {
     val lines = if (text.isEmpty()) emptyList() else text.split('\n')
     val count = bubbles.count { it.belongsTo(field) }
@@ -62,10 +68,16 @@ private fun ComicPanel.replaceText(
                     WebtoonBubblePlacement.EDGE_SPLIT -> ComicBubbleAnchor.TOP_CENTER
                     WebtoonBubblePlacement.BOTTOM -> bubble.anchor
                 }
+                val safeFontScale = if (field == SyncField.DIALOGUE) primaryBubbleFontScale.coerceIn(0.6f, 1.8f) else bubble.fontScale
+                val nextTailX = if (field == SyncField.DIALOGUE && primaryBubbleTailDirection != WebtoonBubbleTailDirection.AUTO) primaryBubbleTailDirection.tailTowardX else bubble.tailTowardX
+                val nextTailY = if (field == SyncField.DIALOGUE && primaryBubbleTailDirection != WebtoonBubbleTailDirection.AUTO) primaryBubbleTailDirection.tailTowardY else bubble.tailTowardY
                 add(bubble.copy(
                     text = if (index == count - 1) lines.drop(index).joinToString("\n") else lines[index],
                     type = updatedType,
-                    anchor = primaryAnchor
+                    anchor = primaryAnchor,
+                    fontScale = safeFontScale,
+                    tailTowardX = nextTailX,
+                    tailTowardY = nextTailY
                 ))
                 index++
             }
@@ -80,7 +92,10 @@ private fun ComicPanel.replaceText(
                 id = "sync_${UUID.randomUUID()}",
                 text = text,
                 type = if (field == SyncField.NARRATION) ComicBubbleType.NARRATION else targetDialogueType,
-                anchor = defaultAnchor
+                anchor = defaultAnchor,
+                fontScale = if (field == SyncField.DIALOGUE) primaryBubbleFontScale.coerceIn(0.6f, 1.8f) else 1.0f,
+                tailTowardX = if (field == SyncField.DIALOGUE) primaryBubbleTailDirection.tailTowardX else null,
+                tailTowardY = if (field == SyncField.DIALOGUE) primaryBubbleTailDirection.tailTowardY else null
             ))
         }
     }
@@ -99,10 +114,45 @@ private fun ComicPanel.replaceText(
                     speaker = extra.speaker.trim(),
                     text = body,
                     type = extra.style.toComicBubbleType(),
-                    anchor = extraAnchor
+                    anchor = extraAnchor,
+                    fontScale = extra.fontScale.coerceIn(0.6f, 1.8f),
+                    tailTowardX = extra.tailDirection.tailTowardX,
+                    tailTowardY = extra.tailDirection.tailTowardY
                 )
             }
         }
+    }
+    val cleanMonologue = innerMonologue.trim()
+    if (cleanMonologue.isNotEmpty() && merged.none { it.type == ComicBubbleType.THOUGHT && it.text.trim() == cleanMonologue }) {
+        merged += ComicSpeechBubble(
+            id = "sync_mono_${UUID.randomUUID()}",
+            text = cleanMonologue,
+            type = ComicBubbleType.THOUGHT,
+            anchor = if (bubblePlacement == WebtoonBubblePlacement.TOP) ComicBubbleAnchor.BOTTOM_CENTER else ComicBubbleAnchor.TOP_CENTER,
+            fontScale = 0.94f
+        )
+    }
+    val resolvedSfxRotation = (sfxRotationOverride ?: sfxStylePreset.defaultRotationDeg).coerceIn(-45f, 45f)
+    val resolvedSfxFontScale = (sfxFontScale * sfxStylePreset.defaultFontScale).coerceIn(0.6f, 2.0f)
+    val resolvedSfxStyle = if (sfxStylePreset != WebtoonSfxStylePreset.AUTO || sfxRotationOverride != null) {
+        ComicSfxStyle(
+            font = sfxStylePreset.font,
+            rotation = resolvedSfxRotation,
+            outlineScale = sfxStylePreset.outlineScale
+        )
+    } else {
+        null
+    }
+    val resolvedSfxCaptionStyle = if (sfxStylePreset.fillHex.isNotBlank()) {
+        ComicCaptionStyle(
+            fillHex = sfxStylePreset.fillHex,
+            outlineHex = "#FFFFFF",
+            glowColorHex = sfxStylePreset.glowHex,
+            glowRadiusScale = if (sfxStylePreset.glowHex.isNotBlank()) 0.35f else 0f,
+            strokeScale = sfxStylePreset.outlineScale
+        )
+    } else {
+        null
     }
     parseWebtoonSfxList(sfxText).forEachIndexed { idx, sfx ->
         if (merged.none { it.type == ComicBubbleType.SFX && it.text.trim() == sfx }) {
@@ -110,7 +160,10 @@ private fun ComicPanel.replaceText(
                 id = "sync_sfx_${UUID.randomUUID()}",
                 text = sfx,
                 type = ComicBubbleType.SFX,
-                anchor = if (idx % 2 == 0) ComicBubbleAnchor.TOP_RIGHT else ComicBubbleAnchor.BOTTOM_RIGHT
+                anchor = if (idx % 2 == 0) ComicBubbleAnchor.TOP_RIGHT else ComicBubbleAnchor.BOTTOM_RIGHT,
+                fontScale = resolvedSfxFontScale,
+                sfxStyle = resolvedSfxStyle,
+                captionStyle = resolvedSfxCaptionStyle
             )
         }
     }
@@ -187,7 +240,13 @@ data class ComicShotReport(
         bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
         sfxText: String = "",
         extraBubbles: List<WebtoonExtraBubble> = emptyList(),
-        bubblePlacement: WebtoonBubblePlacement = WebtoonBubblePlacement.BOTTOM
+        bubblePlacement: WebtoonBubblePlacement = WebtoonBubblePlacement.BOTTOM,
+        innerMonologue: String = "",
+        sfxStylePreset: WebtoonSfxStylePreset = WebtoonSfxStylePreset.AUTO,
+        sfxRotationOverride: Float? = null,
+        sfxFontScale: Float = 1.0f,
+        primaryBubbleFontScale: Float = 1.0f,
+        primaryBubbleTailDirection: WebtoonBubbleTailDirection = WebtoonBubbleTailDirection.AUTO
     ): ComicPanel {
         val draft = when (field) {
             SyncField.CAST -> {
@@ -202,7 +261,13 @@ data class ComicShotReport(
                     bubbleStyle = bubbleStyle,
                     sfxText = sfxText,
                     extraBubbles = extraBubbles,
-                    bubblePlacement = bubblePlacement
+                    bubblePlacement = bubblePlacement,
+                    innerMonologue = innerMonologue,
+                    sfxStylePreset = sfxStylePreset,
+                    sfxRotationOverride = sfxRotationOverride,
+                    sfxFontScale = sfxFontScale,
+                    primaryBubbleFontScale = primaryBubbleFontScale,
+                    primaryBubbleTailDirection = primaryBubbleTailDirection
                 )
             )
         }
@@ -276,7 +341,13 @@ suspend fun DramaRepository.syncComicShot(expected: ComicChapter, report: ComicS
                         bubbleStyle = shotSettings?.bubbleStyle ?: WebtoonBubbleStyle.STANDARD,
                         sfxText = shotSettings?.sfxText.orEmpty(),
                         extraBubbles = shotSettings?.extraBubbles.orEmpty(),
-                        bubblePlacement = shotSettings?.bubblePlacement ?: WebtoonBubblePlacement.BOTTOM
+                        bubblePlacement = shotSettings?.bubblePlacement ?: WebtoonBubblePlacement.BOTTOM,
+                        innerMonologue = shotSettings?.innerMonologue.orEmpty(),
+                        sfxStylePreset = shotSettings?.sfxStylePreset ?: WebtoonSfxStylePreset.AUTO,
+                        sfxRotationOverride = shotSettings?.sfxRotationOverride,
+                        sfxFontScale = shotSettings?.sfxFontScale ?: 1.0f,
+                        primaryBubbleFontScale = shotSettings?.primaryBubbleFontScale ?: 1.0f,
+                        primaryBubbleTailDirection = shotSettings?.primaryBubbleTailDirection ?: WebtoonBubbleTailDirection.AUTO
                     )
                 )
             }

@@ -3,6 +3,9 @@ import com.huangguo.drama.domain.model.ComicAspectRatio
 
 import com.huangguo.drama.data.ShotCameraAngle
 import com.huangguo.drama.data.TwoShotStaging
+import com.huangguo.drama.data.ShotPovMode
+import com.huangguo.drama.data.ToptoonNegativePreset
+import com.huangguo.drama.data.TwoShotSpatialAnchor
 import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.WebtoonPanelRhythm
@@ -53,10 +56,12 @@ object PromptCompiler {
         customNegativePrompt: String = "",
         characterNegativeAnchors: List<String> = emptyList(),
         worldForbiddenTokens: String = "",
-        lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
+        lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO,
+        negativePreset: ToptoonNegativePreset = ToptoonNegativePreset.NONE
     ): String {
         val base = "畸变手指, 多余肢体, 串脸, 画面模糊, 水印, 字幕, 文字, Logo"
         val extras = buildList {
+            if (negativePreset.negativeTerms.isNotBlank()) add(negativePreset.negativeTerms)
             if (lightingPreset.antiDriftNegativeTokens.isNotBlank()) add(lightingPreset.antiDriftNegativeTokens)
             if (customNegativePrompt.isNotBlank()) add(customNegativePrompt)
             if (worldForbiddenTokens.isNotBlank()) add(worldForbiddenTokens)
@@ -86,7 +91,13 @@ object PromptCompiler {
         panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
         lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO,
         twoShotStaging: TwoShotStaging = TwoShotStaging.NONE,
-        wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT
+        wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
+        characterWardrobeStates: Map<String, WardrobeDishevelment> = emptyMap(),
+        dominantCharacterId: String = "",
+        spatialAnchor: TwoShotSpatialAnchor = TwoShotSpatialAnchor.AUTO,
+        negativePreset: ToptoonNegativePreset = ToptoonNegativePreset.NONE,
+        povMode: ShotPovMode = ShotPovMode.NONE,
+        innerMonologue: String = ""
     ): CompiledShotPrompt {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val prompt = compileChineseDirectorPrompt(
@@ -106,7 +117,12 @@ object PromptCompiler {
             panelRhythm = panelRhythm,
             lightingPreset = lightingPreset,
             twoShotStaging = twoShotStaging,
-            wardrobeState = wardrobeState
+            wardrobeState = wardrobeState,
+            characterWardrobeStates = characterWardrobeStates,
+            dominantCharacterId = dominantCharacterId,
+            spatialAnchor = spatialAnchor,
+            povMode = povMode,
+            innerMonologue = innerMonologue
         )
         val charNegatives = collectCharacterNegativeAnchors(activeCharacters, characterProfiles)
         val negativePrompt = compileNegativePrompt(
@@ -114,7 +130,8 @@ object PromptCompiler {
             customNegativePrompt = customNegativePrompt,
             characterNegativeAnchors = charNegatives,
             worldForbiddenTokens = visualStandards?.worldForbiddenTokens.orEmpty(),
-            lightingPreset = lightingPreset
+            lightingPreset = lightingPreset,
+            negativePreset = negativePreset
         )
         return CompiledShotPrompt(
             prompt = prompt,
@@ -382,7 +399,13 @@ object PromptCompiler {
         panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
         lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO,
         twoShotStaging: TwoShotStaging = TwoShotStaging.NONE,
-        wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT
+        wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
+        characterWardrobeStates: Map<String, WardrobeDishevelment> = emptyMap(),
+        dominantCharacterId: String = "",
+        spatialAnchor: TwoShotSpatialAnchor = TwoShotSpatialAnchor.AUTO,
+        negativePreset: ToptoonNegativePreset = ToptoonNegativePreset.NONE,
+        povMode: ShotPovMode = ShotPovMode.NONE,
+        innerMonologue: String = ""
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val primaryCharacters = activeCharacters.filter { it.roleTier != CharacterRoleTier.MINOR }
@@ -393,11 +416,13 @@ object PromptCompiler {
         val angleTag = if (cameraAngle != ShotCameraAngle.EYE_LEVEL) "，${cameraAngle.label}" else ""
         val rhythmTag = if (panelRhythm != WebtoonPanelRhythm.STANDARD) "，${panelRhythm.label}" else ""
         parts += "漫画单格，${aspect.displayName}，${shot.scale.label}构图$angleTag$rhythmTag，主体清晰，画面层次分明"
+        val hasPerCharWardrobe = characterWardrobeStates.isNotEmpty()
         val directionNotes = buildList {
             if (cameraAngle.promptDirective.isNotBlank()) add(cameraAngle.promptDirective)
+            if (povMode.promptDirective.isNotBlank()) add(povMode.promptDirective)
             if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
             if (twoShotStaging.promptDirective.isNotBlank()) add(twoShotStaging.promptDirective)
-            if (wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
+            if (!hasPerCharWardrobe && wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
         }
         if (directionNotes.isNotEmpty()) {
             parts += "机位与条漫导演约束：${directionNotes.joinToString("；")}"
@@ -418,20 +443,31 @@ object PromptCompiler {
                 append("，叙事旁白氛围：")
                 append(narrationContext.take(MAX_NARRATION_CONTEXT_CHARS))
             }
+            val monologueContext = innerMonologue.trim()
+            if (monologueContext.isNotBlank()) {
+                append("，角色内心独白情绪：")
+                append(monologueContext.take(MAX_NARRATION_CONTEXT_CHARS))
+            }
         }
         parts += subject
 
+        val slotLabelsByCharId = resolveTwoShotSlotLabels(primaryCharacters, dominantCharacterId, spatialAnchor, twoShotStaging)
         if (activeCharacters.isNotEmpty()) {
             val charEntries = mutableListOf<String>()
             for (char in primaryCharacters) {
                 val variant = lookupVariant(char, resolvedCharacterVariants)
                 val profile = lookupProfile(char, characterProfiles)
                 val suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant, resolvedContinuity)
+                val perCharWardrobe = characterWardrobeStates[char.id]
+                    ?: characterWardrobeStates[char.id.trim()]
+                    ?: if (hasPerCharWardrobe) null else null
                 charEntries += buildCharacterChineseAnchor(
                     char = char,
                     suppressWardrobe = suppressWardrobe,
                     resolvedVariant = variant,
-                    profile = profile
+                    profile = profile,
+                    slotLabel = slotLabelsByCharId[char.id].orEmpty(),
+                    perCharacterWardrobe = perCharWardrobe
                 )
             }
             for (minor in minorCharacters) {
@@ -441,7 +477,12 @@ object PromptCompiler {
         }
 
         if (primaryCharacters.size >= 2) {
-            parts += buildMultiCharacterIdentityLockChinese(primaryCharacters)
+            parts += buildMultiCharacterIdentityLockChinese(
+                characters = primaryCharacters,
+                dominantCharacterId = dominantCharacterId,
+                spatialAnchor = spatialAnchor,
+                twoShotStaging = twoShotStaging
+            )
         }
 
         if (isShotReverseShot(shot, primaryCharacters)) {
@@ -514,6 +555,7 @@ object PromptCompiler {
 
         val charNegatives = collectCharacterNegativeAnchors(primaryCharacters, characterProfiles)
         val combinedNegativeExtras = buildList {
+            if (negativePreset.negativeTerms.isNotBlank()) add(negativePreset.negativeTerms)
             if (lightingPreset.antiDriftNegativeTokens.isNotBlank()) add(lightingPreset.antiDriftNegativeTokens)
             if (customNegativePrompt.isNotBlank()) add(customNegativePrompt)
             visualStandards?.worldForbiddenTokens?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -574,7 +616,12 @@ object PromptCompiler {
         panelRhythm: WebtoonPanelRhythm = WebtoonPanelRhythm.STANDARD,
         lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO,
         twoShotStaging: TwoShotStaging = TwoShotStaging.NONE,
-        wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT
+        wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
+        characterWardrobeStates: Map<String, WardrobeDishevelment> = emptyMap(),
+        dominantCharacterId: String = "",
+        spatialAnchor: TwoShotSpatialAnchor = TwoShotSpatialAnchor.AUTO,
+        povMode: ShotPovMode = ShotPovMode.NONE,
+        innerMonologue: String = ""
     ): String {
         val sections = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
@@ -597,19 +644,28 @@ object PromptCompiler {
                 append("，叙事旁白氛围：")
                 append(narrationContext.take(MAX_NARRATION_CONTEXT_CHARS))
             }
+            val monologueContext = innerMonologue.trim()
+            if (monologueContext.isNotBlank()) {
+                append("，角色内心独白情绪：")
+                append(monologueContext.take(MAX_NARRATION_CONTEXT_CHARS))
+            }
         }
         sections += "【主体画面】$subjectContent"
 
+        val slotLabelsByCharId = resolveTwoShotSlotLabels(primaryCharacters, dominantCharacterId, spatialAnchor, twoShotStaging)
         val characterContent = if (characters.isNotEmpty()) {
             val entries = mutableListOf<String>()
             for (char in primaryCharacters) {
                 val variant = lookupVariant(char, resolvedCharacterVariants)
                 val profile = lookupProfile(char, characterProfiles)
+                val perCharWardrobe = characterWardrobeStates[char.id] ?: characterWardrobeStates[char.id.trim()]
                 entries += buildCharacterChineseAnchor(
                     char = char,
                     suppressWardrobe = shouldSuppressWardrobe(char, continuityDirectives, variant, resolvedContinuity),
                     resolvedVariant = variant,
-                    profile = profile
+                    profile = profile,
+                    slotLabel = slotLabelsByCharId[char.id].orEmpty(),
+                    perCharacterWardrobe = perCharWardrobe
                 )
             }
             for (minor in minorCharacters) {
@@ -622,7 +678,12 @@ object PromptCompiler {
         sections += "【角色一致性锁定】$characterContent"
 
         if (primaryCharacters.size >= 2) {
-            sections += buildMultiCharacterIdentityLockChinese(primaryCharacters)
+            sections += buildMultiCharacterIdentityLockChinese(
+                characters = primaryCharacters,
+                dominantCharacterId = dominantCharacterId,
+                spatialAnchor = spatialAnchor,
+                twoShotStaging = twoShotStaging
+            )
         }
 
         if (isShotReverseShot(shot, primaryCharacters)) {
@@ -680,11 +741,13 @@ object PromptCompiler {
         val rhythmSuffix = if (panelRhythm != WebtoonPanelRhythm.STANDARD) "，条漫格高：${panelRhythm.label}" else ""
         sections += "【景别与画幅】${shot.scale.label}$angleSuffix$rhythmSuffix，画幅${ratio}"
 
+        val hasPerCharWardrobe = characterWardrobeStates.isNotEmpty()
         val directionDirectives = buildList {
             if (cameraAngle.promptDirective.isNotBlank()) add(cameraAngle.promptDirective)
+            if (povMode.promptDirective.isNotBlank()) add(povMode.promptDirective)
             if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
             if (twoShotStaging.promptDirective.isNotBlank()) add(twoShotStaging.promptDirective)
-            if (wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
+            if (!hasPerCharWardrobe && wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
         }
         if (directionDirectives.isNotEmpty()) {
             sections += "【机位角度与条漫节奏】${directionDirectives.joinToString("；")}"
@@ -733,8 +796,13 @@ object PromptCompiler {
         char: CharacterAsset,
         suppressWardrobe: Boolean = false,
         resolvedVariant: ResolvedCharacterVariant? = null,
-        profile: CharacterContinuityProfile? = null
+        profile: CharacterContinuityProfile? = null,
+        slotLabel: String = "",
+        perCharacterWardrobe: WardrobeDishevelment? = null
     ): String = buildString {
+        if (slotLabel.isNotBlank()) {
+            append("[$slotLabel] ")
+        }
         append(char.name.trim().ifBlank { "未命名角色" })
         if (char.roleTag.isNotBlank()) {
             append("（")
@@ -784,8 +852,71 @@ object PromptCompiler {
                 append(vfxColor)
             }
         }
+        if (perCharacterWardrobe != null) {
+            if (perCharacterWardrobe == WardrobeDishevelment.NEAT) {
+                append("，个人仪态：衣着穿戴整洁完好无散乱")
+            } else if (perCharacterWardrobe.promptDirective.isNotBlank()) {
+                append("，个人仪态：")
+                append(perCharacterWardrobe.promptDirective)
+            }
+        }
     }
 
-    private fun buildMultiCharacterIdentityLockChinese(characters: List<CharacterAsset>): String =
-        "【多角色同框身份锁定】本镜头共${characters.size}名角色同框，严格区分各自面部特征与着装，禁止串脸或特征融合。"
+    private fun resolveEffectiveSpatialAnchor(
+        spatialAnchor: TwoShotSpatialAnchor,
+        twoShotStaging: TwoShotStaging
+    ): TwoShotSpatialAnchor {
+        if (spatialAnchor != TwoShotSpatialAnchor.AUTO) return spatialAnchor
+        return when (twoShotStaging) {
+            TwoShotStaging.OVER_DOMINANT -> TwoShotSpatialAnchor.DOMINANT_TOP_RECEPTIVE_BOTTOM
+            TwoShotStaging.BACK_HUG -> TwoShotSpatialAnchor.DOMINANT_BACK_RECEPTIVE_FRONT
+            TwoShotStaging.WALL_PIN,
+            TwoShotStaging.FACE_TO_FACE_CLOSE -> TwoShotSpatialAnchor.DOMINANT_LEFT_RECEPTIVE_RIGHT
+            TwoShotStaging.NONE -> TwoShotSpatialAnchor.AUTO
+        }
+    }
+
+    private fun resolveTwoShotSlotLabels(
+        primaryCharacters: List<CharacterAsset>,
+        dominantCharacterId: String,
+        spatialAnchor: TwoShotSpatialAnchor,
+        twoShotStaging: TwoShotStaging
+    ): Map<String, String> {
+        if (primaryCharacters.size < 2) return emptyMap()
+        val effectiveAnchor = resolveEffectiveSpatialAnchor(spatialAnchor, twoShotStaging)
+        val cleanDominantId = dominantCharacterId.trim()
+        val dominant = primaryCharacters.firstOrNull { it.id == cleanDominantId } ?: primaryCharacters[0]
+        val receptive = primaryCharacters.firstOrNull { it.id != dominant.id } ?: primaryCharacters[1]
+        val dominantLabel = if (effectiveAnchor != TwoShotSpatialAnchor.AUTO) {
+            "主体A·${effectiveAnchor.dominantSlotDirective}"
+        } else {
+            "主体A·左侧/主位"
+        }
+        val receptiveLabel = if (effectiveAnchor != TwoShotSpatialAnchor.AUTO) {
+            "主体B·${effectiveAnchor.receptiveSlotDirective}"
+        } else {
+            "主体B·右侧/客位"
+        }
+        return mapOf(dominant.id to dominantLabel, receptive.id to receptiveLabel)
+    }
+
+    private fun buildMultiCharacterIdentityLockChinese(
+        characters: List<CharacterAsset>,
+        dominantCharacterId: String = "",
+        spatialAnchor: TwoShotSpatialAnchor = TwoShotSpatialAnchor.AUTO,
+        twoShotStaging: TwoShotStaging = TwoShotStaging.NONE
+    ): String {
+        val effectiveAnchor = resolveEffectiveSpatialAnchor(spatialAnchor, twoShotStaging)
+        val cleanDominantId = dominantCharacterId.trim()
+        val dominant = characters.firstOrNull { it.id == cleanDominantId } ?: characters.first()
+        val receptive = characters.firstOrNull { it.id != dominant.id } ?: characters.last()
+        val domName = dominant.name.trim().ifBlank { "主体A" }
+        val recName = receptive.name.trim().ifBlank { "主体B" }
+        val spatialClause = if (effectiveAnchor != TwoShotSpatialAnchor.AUTO) {
+            "主客位空间槽位锁定：主体A「$domName」固定在${effectiveAnchor.dominantSlotDirective}，主体B「$recName」固定在${effectiveAnchor.receptiveSlotDirective}；"
+        } else {
+            "主客位属性隔离：主体A「$domName」与主体B「$recName」分属独立画面区域；"
+        }
+        return "【多角色同框身份锁定】本镜头共${characters.size}名角色同框，${spatialClause}严格隔离各自发色、发型、瞳色、服饰与体型比例，禁止串脸、发色互换、服饰串色或肢体融合。"
+    }
 }
