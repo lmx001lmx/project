@@ -56,7 +56,7 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
     var showRelDialog by remember(projectId) { mutableStateOf(false) }
 
     LaunchedEffect(projectId) {
-        loadState().onSuccess { scriptState = it }
+        loadState(projectId).onSuccess { scriptState = it }
     }
 
     Surface(
@@ -106,7 +106,7 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
                     ) {
                         val updater = wave8Actions.onUpdateTensionArcPreset ?: return@ChipButton
                         scope.launch {
-                            updater(preset).onSuccess { updated ->
+                            updater(projectId, preset).onSuccess { updated ->
                                 scriptState = updated
                                 onStatus("已切换拆镜张力阶梯：${preset.label}")
                             }
@@ -135,7 +135,7 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
             onUpsert = { card ->
                 val fn = wave8Actions.onUpsertRelationshipCard ?: return@WebtoonRelationshipCardsDialog
                 scope.launch {
-                    fn(card).onSuccess { next ->
+                    fn(projectId, card).onSuccess { next ->
                         scriptState = scriptState.copy(relationships = next)
                         onStatus("已保存跨章关系卡：${card.characterAName} × ${card.characterBName}")
                     }
@@ -144,7 +144,7 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
             onDelete = { cardId ->
                 val fn = wave8Actions.onDeleteRelationshipCard ?: return@WebtoonRelationshipCardsDialog
                 scope.launch {
-                    fn(cardId).onSuccess { next ->
+                    fn(projectId, cardId).onSuccess { next ->
                         scriptState = scriptState.copy(relationships = next)
                         onStatus("已删除关系状态卡")
                     }

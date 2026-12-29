@@ -238,16 +238,16 @@ fun buildStudioWave8Actions(
     onExpandShotToSlowMotion = { shotId, beatCount ->
         withContext(Dispatchers.IO) { repo.expandShotToSlowMotionBeats(shotId, beatCount) }
     },
-    onLoadWebtoonScriptState = {
+    onLoadWebtoonScriptState = { projectId ->
         runCatchingCancellable { repo.getProjectWebtoonScriptState(projectId) }
     },
-    onUpdateTensionArcPreset = { preset ->
+    onUpdateTensionArcPreset = { projectId, preset ->
         runCatchingCancellable { repo.updateProjectTensionArcPreset(projectId, preset) }
     },
-    onUpsertRelationshipCard = { card ->
+    onUpsertRelationshipCard = { projectId, card ->
         runCatchingCancellable { repo.upsertWebtoonRelationshipCard(projectId, card) }
     },
-    onDeleteRelationshipCard = { cardId ->
+    onDeleteRelationshipCard = { projectId, cardId ->
         runCatchingCancellable { repo.deleteWebtoonRelationshipCard(projectId, cardId) }
     },
 )
