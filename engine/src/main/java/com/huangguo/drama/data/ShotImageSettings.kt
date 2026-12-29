@@ -455,15 +455,23 @@ suspend fun DramaRepository.selectShotDirection(
  */
 internal suspend fun DramaRepository.autoPopulateShotDirectionSettings(
     shots: List<StoryboardShot>,
-    projectVisualStyle: String
+    projectVisualStyle: String,
+    extraBubblesByShotId: Map<String, List<WebtoonExtraBubble>> = emptyMap()
 ) = withContext(Dispatchers.IO) {
     val defaultSettings = ShotImageSettings()
     for (shot in shots) {
         val manifest = File(imageSettingsDir(shot), "settings.json")
         if (manifest.exists()) continue
         val inferred = ShotDirectionAutoTagger.inferForShot(shot, projectVisualStyle)
-        if (inferred != defaultSettings) {
-            runCatching { writeShotImageSettings(shot, inferred) }
+        val extraBubbles = extraBubblesByShotId[shot.id].orEmpty()
+            .filter { it.text.isNotBlank() }
+        val merged = if (extraBubbles.isNotEmpty()) {
+            inferred.copy(extraBubbles = extraBubbles)
+        } else {
+            inferred
+        }
+        if (merged != defaultSettings) {
+            runCatching { writeShotImageSettings(shot, merged) }
         }
     }
 }

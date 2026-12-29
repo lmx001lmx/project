@@ -14,6 +14,7 @@ import com.huangguo.drama.data.remote.ChapterScriptMode
 import com.huangguo.drama.data.remote.NovelSourcePassage
 import kotlinx.serialization.encodeToString
 import com.huangguo.drama.data.remote.ScriptGenerationOutput
+import com.huangguo.drama.data.remote.NovelSegments
 import com.huangguo.drama.domain.NovelChapterParser
 import com.huangguo.drama.domain.NovelCharacterNameExtractor
 import com.huangguo.drama.domain.NovelFidelityChecker
@@ -339,7 +340,7 @@ internal suspend fun DramaRepository.splitEpisodeInHalfImpl(
         title = "${baseTitle}(上)",
         synopsis = firstHalf.trim().take(120),
         storyMemorySummary = firstHalf.trim().takeLast(240),
-        hookEnding = firstHalf.trim().takeLast(60),
+        hookEnding = NovelSegments.extractCliffhangerHook(firstHalf),
         sourceNovelText = firstHalf,
         exportedComicPath = "",
         exportedAt = 0L
@@ -351,7 +352,7 @@ internal suspend fun DramaRepository.splitEpisodeInHalfImpl(
         title = "${baseTitle}(下)",
         synopsis = secondHalf.trim().take(120),
         storyMemorySummary = secondHalf.trim().takeLast(240),
-        hookEnding = secondHalf.trim().takeLast(60),
+        hookEnding = NovelSegments.extractCliffhangerHook(secondHalf),
         sourceNovelText = secondHalf
     )
 
@@ -624,6 +625,13 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
     appendScript(project, existingSummaries, normalizedEpisodes, normalizedShots, chars, existingScenes,
         newCharactersToInsert, newScenesToInsert, recentEpisodes)
     checkpointCommit.markCommitted()
+    runCatching {
+        autoPopulateShotDirectionSettings(
+            shots = normalizedShots,
+            projectVisualStyle = project.visualStyle,
+            extraBubblesByShotId = rawResult.shotExtraBubblesByShotId
+        )
+    }
     return rawResult.copy(episodes = normalizedEpisodes, shots = normalizedShots)
 }
 
@@ -739,6 +747,13 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
     appendScript(project, episodeSummaries, normalizedEpisodes, normalizedShots, characters, scenes,
         newCharactersToInsert, newScenesToInsert, previousEpisodes, previousShots)
     checkpointCommit.markCommitted()
+    runCatching {
+        autoPopulateShotDirectionSettings(
+            shots = normalizedShots,
+            projectVisualStyle = project.visualStyle,
+            extraBubblesByShotId = continuation.shotExtraBubblesByShotId
+        )
+    }
     primaryNewEpisode
 }
 
@@ -1244,7 +1259,13 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         return emptyList()
     }
     checkpointCommit.markCommitted()
-    runCatching { autoPopulateShotDirectionSettings(committedShots, project.visualStyle) }
+    runCatching {
+        autoPopulateShotDirectionSettings(
+            shots = committedShots,
+            projectVisualStyle = project.visualStyle,
+            extraBubblesByShotId = bundle.shotExtraBubblesByShotId
+        )
+    }
     if (!bundle.usedRemoteLlm) {
         adaptationFallbacks.putBounded(episode.id, bundle.note.ifBlank { "本章使用本地拆解" })
     } else {
@@ -2150,17 +2171,11 @@ internal fun DramaRepository.extractOfflineScenesFromNovel(
 }
 
 internal fun DramaRepository.splitTextAtParagraphMidpoint(rawText: String): Pair<String, String> {
-    val mid = rawText.length / 2
     val first = rawText.indexOfFirst { !it.isWhitespace() }
     val last = rawText.indexOfLast { !it.isWhitespace() }
-    if (first >= last) return rawText to ""
-    fun nearest(regex: Regex) = regex.findAll(rawText).map { it.range.last + 1 }
-        .filter { it > first && it <= last }.minByOrNull { kotlin.math.abs(it - mid) }
-    var cut = nearest(Regex("""[\r\n]+""")) ?: nearest(Regex("""[。！？!?；;][”」』"]?"""))
-        ?: mid.coerceIn(first + 1, last)
-    if (rawText[cut - 1].isHighSurrogate()) cut++
+    if (first < 0 || first >= last) return rawText to ""
+    val cut = NovelSegments.findSmartEpisodeSplitCut(rawText).coerceIn(first + 1, rawText.length)
     return rawText.substring(0, cut) to rawText.substring(cut)
-
 }
 
 internal fun DramaRepository.mergeNonBlankText(primary: String, secondary: String): String {

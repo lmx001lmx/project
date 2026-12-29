@@ -1,12 +1,89 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.domain.NovelQuotes
+import kotlin.math.abs
+
+internal enum class ChunkPacingTier {
+    TRANSITION,
+    STANDARD,
+    HIGH_TENSION
+}
 
 /** Keep offsets in the original string. Nested speech belongs to the outer speaker. */
 internal object NovelSegments {
     private const val stops = "。！？；.!?;…"
 
+    private val TENSION_CUES_REGEX = Regex(
+        "吻|唇|贴近|喘|呼吸|心跳|锁骨|纤腰|搂住|指尖|拥抱|怀里|壁咚|低语|耳畔|耳边|" +
+            "潮红|绯红|颤抖|微湿|失神|压在|俯身|跨坐|床单|衣领|解扣|拉扯|对峙|泪|" +
+            "崩溃|窒息|暧昧|滚烫|炽热|轻咬|抱紧|脸红|发烫|低喘|喉结|抵在|退无可退|四目相对"
+    )
+
+    private val TRANSITION_CUES_REGEX = Regex(
+        "次日|第二天|翌日|几天后|一周后|回到家|上班|通勤|吃过饭|收拾|整理|" +
+            "路上|坐车|地铁|办公室|会议|日常|平静|照常|一如往常|转眼|时间过得|清晨|午后"
+    )
+
+    private val SCENE_TRANSITION_START_REGEX = Regex(
+        "^\\s*(?:次日|第二天|翌日|当晚|夜幕|傍晚|清晨|午后|几天后|一周后|半小时后|片刻后|" +
+            "回到|来到|推开门|走出|离开|转身|另一边|与此同时|不知过了多久|窗外)"
+    )
+
+    private val SCENE_DIVIDER_REGEX = Regex("^[\\s\\-*=·•~—]{3,}$")
+
+    private val CLIFFHANGER_END_REGEX = Regex(
+        "(?:……|…|[！？!?]|突然|就在这时|门开了|停住了|僵住|愣住|一滞|呼吸一顿|没说完|话音未落)[”」』\"\\s]*$"
+    )
+
+    private val EMOTION_PUNCT_REGEX = Regex("[！？!?…]+")
+
     fun quotes(text: String): List<IntRange> = NovelQuotes.scan(text).ranges
+
+    /**
+     * 评估段落的条漫节奏权重：
+     * - 暧昧/亲密/情绪高潮段加权（最高 1.85x），分配更多慢镜头微动作分镜；
+     * - 纯过渡/日常铺垫段降权（最低 0.65x），压缩成少数快切格。
+     */
+    fun pacingWeight(chunk: String): Double {
+        if (chunk.isBlank()) return 1.0
+        val tensionHits = TENSION_CUES_REGEX.findAll(chunk).count()
+        val transitionHits = TRANSITION_CUES_REGEX.findAll(chunk).count()
+        val quoteCount = quotes(chunk).size
+        val emotionPunctHits = EMOTION_PUNCT_REGEX.findAll(chunk).count()
+
+        if (tensionHits >= 2 || (tensionHits >= 1 && (quoteCount >= 2 || emotionPunctHits >= 2))) {
+            val tensionBoost = (tensionHits * 0.16).coerceAtMost(0.55)
+            val dialogueBoost = if (quoteCount >= 3) 0.15 else if (quoteCount >= 1) 0.06 else 0.0
+            val punctBoost = if (emotionPunctHits >= 3) 0.15 else if (emotionPunctHits >= 1) 0.05 else 0.0
+            return (1.10 + tensionBoost + dialogueBoost + punctBoost).coerceIn(1.15, 1.85)
+        }
+        if (tensionHits == 0 && quoteCount <= 1 && transitionHits >= 1) {
+            val compression = (transitionHits * 0.12).coerceAtMost(0.35)
+            return (0.95 - compression).coerceIn(0.65, 0.85)
+        }
+        return 1.0
+    }
+
+    fun classifyPacing(chunk: String): ChunkPacingTier {
+        val weight = pacingWeight(chunk)
+        return when {
+            weight >= 1.25 -> ChunkPacingTier.HIGH_TENSION
+            weight <= 0.85 -> ChunkPacingTier.TRANSITION
+            else -> ChunkPacingTier.STANDARD
+        }
+    }
+
+    private fun isHighTensionParagraph(paragraph: String): Boolean {
+        if (paragraph.isBlank()) return false
+        return TENSION_CUES_REGEX.containsMatchIn(paragraph) ||
+            EMOTION_PUNCT_REGEX.findAll(paragraph).count() >= 2
+    }
+
+    private fun isShortDialogueParagraph(paragraph: String): Boolean {
+        val trimmed = paragraph.trim()
+        if (trimmed.isEmpty() || trimmed.length > 90) return false
+        return quotes(trimmed).isNotEmpty()
+    }
 
     // Delimiters and inter-paragraph whitespace stay with their source slice.
     fun units(text: String, paragraphsOnly: Boolean = false): List<String> = buildList {
@@ -59,7 +136,14 @@ internal object NovelSegments {
             else if (keepWhitespace && current.isNotEmpty()) return
             current.clear()
         }
+        val softSceneFlushThreshold = (limit * 7) / 10
         for (paragraph in units(if (keepWhitespace) text else text.trim(), paragraphsOnly = true)) {
+            val trimmedPara = paragraph.trim()
+            if (current.length >= softSceneFlushThreshold &&
+                (SCENE_DIVIDER_REGEX.matches(trimmedPara) || SCENE_TRANSITION_START_REGEX.containsMatchIn(trimmedPara))
+            ) {
+                flush()
+            }
             val parts = if (paragraph.trimEnd().length <= limit) listOf(paragraph) else units(paragraph)
             for (part in parts) {
                 if (current.length + part.trimEnd().length > limit) flush()
@@ -82,17 +166,137 @@ internal object NovelSegments {
         flush()
     }
 
-    fun shotTargets(chunks: List<String>, total: Int): List<Int> {
+    fun shotTargets(
+        chunks: List<String>,
+        total: Int,
+        weightByTension: Boolean = true
+    ): List<Int> {
         require(total >= chunks.size) { "正文需分 ${chunks.size} 段，请将分镜目标提高到至少 ${chunks.size} 镜，或先拆成多章" }
-        val length = chunks.sumOf { it.length.toLong() }
-        var consumed = 0L
+        val weights = chunks.map { chunk ->
+            val baseLen = chunk.length.coerceAtLeast(1).toDouble()
+            if (weightByTension) baseLen * pacingWeight(chunk) else baseLen
+        }
+        val totalWeight = weights.sum().coerceAtLeast(1.0)
+        val extraPool = total - chunks.size
+        var consumed = 0.0
         var assigned = 0
-        return chunks.map { chunk ->
-            consumed += chunk.length
-            val cumulative = ((total - chunks.size) * consumed / length).toInt()
+        return weights.mapIndexed { idx, w ->
+            consumed += w
+            val cumulative = if (idx == weights.lastIndex) {
+                extraPool
+            } else {
+                ((extraPool * consumed) / totalWeight).toInt().coerceIn(assigned, extraPool)
+            }
             val target = 1 + cumulative - assigned
             assigned = cumulative
             target
         }
+    }
+
+    /**
+     * 寻找更符合条漫节奏的拆章切点：
+     * 优先落在空行/场景分割线、时空跳转处或卡点留白句之后；
+     * 尽量避免在亲密互动戏或连续双人对白正中间腰斩。
+     */
+    fun findSmartEpisodeSplitCut(rawText: String): Int {
+        val mid = rawText.length / 2
+        val first = rawText.indexOfFirst { !it.isWhitespace() }
+        val last = rawText.indexOfLast { !it.isWhitespace() }
+        if (first < 0 || first >= last) return rawText.length
+
+        val breakMatches = Regex("""[\r\n]+""").findAll(rawText)
+            .map { it.range.first to (it.range.last + 1) }
+            .filter { (_, end) -> end > first && end <= last }
+            .toList()
+
+        if (breakMatches.isNotEmpty()) {
+            val windowMin = (rawText.length * 0.28).toInt().coerceAtLeast(first + 1)
+            val windowMax = (rawText.length * 0.72).toInt().coerceAtMost(last)
+            val windowCandidates = breakMatches.filter { (_, end) -> end in windowMin..windowMax }
+            val candidates = windowCandidates.ifEmpty { breakMatches }
+
+            val best = candidates.maxByOrNull { (sepStart, cut) ->
+                val separator = rawText.substring(sepStart, cut)
+                val prevStart = rawText.lastIndexOf('\n', (sepStart - 1).coerceAtLeast(0))
+                    .let { if (it < 0) 0 else it + 1 }
+                val prevPara = rawText.substring(prevStart, sepStart).trim()
+                val nextEnd = rawText.indexOf('\n', cut).let { if (it < 0) rawText.length else it }
+                val nextPara = rawText.substring(cut, nextEnd).trim()
+
+                var score = 0.0
+                if (separator.count { it == '\n' } >= 2 || SCENE_DIVIDER_REGEX.matches(prevPara) || SCENE_DIVIDER_REGEX.matches(nextPara)) {
+                    score += 5.0
+                }
+                if (SCENE_TRANSITION_START_REGEX.containsMatchIn(nextPara)) {
+                    score += 4.0
+                }
+                if (CLIFFHANGER_END_REGEX.containsMatchIn(prevPara)) {
+                    score += 2.8
+                }
+                val prevTense = isHighTensionParagraph(prevPara)
+                val nextTense = isHighTensionParagraph(nextPara)
+                if (prevTense && nextTense) {
+                    // 避免在亲密/高潮戏正中腰斩
+                    score -= 6.0
+                }
+                if (isShortDialogueParagraph(prevPara) && isShortDialogueParagraph(nextPara)) {
+                    // 避免在双人连续短对白交锋中腰斩
+                    score -= 4.5
+                }
+                // 保持上下话篇幅大致均衡
+                score -= (abs(cut - mid).toDouble() / rawText.length.coerceAtLeast(1)) * 4.0
+                score
+            }
+            if (best != null) {
+                var cut = best.second
+                if (cut > 0 && cut < rawText.length && rawText[cut - 1].isHighSurrogate()) cut++
+                return cut
+            }
+        }
+
+        val sentenceCut = Regex("""[。！？!?；;][”」』"]?""").findAll(rawText)
+            .map { it.range.last + 1 }
+            .filter { it > first && it <= last }
+            .minByOrNull { abs(it - mid) }
+        var cut = sentenceCut ?: mid.coerceIn(first + 1, last)
+        if (cut > 0 && cut < rawText.length && rawText[cut - 1].isHighSurrogate()) cut++
+        return cut
+    }
+
+    /**
+     * 从半章结尾提取完整句子的章末卡点余韵，避免 takeLast(60) 截断半句话。
+     */
+    fun extractCliffhangerHook(text: String, maxChars: Int = 60): String {
+        val lastParagraph = text.trim()
+            .split(Regex("""[\r\n]+"""))
+            .map { it.trim() }
+            .lastOrNull { it.isNotEmpty() && !SCENE_DIVIDER_REGEX.matches(it) }
+            .orEmpty()
+        if (lastParagraph.isEmpty()) return ""
+        if (lastParagraph.length <= maxChars) return lastParagraph
+
+        val sentences = units(lastParagraph).map { it.trim() }.filter { it.isNotEmpty() }
+        if (sentences.isNotEmpty()) {
+            val tail = StringBuilder()
+            for (sentence in sentences.asReversed()) {
+                if (tail.isEmpty()) {
+                    tail.append(sentence)
+                } else if (sentence.length + tail.length <= maxChars) {
+                    tail.insert(0, sentence)
+                } else {
+                    break
+                }
+            }
+            val result = tail.toString().trim()
+            if (result.length <= maxChars) return result
+            val clauseStart = result.length - maxChars
+            val commaIdx = result.indexOfAny(charArrayOf('，', ',', '、', '；', ';', '—'), clauseStart)
+            return if (commaIdx in clauseStart until result.length - 4) {
+                result.substring(commaIdx + 1).trim()
+            } else {
+                result.takeLast(maxChars).trim()
+            }
+        }
+        return lastParagraph.takeLast(maxChars).trim()
     }
 }
