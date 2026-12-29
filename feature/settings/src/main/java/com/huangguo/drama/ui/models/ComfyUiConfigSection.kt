@@ -43,6 +43,7 @@ import com.huangguo.drama.domain.model.ComfyUiConditionSource
 import com.huangguo.drama.domain.model.ComfyUiConfig
 import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
 import com.huangguo.drama.domain.model.ComfyUiLoraEntry
+import com.huangguo.drama.domain.model.ComfyUiRegionalMode
 import com.huangguo.drama.domain.model.ComfyUiSeedMode
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.Dispatchers
@@ -745,6 +746,166 @@ internal fun ComfyUiConfigSection(
                 colors = hubFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+
+        // ControlNet #2（多路叠加，如 Depth + Lineart）
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("启用第二路 ControlNet（Depth / Lineart 叠加）", modifier = Modifier.weight(1f), color = HuangguoColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Switch(
+                checked = config.secondaryControlNet.enabled,
+                onCheckedChange = { onChange(config.copy(secondaryControlNet = config.secondaryControlNet.copy(enabled = it))) }
+            )
+        }
+        if (config.secondaryControlNet.enabled) {
+            val secCnStrength = rememberFloatConfigDraft(draftMemory, "comfy.cn2.strength", config.secondaryControlNet.strength)
+            OutlinedTextField(
+                value = config.secondaryControlNet.modelName,
+                onValueChange = { onChange(config.copy(secondaryControlNet = config.secondaryControlNet.copy(modelName = it))) },
+                label = { Text("第二路模型文件名（如 controlnet-depth-sdxl.safetensors）") },
+                singleLine = true,
+                colors = hubFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ComfyUiControlNetPreprocessor.entries.forEach { prep ->
+                    val active = config.secondaryControlNet.preprocessor == prep
+                    Text(
+                        text = prep.label,
+                        color = if (active) Color.White else HuangguoColors.TextSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                            .clickable { onChange(config.copy(secondaryControlNet = config.secondaryControlNet.copy(preprocessor = prep))) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = secCnStrength.text,
+                onValueChange = { raw ->
+                    secCnStrength.updateFromUser(raw, 0f, 2f) {
+                        onChange(config.copy(secondaryControlNet = config.secondaryControlNet.copy(strength = it)))
+                    }
+                },
+                label = { Text("第二路控制强度") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                colors = hubFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // 双人分域提示词 & 独立 IP-Adapter Mask
+        Text("双人分域提示词 / 独立 Mask（防串脸）", color = HuangguoColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ComfyUiRegionalMode.entries.forEach { mode ->
+                val active = config.regional.mode == mode
+                Text(
+                    text = mode.label,
+                    color = if (active) Color.White else HuangguoColors.TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SurfaceElevated)
+                        .clickable { onChange(config.copy(regional = config.regional.copy(mode = mode))) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+        if (config.regional.mode != ComfyUiRegionalMode.OFF) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("为双人参考图绑定独立 attn_mask", modifier = Modifier.weight(1f), color = HuangguoColors.TextSecondary, fontSize = 11.5.sp)
+                Switch(
+                    checked = config.regional.bindPerCharacterIpAdapter,
+                    onCheckedChange = { onChange(config.copy(regional = config.regional.copy(bindPerCharacterIpAdapter = it))) }
+                )
+            }
+        }
+
+        // Impact Pack FaceDetailer / HandDetailer 自动检测精修
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("启用自动检测精修 Face / HandDetailer", modifier = Modifier.weight(1f), color = HuangguoColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Switch(
+                checked = config.detailer.enabled,
+                onCheckedChange = { onChange(config.copy(detailer = config.detailer.copy(enabled = it))) }
+            )
+        }
+        if (config.detailer.enabled) {
+            val faceDenoiseText = rememberFloatConfigDraft(draftMemory, "comfy.det.faceDenoise", config.detailer.faceDenoise)
+            val handDenoiseText = rememberFloatConfigDraft(draftMemory, "comfy.det.handDenoise", config.detailer.handDenoise)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("修脸/眼神（FaceDetailer）", modifier = Modifier.weight(1f), color = HuangguoColors.TextSecondary, fontSize = 11.5.sp)
+                Switch(
+                    checked = config.detailer.faceEnabled,
+                    onCheckedChange = { onChange(config.copy(detailer = config.detailer.copy(faceEnabled = it))) }
+                )
+            }
+            if (config.detailer.faceEnabled) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = config.detailer.faceDetectorModel,
+                        onValueChange = { onChange(config.copy(detailer = config.detailer.copy(faceDetectorModel = it))) },
+                        label = { Text("脸部检测模型") },
+                        singleLine = true,
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(2f)
+                    )
+                    OutlinedTextField(
+                        value = faceDenoiseText.text,
+                        onValueChange = { raw ->
+                            faceDenoiseText.updateFromUser(raw, 0.1f, 0.8f) {
+                                onChange(config.copy(detailer = config.detailer.copy(faceDenoise = it)))
+                            }
+                        },
+                        label = { Text("重绘") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("修手/指节（HandDetailer）", modifier = Modifier.weight(1f), color = HuangguoColors.TextSecondary, fontSize = 11.5.sp)
+                Switch(
+                    checked = config.detailer.handEnabled,
+                    onCheckedChange = { onChange(config.copy(detailer = config.detailer.copy(handEnabled = it))) }
+                )
+            }
+            if (config.detailer.handEnabled) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = config.detailer.handDetectorModel,
+                        onValueChange = { onChange(config.copy(detailer = config.detailer.copy(handDetectorModel = it))) },
+                        label = { Text("手部检测模型") },
+                        singleLine = true,
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(2f)
+                    )
+                    OutlinedTextField(
+                        value = handDenoiseText.text,
+                        onValueChange = { raw ->
+                            handDenoiseText.updateFromUser(raw, 0.1f, 0.8f) {
+                                onChange(config.copy(detailer = config.detailer.copy(handDenoise = it)))
+                            }
+                        },
+                        label = { Text("重绘") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        colors = hubFieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
     }
 

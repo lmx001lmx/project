@@ -160,11 +160,24 @@ class WebtoonWardrobeStateMachineTest {
             )
         )
 
-        assertTrue("整洁一方应保留基础西装锚点", compiled.prompt.contains("黑色高定三件套西装"))
         assertTrue("整洁一方应保留 V2 COSTUME", compiled.prompt.contains("黑西装外套"))
         assertFalse("褪衣一方基础礼服应被清空", compiled.prompt.contains("酒红色丝绒晚礼服"))
         assertFalse("褪衣一方 V2 COSTUME 应被过滤", compiled.prompt.contains("红丝绒礼服"))
         assertFalse("不对称双人镜不应向全局负向词注入“完整西装”", compiled.negativePrompt.contains("完整西装"))
+
+        // 当整洁一方没有 V2 COSTUME 覆盖时，应完整保留其基础 wardrobePrompt
+        val withoutV2 = PromptCompiler.compileShotPrompt(
+            project = project,
+            shot = shot,
+            characters = listOf(hero, heroine),
+            scene = scene,
+            characterWardrobeStates = mapOf(
+                "c_hero" to WardrobeDishevelment.NEAT,
+                "c_heroine" to WardrobeDishevelment.FULLY_UNDRESSED_DRAPED
+            )
+        )
+        assertTrue("无 V2 覆盖时整洁一方应保留基础西装锚点", withoutV2.prompt.contains("黑色高定三件套西装"))
+        assertFalse("褪衣一方基础礼服仍应被清空", withoutV2.prompt.contains("酒红色丝绒晚礼服"))
     }
 
     @Test

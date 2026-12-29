@@ -518,12 +518,20 @@ fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel): ComicP
         lightingKey = merge(lightingKey, expected.lightingKey, draft.lightingKey),
         accentColorHint = merge(accentColorHint, expected.accentColorHint, draft.accentColorHint),
         effects = merge(effects, expected.effects, draft.effects),
-        bubbles = merge(bubbles, expected.bubbles, draft.bubbles)
+        bubbles = merge(bubbles, expected.bubbles, draft.bubbles),
+        gutterTransition = merge(gutterTransition, expected.gutterTransition, draft.gutterTransition),
+        gutterHeightMultiplier = merge(gutterHeightMultiplier, expected.gutterHeightMultiplier, draft.gutterHeightMultiplier),
+        compositeLayout = merge(compositeLayout, expected.compositeLayout, draft.compositeLayout),
+        secondaryImagePath = merge(secondaryImagePath, expected.secondaryImagePath, draft.secondaryImagePath)
     )
     return if (merged.visualPrompt != visualPrompt || merged.cameraAngle != cameraAngle ||
         merged.characterNames != characterNames || merged.aspect != aspect ||
         merged.lightingKey != lightingKey || merged.accentColorHint != accentColorHint) merged.invalidateDrawing()
-    else if (merged.effects != effects || merged.bubbles != bubbles) merged.copy(renderedPath = "") else merged
+    else if (merged.effects != effects || merged.bubbles != bubbles ||
+        merged.gutterTransition != gutterTransition ||
+        merged.gutterHeightMultiplier != gutterHeightMultiplier ||
+        merged.compositeLayout != compositeLayout ||
+        merged.secondaryImagePath != secondaryImagePath) merged.copy(renderedPath = "") else merged
 }
 
 @Serializable

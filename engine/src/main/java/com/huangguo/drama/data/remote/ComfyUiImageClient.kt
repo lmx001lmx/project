@@ -28,13 +28,18 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
-/** Optional coroutine context carrying panel metadata and typed reference bindings for ComfyUI. */
+/** Optional coroutine context carrying panel metadata, typed reference bindings, and dual-character regional hints for ComfyUI. */
 class ComfyUiPanelContext(
     val panelIndex: Int = 0,
     val characterNames: List<String> = emptyList(),
     val bindings: List<com.huangguo.drama.comic.ComicImageBinding> = emptyList(),
     val filenamePrefix: String = "huangguo_comic",
-    val styleSnapshot: com.huangguo.drama.comic.ComicStyleSnapshot? = null
+    val styleSnapshot: com.huangguo.drama.comic.ComicStyleSnapshot? = null,
+    val regionalSubjectAPrompt: String = "",
+    val regionalSubjectBPrompt: String = "",
+    val regionalModeOverride: com.huangguo.drama.domain.model.ComfyUiRegionalMode? = null,
+    val regionalCharacterAImagePath: String? = null,
+    val regionalCharacterBImagePath: String? = null
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ComfyUiPanelContext>
 }

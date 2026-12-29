@@ -6,6 +6,7 @@ import com.huangguo.drama.domain.model.ComfyUiConditionSource
 import com.huangguo.drama.domain.model.ComfyUiConfig
 import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
 import com.huangguo.drama.domain.model.ComfyUiLoraEntry
+import com.huangguo.drama.domain.model.ComfyUiRegionalMode
 import com.huangguo.drama.domain.model.ComfyUiSeedMode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -73,7 +74,12 @@ data class ComfyUiPromptRequest(
     val styleIpAdapterWeightOverride: Float? = null,
     val originalImageName: String? = null,
     val maskImageName: String? = null,
-    val denoise: Double? = null
+    val denoise: Double? = null,
+    val regionalSubjectAPrompt: String = "",
+    val regionalSubjectBPrompt: String = "",
+    val regionalCharacterAIpImageName: String? = null,
+    val regionalCharacterBIpImageName: String? = null,
+    val forceRegionalMode: ComfyUiRegionalMode? = null
 )
 
 data class ComfyUiCompiledWorkflow(
@@ -537,7 +543,133 @@ object ComfyUiWorkflowBuilder {
             }
         }
 
-        // Optional ControlNet
+        // Dual-character Regional Prompting (ConditioningSetMask + FeatherMask + ConditioningCombine)
+        val effectiveRegionalMode = request.forceRegionalMode ?: config.regional.mode
+        var regionalMaskALink: JsonElement? = null
+        var regionalMaskBLink: JsonElement? = null
+        val hasRegionalPrompts = effectiveRegionalMode != ComfyUiRegionalMode.OFF &&
+            request.regionalSubjectAPrompt.isNotBlank() &&
+            request.regionalSubjectBPrompt.isNotBlank()
+        val hasRegionalIpImgs = effectiveRegionalMode != ComfyUiRegionalMode.OFF &&
+            config.regional.bindPerCharacterIpAdapter &&
+            !request.regionalCharacterAIpImageName.isNullOrBlank() &&
+            !request.regionalCharacterBIpImageName.isNullOrBlank()
+        if (hasRegionalPrompts || hasRegionalIpImgs) {
+            val splitRatio = config.regional.splitRatio.finiteCoerceIn(0.25f, 0.75f, 0.5f)
+            val feather = config.regional.featherPx.coerceIn(0, 256)
+            val bgId = idGen.next()
+            nodes[bgId] = MutableNode(
+                "SolidMask",
+                linkedMapOf("value" to JsonPrimitive(0.0), "width" to JsonPrimitive(width), "height" to JsonPrimitive(height))
+            )
+            val spec = when (effectiveRegionalMode) {
+                ComfyUiRegionalMode.LEFT_RIGHT -> {
+                    val splitW = ((width * splitRatio).roundToInt() / 8 * 8).coerceIn(64, width - 64)
+                    SplitRegionSpec(splitW, height, splitW, 0, width - splitW, height, feather, 0, feather, 0)
+                }
+                ComfyUiRegionalMode.TOP_BOTTOM -> {
+                    val splitH = ((height * splitRatio).roundToInt() / 8 * 8).coerceIn(64, height - 64)
+                    SplitRegionSpec(width, splitH, 0, splitH, width, height - splitH, 0, feather, 0, feather)
+                }
+                ComfyUiRegionalMode.OFF -> SplitRegionSpec(width, height, 0, 0, width, height, 0, 0, 0, 0)
+            }
+            fun buildRegionMask(w: Int, h: Int, x: Int, y: Int, left: Int, top: Int, right: Int, bottom: Int): JsonElement {
+                val fgId = idGen.next()
+                val compId = idGen.next()
+                nodes[fgId] = MutableNode(
+                    "SolidMask",
+                    linkedMapOf("value" to JsonPrimitive(1.0), "width" to JsonPrimitive(w), "height" to JsonPrimitive(h))
+                )
+                nodes[compId] = MutableNode(
+                    "MaskComposite",
+                    linkedMapOf(
+                        "destination" to link(bgId, 0),
+                        "source" to link(fgId, 0),
+                        "x" to JsonPrimitive(x),
+                        "y" to JsonPrimitive(y),
+                        "operation" to JsonPrimitive("add")
+                    )
+                )
+                return if (left > 0 || top > 0 || right > 0 || bottom > 0) {
+                    val featherId = idGen.next()
+                    nodes[featherId] = MutableNode(
+                        "FeatherMask",
+                        linkedMapOf(
+                            "mask" to link(compId, 0),
+                            "left" to JsonPrimitive(left),
+                            "top" to JsonPrimitive(top),
+                            "right" to JsonPrimitive(right),
+                            "bottom" to JsonPrimitive(bottom)
+                        )
+                    )
+                    link(featherId, 0)
+                } else {
+                    link(compId, 0)
+                }
+            }
+            val maskA = buildRegionMask(spec.aw, spec.ah, 0, 0, 0, 0, spec.fRight, spec.fBottom)
+            val maskB = buildRegionMask(spec.bw, spec.bh, spec.bx, spec.by, spec.fLeft, spec.fTop, 0, 0)
+            regionalMaskALink = maskA
+            regionalMaskBLink = maskB
+
+            if (hasRegionalPrompts && roles.samplerNodeId.isNotEmpty()) {
+                val sampler = nodes[roles.samplerNodeId]
+                val basePosLink = sampler?.inputs?.get("positive")
+                val clipLink = resolveClipLink(nodes, roles.positiveNodeId, roles.checkpointNodeId)
+                if (sampler != null && basePosLink != null && clipLink != null) {
+                    val encAId = idGen.next()
+                    val encBId = idGen.next()
+                    val maskCondAId = idGen.next()
+                    val maskCondBId = idGen.next()
+                    val combineABId = idGen.next()
+                    val combineBaseId = idGen.next()
+                    nodes[encAId] = MutableNode(
+                        "CLIPTextEncode",
+                        linkedMapOf("text" to JsonPrimitive(request.regionalSubjectAPrompt.trim()), "clip" to clipLink)
+                    )
+                    nodes[encBId] = MutableNode(
+                        "CLIPTextEncode",
+                        linkedMapOf("text" to JsonPrimitive(request.regionalSubjectBPrompt.trim()), "clip" to clipLink)
+                    )
+                    nodes[maskCondAId] = MutableNode(
+                        "ConditioningSetMask",
+                        linkedMapOf(
+                            "conditioning" to link(encAId, 0),
+                            "mask" to maskA,
+                            "strength" to JsonPrimitive(1.0),
+                            "set_cond_area" to JsonPrimitive("mask bounds")
+                        )
+                    )
+                    nodes[maskCondBId] = MutableNode(
+                        "ConditioningSetMask",
+                        linkedMapOf(
+                            "conditioning" to link(encBId, 0),
+                            "mask" to maskB,
+                            "strength" to JsonPrimitive(1.0),
+                            "set_cond_area" to JsonPrimitive("mask bounds")
+                        )
+                    )
+                    nodes[combineABId] = MutableNode(
+                        "ConditioningCombine",
+                        linkedMapOf("conditioning_1" to link(maskCondAId, 0), "conditioning_2" to link(maskCondBId, 0))
+                    )
+                    nodes[combineBaseId] = MutableNode(
+                        "ConditioningCombine",
+                        linkedMapOf("conditioning_1" to basePosLink, "conditioning_2" to link(combineABId, 0))
+                    )
+                    sampler.inputs["positive"] = link(combineBaseId, 0)
+                    if (roles.hiresSamplerNodeId.isNotEmpty()) {
+                        nodes[roles.hiresSamplerNodeId]?.let { hs -> hs.inputs["positive"] = link(combineBaseId, 0) }
+                    }
+                    appliedFeatures += "Regional(${effectiveRegionalMode.name})"
+                } else {
+                    notices += "已开启双人分域提示词，但当前工作流缺少 CLIP 或采样器 positive 连线，已跳过"
+                }
+            }
+        }
+
+        // Optional ControlNet (primary + optional secondary stacking e.g. Depth + Lineart)
+        var injectedControlNetImageNodeId: String? = null
         if (config.controlNet.enabled) {
             val cnImage = request.controlNetImageName?.trim().orEmpty()
             val existingCn = nodes[roles.controlNetNodeId]
@@ -584,6 +716,7 @@ object ComfyUiWorkflowBuilder {
                         "LoadImage",
                         linkedMapOf("image" to JsonPrimitive(cnImage))
                     )
+                    injectedControlNetImageNodeId = imgId
                     val preproc = config.controlNet.preprocessor
                     val conditionImageLink: JsonElement = if (preproc != ComfyUiControlNetPreprocessor.NONE) {
                         val preId = idGen.next()
@@ -633,6 +766,82 @@ object ComfyUiWorkflowBuilder {
             }
         }
 
+        // Optional Secondary ControlNet (e.g. Depth + Lineart multi-stacking)
+        if (config.secondaryControlNet.enabled) {
+            val sec = config.secondaryControlNet
+            val cnImage = request.controlNetImageName?.trim().orEmpty()
+            when {
+                cnImage.isEmpty() ->
+                    notices += "ControlNet #2 已开启，但当前分格无条件参考图，已跳过"
+                sec.modelName.isBlank() ->
+                    notices += "ControlNet #2 已开启，但未填写模型文件名，已跳过"
+                roles.samplerNodeId.isEmpty() ->
+                    notices += "ControlNet #2 已开启，但当前工作流未找到采样器节点，已跳过"
+                else -> {
+                    val sampler = nodes[roles.samplerNodeId]
+                    val posLink = sampler?.inputs?.get("positive")
+                    val negLink = sampler?.inputs?.get("negative")
+                    if (sampler != null && posLink != null && negLink != null) {
+                        val imgNodeId = injectedControlNetImageNodeId ?: idGen.next().also { newId ->
+                            nodes[newId] = MutableNode("LoadImage", linkedMapOf("image" to JsonPrimitive(cnImage)))
+                            injectedControlNetImageNodeId = newId
+                        }
+                        val secLoaderId = idGen.next()
+                        val secApplyId = idGen.next()
+                        val secStrength = sec.strength.finiteCoerceIn(0f, 2f, 0.55f).toDouble()
+                        val (secStart, secEnd) = orderedRange(sec.startPercent, sec.endPercent, 0f, 0.75f)
+                        nodes[secLoaderId] = MutableNode(
+                            "ControlNetLoader",
+                            linkedMapOf("control_net_name" to JsonPrimitive(sec.modelName.trim()))
+                        )
+                        val secPreproc = sec.preprocessor
+                        val secCondImgLink: JsonElement = if (secPreproc != ComfyUiControlNetPreprocessor.NONE) {
+                            val preId = idGen.next()
+                            val preInputs = linkedMapOf<String, JsonElement>("image" to link(imgNodeId, 0))
+                            if (secPreproc == ComfyUiControlNetPreprocessor.CANNY) {
+                                preInputs["low_threshold"] = JsonPrimitive(0.35)
+                                preInputs["high_threshold"] = JsonPrimitive(0.75)
+                            } else {
+                                val preRes = ((minOf(width, height).coerceIn(512, 1024) + 32) / 64 * 64).coerceIn(512, 1024)
+                                preInputs["resolution"] = JsonPrimitive(preRes)
+                            }
+                            nodes[preId] = MutableNode(secPreproc.nodeClass, preInputs)
+                            link(preId, 0)
+                        } else {
+                            link(imgNodeId, 0)
+                        }
+                        nodes[secApplyId] = MutableNode(
+                            "ControlNetApplyAdvanced",
+                            linkedMapOf(
+                                "positive" to posLink,
+                                "negative" to negLink,
+                                "control_net" to link(secLoaderId, 0),
+                                "image" to secCondImgLink,
+                                "strength" to JsonPrimitive(secStrength),
+                                "start_percent" to JsonPrimitive(secStart.toDouble()),
+                                "end_percent" to JsonPrimitive(secEnd.toDouble())
+                            )
+                        )
+                        sampler.inputs["positive"] = link(secApplyId, 0)
+                        sampler.inputs["negative"] = link(secApplyId, 1)
+                        if (roles.hiresSamplerNodeId.isNotEmpty()) {
+                            nodes[roles.hiresSamplerNodeId]?.let { hs ->
+                                hs.inputs["positive"] = link(secApplyId, 0)
+                                hs.inputs["negative"] = link(secApplyId, 1)
+                            }
+                        }
+                        appliedFeatures += if (secPreproc != ComfyUiControlNetPreprocessor.NONE) {
+                            "ControlNet2(${secPreproc.nodeClass})"
+                        } else {
+                            "ControlNet2"
+                        }
+                    } else {
+                        notices += "ControlNet #2 已开启，但当前工作流缺少正反向条件连线，已跳过"
+                    }
+                }
+            }
+        }
+
         // Optional IP-Adapter (supports independent STYLE vs identity/scene/continuity paths)
         if (config.ipAdapter.enabled) {
             val maxIp = config.ipAdapter.maxImages.coerceIn(0, 8)
@@ -643,6 +852,7 @@ object ComfyUiWorkflowBuilder {
             val identityImages = explicitIdentityImages.filterNot { it in styleImages }.take((maxIp - styleImages.size).coerceAtLeast(0))
             val hasSplitInput = config.ipAdapter.splitStyleAndIdentity && (styleImages.isNotEmpty() || identityImages.isNotEmpty())
             val ipImages = if (hasSplitInput) (styleImages + identityImages) else combinedFallback.take(maxIp)
+            var sharedIpaLoaderLink: JsonElement? = null
             val existingIpa = nodes[roles.ipAdapterNodeId]
             val ipWeight = config.ipAdapter.weight.finiteCoerceIn(0f, 2f, 0.7f).toDouble()
             val (ipStart, ipEnd) = orderedRange(config.ipAdapter.startAt, config.ipAdapter.endAt, 0f, 1f)
@@ -667,7 +877,7 @@ object ComfyUiWorkflowBuilder {
                 return imageLink
             }
 
-            if (ipImages.isEmpty()) {
+            if (ipImages.isEmpty() && !hasRegionalIpImgs) {
                 notices += if (config.ipAdapter.maxImages <= 0) {
                     "IP-Adapter 已开启，但参考图上限为 0，已跳过"
                 } else {
@@ -713,6 +923,7 @@ object ComfyUiWorkflowBuilder {
                     )
                     var currentModelLink = link(loaderId, 0)
                     val ipadapterLink = link(loaderId, 1)
+                    sharedIpaLoaderLink = ipadapterLink
                     if (hasSplitInput) {
                         val parts = mutableListOf<String>()
                         if (styleImages.isNotEmpty()) {
@@ -761,7 +972,7 @@ object ComfyUiWorkflowBuilder {
                             parts += "id=${identityImages.size}"
                         }
                         appliedFeatures += "IP-Adapter(${parts.joinToString(",")})"
-                    } else {
+                    } else if (ipImages.isNotEmpty()) {
                         val ipaId = idGen.next()
                         nodes[ipaId] = MutableNode(
                             "IPAdapterAdvanced",
@@ -779,6 +990,51 @@ object ComfyUiWorkflowBuilder {
                         )
                         currentModelLink = link(ipaId, 0)
                         appliedFeatures += "IP-Adapter(${ipImages.size})"
+                    }
+                    // Optional per-character masked IP-Adapter (attn_mask prevents face/hair bleed in two-shots)
+                    val regMaskA = regionalMaskALink
+                    val regMaskB = regionalMaskBLink
+                    val regIpaLoader = sharedIpaLoaderLink
+                    if (hasRegionalIpImgs && regMaskA != null && regMaskB != null && regIpaLoader != null) {
+                        val charW = config.regional.perCharacterIpWeight.finiteCoerceIn(0f, 2f, 0.72f).toDouble()
+                        val charImgAId = idGen.next()
+                        val charImgBId = idGen.next()
+                        val ipaAId = idGen.next()
+                        val ipaBId = idGen.next()
+                        nodes[charImgAId] = MutableNode("LoadImage", linkedMapOf("image" to JsonPrimitive(request.regionalCharacterAIpImageName!!.trim())))
+                        nodes[charImgBId] = MutableNode("LoadImage", linkedMapOf("image" to JsonPrimitive(request.regionalCharacterBIpImageName!!.trim())))
+                        nodes[ipaAId] = MutableNode(
+                            "IPAdapterAdvanced",
+                            linkedMapOf(
+                                "model" to currentModelLink,
+                                "ipadapter" to regIpaLoader,
+                                "image" to link(charImgAId, 0),
+                                "attn_mask" to regMaskA,
+                                "weight" to JsonPrimitive(charW),
+                                "weight_type" to JsonPrimitive("linear"),
+                                "combine_embeds" to JsonPrimitive(combineEmbeds),
+                                "start_at" to JsonPrimitive(0.0),
+                                "end_at" to JsonPrimitive(1.0),
+                                "embeds_scaling" to JsonPrimitive(embedsScaling)
+                            )
+                        )
+                        nodes[ipaBId] = MutableNode(
+                            "IPAdapterAdvanced",
+                            linkedMapOf(
+                                "model" to link(ipaAId, 0),
+                                "ipadapter" to regIpaLoader,
+                                "image" to link(charImgBId, 0),
+                                "attn_mask" to regMaskB,
+                                "weight" to JsonPrimitive(charW),
+                                "weight_type" to JsonPrimitive("linear"),
+                                "combine_embeds" to JsonPrimitive(combineEmbeds),
+                                "start_at" to JsonPrimitive(0.0),
+                                "end_at" to JsonPrimitive(1.0),
+                                "embeds_scaling" to JsonPrimitive(embedsScaling)
+                            )
+                        )
+                        currentModelLink = link(ipaBId, 0)
+                        appliedFeatures += "MaskedIPA(2)"
                     }
                     sampler.inputs["model"] = currentModelLink
                     if (roles.hiresSamplerNodeId.isNotEmpty()) {
@@ -913,6 +1169,99 @@ object ComfyUiWorkflowBuilder {
             }
         }
 
+        // Optional automatic FaceDetailer / HandDetailer (ComfyUI Impact Pack)
+        if (config.detailer.enabled && (config.detailer.faceEnabled || config.detailer.handEnabled)) {
+            val saveNode = nodes[roles.saveImageNodeId]
+            val primarySampler = nodes[roles.samplerNodeId]
+            val modelLink = primarySampler?.inputs?.get("model")
+                ?: roles.checkpointNodeId.takeIf(String::isNotEmpty)?.let { link(it, 0) }
+            val posLink = primarySampler?.inputs?.get("positive")
+                ?: roles.positiveNodeId.takeIf(String::isNotEmpty)?.let { link(it, 0) }
+            val negLink = primarySampler?.inputs?.get("negative")
+                ?: roles.negativeNodeId.takeIf(String::isNotEmpty)?.let { link(it, 0) }
+            val vaeLink = resolveVaeLink(nodes, roles.checkpointNodeId)
+            val clipLink = resolveClipLink(nodes, roles.positiveNodeId, roles.checkpointNodeId)
+            val initialImgLink = saveNode?.inputs?.get("images")
+            if (saveNode == null || initialImgLink == null || modelLink == null || posLink == null ||
+                negLink == null || vaeLink == null || clipLink == null
+            ) {
+                notices += "已开启 FaceDetailer/HandDetailer，但工作流缺少 SaveImage 或 model/clip/vae/conditioning 连线，已跳过"
+            } else {
+                var currentImgLink: JsonElement = initialImgLink
+                val bboxThr = config.detailer.bboxThreshold.finiteCoerceIn(0.1f, 0.95f, 0.5f).toDouble()
+                val cropFactor = config.detailer.cropFactor.finiteCoerceIn(1.2f, 4.0f, 2.0f).toDouble()
+                val samplerName = config.samplerName.trim().ifBlank { "euler_ancestral" }
+                val schedulerName = config.scheduler.trim().ifBlank { "karras" }
+
+                fun attachDetailer(detectorModel: String, denoise: Float, steps: Int, guideSize: Int, label: String) {
+                    val detId = idGen.next()
+                    val detailerId = idGen.next()
+                    nodes[detId] = MutableNode(
+                        "UltralyticsDetectorProvider",
+                        linkedMapOf("model_name" to JsonPrimitive(detectorModel.trim()))
+                    )
+                    nodes[detailerId] = MutableNode(
+                        "FaceDetailer",
+                        linkedMapOf(
+                            "image" to currentImgLink,
+                            "model" to modelLink,
+                            "clip" to clipLink,
+                            "vae" to vaeLink,
+                            "positive" to posLink,
+                            "negative" to negLink,
+                            "bbox_detector" to link(detId, 0),
+                            "guide_size" to JsonPrimitive(guideSize.coerceIn(256, 1024)),
+                            "guide_size_for" to JsonPrimitive(true),
+                            "max_size" to JsonPrimitive(1024),
+                            "seed" to JsonPrimitive(effectiveSeed),
+                            "steps" to JsonPrimitive(steps.coerceIn(5, 60)),
+                            "cfg" to JsonPrimitive(safeCfg),
+                            "sampler_name" to JsonPrimitive(samplerName),
+                            "scheduler" to JsonPrimitive(schedulerName),
+                            "denoise" to JsonPrimitive(denoise.finiteCoerceIn(0.1f, 0.8f, 0.35f).toDouble()),
+                            "feather" to JsonPrimitive(5),
+                            "noise_mask" to JsonPrimitive(true),
+                            "force_inpaint" to JsonPrimitive(true),
+                            "bbox_threshold" to JsonPrimitive(bboxThr),
+                            "bbox_dilation" to JsonPrimitive(10),
+                            "bbox_crop_factor" to JsonPrimitive(cropFactor),
+                            "sam_detection_hint" to JsonPrimitive("center-1"),
+                            "sam_dilation" to JsonPrimitive(0),
+                            "sam_threshold" to JsonPrimitive(0.93),
+                            "sam_bbox_expansion" to JsonPrimitive(0),
+                            "sam_mask_hint_threshold" to JsonPrimitive(0.7),
+                            "sam_mask_hint_use_negative" to JsonPrimitive("False"),
+                            "drop_size" to JsonPrimitive(10),
+                            "wildcard" to JsonPrimitive(""),
+                            "cycle" to JsonPrimitive(1)
+                        )
+                    )
+                    currentImgLink = link(detailerId, 0)
+                    appliedFeatures += label
+                }
+
+                if (config.detailer.faceEnabled && config.detailer.faceDetectorModel.isNotBlank()) {
+                    attachDetailer(
+                        detectorModel = config.detailer.faceDetectorModel,
+                        denoise = config.detailer.faceDenoise,
+                        steps = config.detailer.faceSteps,
+                        guideSize = config.detailer.faceGuideSize,
+                        label = "FaceDetailer"
+                    )
+                }
+                if (config.detailer.handEnabled && config.detailer.handDetectorModel.isNotBlank()) {
+                    attachDetailer(
+                        detectorModel = config.detailer.handDetectorModel,
+                        denoise = config.detailer.handDenoise,
+                        steps = config.detailer.handSteps,
+                        guideSize = config.detailer.handGuideSize,
+                        label = "HandDetailer"
+                    )
+                }
+                saveNode.inputs["images"] = currentImgLink
+            }
+        }
+
         val finalGraph = buildJsonObject {
             nodes.forEach { (id, node) ->
                 put(id, buildJsonObject {
@@ -934,6 +1283,12 @@ object ComfyUiWorkflowBuilder {
     }
 
     private data class MutableNode(val classType: String, val inputs: LinkedHashMap<String, JsonElement>)
+
+    private data class SplitRegionSpec(
+        val aw: Int, val ah: Int,
+        val bx: Int, val by: Int, val bw: Int, val bh: Int,
+        val fRight: Int, val fBottom: Int, val fLeft: Int, val fTop: Int
+    )
 
     private data class ResolvedRoles(
         val checkpointNodeId: String = "",
@@ -1069,6 +1424,16 @@ object ComfyUiWorkflowBuilder {
             }
         }
         return replacedTokens
+    }
+
+    private fun resolveClipLink(nodes: Map<String, MutableNode>, positiveNodeId: String, checkpointNodeId: String): JsonElement? {
+        nodes[positiveNodeId]?.inputs?.get("clip")?.takeIf {
+            val targetId = linkedNodeId(it)
+            targetId != null && targetId in nodes
+        }?.let { return it }
+        if (checkpointNodeId.isEmpty()) return null
+        val ckptNode = nodes[checkpointNodeId] ?: return null
+        return if (ckptNode.classType == "UNETLoader") null else link(checkpointNodeId, 1)
     }
 
     private fun resolveVaeLink(nodes: Map<String, MutableNode>, checkpointNodeId: String): JsonElement? {

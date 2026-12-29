@@ -971,11 +971,14 @@ class ImageGenerationService(
             }
         }
 
-        val controlNetName = if (config.comfyUi.controlNet.enabled) {
+        val controlNetName = if (config.comfyUi.controlNet.enabled || config.comfyUi.secondaryControlNet.enabled) {
             controlNetImagePath?.trim()?.takeIf(String::isNotEmpty)?.let { uploadRef(it) }
                 ?: ComfyUiWorkflowBuilder.selectControlNetReferencePath(effectiveBindings, config.comfyUi.controlNet.source)
                     ?.let { uploadRef(it) }
         } else null
+
+        val regionalCharAName = panelCtx?.regionalCharacterAImagePath?.trim()?.takeIf(String::isNotEmpty)?.let { uploadRef(it) }
+        val regionalCharBName = panelCtx?.regionalCharacterBImagePath?.trim()?.takeIf(String::isNotEmpty)?.let { uploadRef(it) }
 
         val (ipAdapterStyleNames, ipAdapterIdentityNames) = if (config.comfyUi.ipAdapter.enabled) {
             val (rawStyle, rawIdentity) = ComfyUiWorkflowBuilder.splitIpAdapterReferencePaths(
@@ -1048,7 +1051,12 @@ class ImageGenerationService(
                 styleIpAdapterWeightOverride = styleSnap?.styleWeight?.takeIf { styleSnap.name.isNotBlank() || styleSnap.prompt.isNotBlank() },
                 originalImageName = origName,
                 maskImageName = maskName,
-                denoise = denoise
+                denoise = denoise,
+                regionalSubjectAPrompt = panelCtx?.regionalSubjectAPrompt.orEmpty(),
+                regionalSubjectBPrompt = panelCtx?.regionalSubjectBPrompt.orEmpty(),
+                regionalCharacterAIpImageName = regionalCharAName,
+                regionalCharacterBIpImageName = regionalCharBName,
+                forceRegionalMode = panelCtx?.regionalModeOverride
             )
         )
         if (requireInpaint && "Inpaint" !in compiled.appliedFeatures) {

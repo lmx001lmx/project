@@ -81,6 +81,52 @@ data class ComfyUiHiresFixConfig(
     val upscalerModel: String = "Latent (nearest-exact)"
 )
 
+/** 第二路 ControlNet（如 Depth + Lineart / SoftEdge + OpenPose 叠加），增强双人亲密交叠层次。 */
+@Serializable
+data class ComfyUiSecondaryControlNetConfig(
+    val enabled: Boolean = false,
+    val modelName: String = "",
+    val strength: Float = 0.55f,
+    val startPercent: Float = 0f,
+    val endPercent: Float = 0.75f,
+    val preprocessor: ComfyUiControlNetPreprocessor = ComfyUiControlNetPreprocessor.DEPTH
+)
+
+/** 双人分域提示词与独立 Mask IP-Adapter 空间模式。 */
+@Serializable
+enum class ComfyUiRegionalMode(val label: String) {
+    OFF("关闭"),
+    LEFT_RIGHT("左右分域对峙"),
+    TOP_BOTTOM("上下位压迫")
+}
+
+@Serializable
+data class ComfyUiRegionalConfig(
+    val mode: ComfyUiRegionalMode = ComfyUiRegionalMode.OFF,
+    val splitRatio: Float = 0.5f,
+    val featherPx: Int = 64,
+    val bindPerCharacterIpAdapter: Boolean = true,
+    val perCharacterIpWeight: Float = 0.72f
+)
+
+/** ComfyUI Impact Pack 自动检测局部精修（FaceDetailer / HandDetailer）。 */
+@Serializable
+data class ComfyUiDetailerConfig(
+    val enabled: Boolean = false,
+    val faceEnabled: Boolean = true,
+    val faceDetectorModel: String = "bbox/face_yolov8m.pt",
+    val faceDenoise: Float = 0.35f,
+    val faceSteps: Int = 20,
+    val faceGuideSize: Int = 512,
+    val handEnabled: Boolean = false,
+    val handDetectorModel: String = "bbox/hand_yolov8n.pt",
+    val handDenoise: Float = 0.40f,
+    val handSteps: Int = 20,
+    val handGuideSize: Int = 512,
+    val cropFactor: Float = 2.0f,
+    val bboxThreshold: Float = 0.5f
+)
+
 @Serializable
 data class ComfyUiWorkflowOverrides(
     val positiveNodeId: String = "",
@@ -108,8 +154,11 @@ data class ComfyUiConfig(
     val seedMode: ComfyUiSeedMode = ComfyUiSeedMode.LOCKED,
     val loras: List<ComfyUiLoraEntry> = emptyList(),
     val controlNet: ComfyUiControlNetConfig = ComfyUiControlNetConfig(),
+    val secondaryControlNet: ComfyUiSecondaryControlNetConfig = ComfyUiSecondaryControlNetConfig(),
     val ipAdapter: ComfyUiIpAdapterConfig = ComfyUiIpAdapterConfig(),
+    val regional: ComfyUiRegionalConfig = ComfyUiRegionalConfig(),
     val hiresFix: ComfyUiHiresFixConfig = ComfyUiHiresFixConfig(),
+    val detailer: ComfyUiDetailerConfig = ComfyUiDetailerConfig(),
     val overrides: ComfyUiWorkflowOverrides = ComfyUiWorkflowOverrides(),
     val pollIntervalMs: Long = 1000L,
     val maxPollAttempts: Int = 180,
@@ -118,7 +167,7 @@ data class ComfyUiConfig(
 ) {
     fun effectiveReferenceBudget(): Int {
         val base = if (ipAdapter.enabled) ipAdapter.maxImages.coerceIn(0, 8) else referenceBudget.coerceIn(0, 8)
-        return if (controlNet.enabled) maxOf(base, 1) else base
+        return if (controlNet.enabled || secondaryControlNet.enabled) maxOf(base, 1) else base
     }
 
     fun sanitizedCostPerCallCny(): Double =
