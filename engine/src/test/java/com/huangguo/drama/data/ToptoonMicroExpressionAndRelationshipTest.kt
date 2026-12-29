@@ -109,11 +109,11 @@ class ToptoonMicroExpressionAndRelationshipTest {
         val s2 = sampleShot("s2", 2, sceneId = "sc1")
         val settings = mapOf(
             "s1" to ShotImageSettings(
-                spatialAnchor = TwoShotSpatialAnchor.LEFT_DOMINANT_RIGHT_RECEPTIVE,
+                spatialAnchor = TwoShotSpatialAnchor.DOMINANT_LEFT_RECEPTIVE_RIGHT,
                 characterWardrobeStates = mapOf("c_b" to WardrobeDishevelment.DISHEVELED_FLUSHED)
             ),
             "s2" to ShotImageSettings(
-                spatialAnchor = TwoShotSpatialAnchor.RIGHT_DOMINANT_LEFT_RECEPTIVE,
+                spatialAnchor = TwoShotSpatialAnchor.DOMINANT_RIGHT_RECEPTIVE_LEFT,
                 characterWardrobeStates = mapOf("c_b" to WardrobeDishevelment.NEAT)
             )
         )
@@ -122,7 +122,7 @@ class ToptoonMicroExpressionAndRelationshipTest {
         assertTrue(report.issues.any { it.kind == WebtoonRhythmIssueKind.WARDROBE_REGRESSION })
 
         val fixes = WebtoonRhythmAuditor.buildAutoOptimizePatches(listOf(s1, s2), settings)
-        assertEquals(TwoShotSpatialAnchor.LEFT_DOMINANT_RIGHT_RECEPTIVE, fixes["s2"]?.spatialAnchor)
+        assertEquals(TwoShotSpatialAnchor.DOMINANT_LEFT_RECEPTIVE_RIGHT, fixes["s2"]?.spatialAnchor)
     }
 
     @Test

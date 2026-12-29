@@ -767,10 +767,10 @@ object WebtoonRhythmAuditor {
             val curS = settingsByShotId[cur.id] ?: ShotImageSettings()
             val sharedChars = prev.characterIds.toSet().intersect(cur.characterIds.toSet())
             if (sharedChars.size >= 2) {
-                val flipped = (prevS.spatialAnchor == TwoShotSpatialAnchor.LEFT_DOMINANT_RIGHT_RECEPTIVE &&
-                    curS.spatialAnchor == TwoShotSpatialAnchor.RIGHT_DOMINANT_LEFT_RECEPTIVE) ||
-                    (prevS.spatialAnchor == TwoShotSpatialAnchor.RIGHT_DOMINANT_LEFT_RECEPTIVE &&
-                        curS.spatialAnchor == TwoShotSpatialAnchor.LEFT_DOMINANT_RIGHT_RECEPTIVE)
+                val flipped = (prevS.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_LEFT_RECEPTIVE_RIGHT &&
+                    curS.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_RIGHT_RECEPTIVE_LEFT) ||
+                    (prevS.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_RIGHT_RECEPTIVE_LEFT &&
+                        curS.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_LEFT_RECEPTIVE_RIGHT)
                 if (flipped) {
                     issues += WebtoonRhythmIssue(
                         kind = WebtoonRhythmIssueKind.AXIS_FLIP,
@@ -873,10 +873,10 @@ object WebtoonRhythmAuditor {
             val prevS = patches[prev.id] ?: settingsByShotId[prev.id] ?: ShotImageSettings()
             val curS = patches[cur.id] ?: settingsByShotId[cur.id] ?: ShotImageSettings()
             if (prev.characterIds.toSet().intersect(cur.characterIds.toSet()).size >= 2) {
-                val flipped = (prevS.spatialAnchor == TwoShotSpatialAnchor.LEFT_DOMINANT_RIGHT_RECEPTIVE &&
-                    curS.spatialAnchor == TwoShotSpatialAnchor.RIGHT_DOMINANT_LEFT_RECEPTIVE) ||
-                    (prevS.spatialAnchor == TwoShotSpatialAnchor.RIGHT_DOMINANT_LEFT_RECEPTIVE &&
-                        curS.spatialAnchor == TwoShotSpatialAnchor.LEFT_DOMINANT_RIGHT_RECEPTIVE)
+                val flipped = (prevS.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_LEFT_RECEPTIVE_RIGHT &&
+                    curS.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_RIGHT_RECEPTIVE_LEFT) ||
+                    (prevS.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_RIGHT_RECEPTIVE_LEFT &&
+                        curS.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_LEFT_RECEPTIVE_RIGHT)
                 if (flipped) {
                     patches[cur.id] = curS.copy(spatialAnchor = prevS.spatialAnchor)
                 }
