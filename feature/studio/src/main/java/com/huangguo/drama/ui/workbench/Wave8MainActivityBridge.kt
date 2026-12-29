@@ -223,6 +223,12 @@ fun buildStudioWave8Actions(
     onDeletePoseTemplate = { templateId ->
         withContext(Dispatchers.IO) { repo.deleteWebtoonPoseTemplate(templateId) }
     },
+    onBatchRefineShotFaces = { shotIds ->
+        withContext(Dispatchers.IO) { repo.batchRefineShotFaceDetails(shotIds) }
+    },
+    onInsertEmotionBeatAfter = { afterShotId ->
+        withContext(Dispatchers.IO) { repo.insertWebtoonEmotionInsertAfter(afterShotId) }
+    },
 )
 
 /**

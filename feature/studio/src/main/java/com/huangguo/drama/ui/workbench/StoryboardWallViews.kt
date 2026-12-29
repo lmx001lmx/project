@@ -573,7 +573,8 @@ internal fun StoryboardWebtoonPreviewPanel(
     onQuickUpdatePreview: ((WebtoonPanelRhythm?, WebtoonBubblePlacement?) -> Unit)? = null,
     onQuickSwitchCandidate: ((String) -> Unit)? = null,
     onQuickRefineFace: (() -> Unit)? = null,
-    onQuickRegenerate: (() -> Unit)? = null
+    onQuickRegenerate: (() -> Unit)? = null,
+    onQuickInsertEmotionAfter: (() -> Unit)? = null
 ) {
     var localRev by remember(shot.id) { mutableStateOf(0) }
     var showQuickBar by remember(shot.id) { mutableStateOf(false) }
@@ -916,6 +917,9 @@ internal fun StoryboardWebtoonPreviewPanel(
                     }
                     if (onQuickRegenerate != null) {
                         ChipButton(label = "重绘本镜", selected = false) { onQuickRegenerate() }
+                    }
+                    if (onQuickInsertEmotionAfter != null) {
+                        ChipButton(label = "+插情绪特写", selected = false) { onQuickInsertEmotionAfter() }
                     }
                     ChipButton(label = "完整检视", selected = false) { onClick() }
                 }

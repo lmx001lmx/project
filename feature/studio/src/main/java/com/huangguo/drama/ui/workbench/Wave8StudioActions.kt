@@ -79,13 +79,15 @@ data class StudioWave8Actions(
     val onSavePoseTemplate: (suspend (shotId: String, name: String, categoryTag: String) -> Result<WebtoonPoseTemplate>)? = null,
     val onApplyPoseTemplate: (suspend (shotId: String, templateId: String) -> Result<String>)? = null,
     val onDeletePoseTemplate: (suspend (templateId: String) -> Result<Unit>)? = null,
+    val onBatchRefineShotFaces: (suspend (shotIds: Collection<String>) -> Result<Pair<Int, Int>>)? = null,
+    val onInsertEmotionBeatAfter: (suspend (afterShotId: String) -> Result<StoryboardShot>)? = null,
 ) {
 
     /**
      * 诊断辅助：检查当前动作包是否挂载了至少一个非默认（非 noop）的自定义业务回调。
      */
     fun hasAnyCustomHandler(): Boolean =
-        onRepairShotRegion != null || onRestoreKeyframeVersion != null || onGenerateShotCandidates != null || onRefineShotFace != null || onQuickUpdateWebtoonPreview != null || onBatchApplySceneDirection != null || onApplyPoseTemplate != null || continuityV2 != null || onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
+        onRepairShotRegion != null || onRestoreKeyframeVersion != null || onGenerateShotCandidates != null || onRefineShotFace != null || onQuickUpdateWebtoonPreview != null || onBatchApplySceneDirection != null || onApplyPoseTemplate != null || onBatchRefineShotFaces != null || onInsertEmotionBeatAfter != null || continuityV2 != null || onSetChapterImagePrompt != null || shotModels != null || onSaveShotImage != null || onSetChapterLocked != null ||
             onSplitShot !== NOOP_SPLIT_SHOT ||
             onMergeWithNextShot !== NOOP_MERGE_WITH_NEXT_SHOT ||
             onMoveShot !== NOOP_MOVE_SHOT ||

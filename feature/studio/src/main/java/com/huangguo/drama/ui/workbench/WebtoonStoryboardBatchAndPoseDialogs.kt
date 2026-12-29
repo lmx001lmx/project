@@ -47,6 +47,7 @@ import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.data.WebtoonPoseTemplate
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
+import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
@@ -54,6 +55,7 @@ import java.io.File
 internal enum class StoryboardReviewQuickFilter(val label: String) {
     ALL("全部"),
     UNRENDERED("未出图"),
+    FAILED("失败镜"),
     HAS_CANDIDATES("有候选图"),
     CHAINED_I2I("链式图生图"),
     CLOSEUP_EMOTION("特写/情绪格")
@@ -69,6 +71,7 @@ internal fun filterShotsForReview(
     return when (quickFilter) {
         StoryboardReviewQuickFilter.ALL -> byScene
         StoryboardReviewQuickFilter.UNRENDERED -> byScene.filter { it.keyframeLocalPath.isBlank() }
+        StoryboardReviewQuickFilter.FAILED -> byScene.filter { it.status == ShotStatus.FAILED }
         StoryboardReviewQuickFilter.HAS_CANDIDATES -> byScene.filter {
             directions[it.id]?.keyframeHistory.orEmpty().isNotEmpty()
         }
@@ -100,6 +103,7 @@ internal fun StoryboardReviewFilterBar(
     onOpenBatchDirector: () -> Unit
 ) {
     val unrenderedCount = remember(shots) { shots.count { it.keyframeLocalPath.isBlank() } }
+    val failedCount = remember(shots) { shots.count { it.status == ShotStatus.FAILED } }
     val candidatesCount = remember(shots, directions) {
         shots.count { directions[it.id]?.keyframeHistory.orEmpty().isNotEmpty() }
     }
@@ -139,6 +143,12 @@ internal fun StoryboardReviewFilterBar(
                 label = "未出图($unrenderedCount)",
                 selected = activeQuickFilter == StoryboardReviewQuickFilter.UNRENDERED
             ) { onSelectQuickFilter(StoryboardReviewQuickFilter.UNRENDERED) }
+            if (failedCount > 0 || activeQuickFilter == StoryboardReviewQuickFilter.FAILED) {
+                ChipButton(
+                    label = "失败($failedCount)",
+                    selected = activeQuickFilter == StoryboardReviewQuickFilter.FAILED
+                ) { onSelectQuickFilter(StoryboardReviewQuickFilter.FAILED) }
+            }
             ChipButton(
                 label = "有候选($candidatesCount)",
                 selected = activeQuickFilter == StoryboardReviewQuickFilter.HAS_CANDIDATES
@@ -204,7 +214,8 @@ internal fun BatchSceneDirectorDialog(
         aspectRatioOverride: String?,
         chainPreviousKeyframe: Boolean?,
         applyWardrobeProgression: Boolean
-    ) -> Unit
+    ) -> Unit,
+    onBatchRefineFaces: (() -> Unit)? = null
 ) {
     val ordered = remember(targetShots) { targetShots.sortedBy { it.shotIndex } }
     val firstShot = ordered.firstOrNull()
@@ -321,7 +332,15 @@ internal fun BatchSceneDirectorDialog(
             }
         },
         dismissButton = {
-            TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                val renderedCount = ordered.count { it.keyframeLocalPath.isNotBlank() }
+                if (onBatchRefineFaces != null && renderedCount > 0) {
+                    TextButton(enabled = !busy, onClick = onBatchRefineFaces) {
+                        Text("批量修脸($renderedCount)")
+                    }
+                }
+                TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") }
+            }
         }
     )
 }
@@ -390,6 +409,7 @@ internal fun WebtoonPoseTemplatePickerDialog(
     var templates by remember { mutableStateOf<List<WebtoonPoseTemplate>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var refreshKey by remember { mutableStateOf(0) }
+    var selectedCategory by remember { mutableStateOf("全部") }
 
     LaunchedEffect(refreshKey) {
         loading = true
@@ -417,7 +437,25 @@ internal fun WebtoonPoseTemplatePickerDialog(
                         fontSize = 12.sp
                     )
                 } else {
-                    templates.forEach { tpl ->
+                    val categories = remember(templates) {
+                        listOf("全部") + templates.map { it.categoryTag }.filter { it.isNotBlank() }.distinct()
+                    }
+                    if (categories.size > 2) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            categories.forEach { cat ->
+                                ChipButton(label = cat, selected = selectedCategory == cat) {
+                                    selectedCategory = cat
+                                }
+                            }
+                        }
+                    }
+                    val visibleTemplates = if (selectedCategory == "全部") templates else templates.filter { it.categoryTag == selectedCategory }
+                    visibleTemplates.forEach { tpl ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

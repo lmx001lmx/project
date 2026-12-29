@@ -370,6 +370,27 @@ internal fun StoryboardPipelineTab(
                         wave8Busy = false
                     }
                 }
+            },
+            onBatchRefineFaces = wave8Actions.onBatchRefineShotFaces?.let { batchRefiner ->
+                {
+                    wave8Busy = true
+                    scope.launch {
+                        try {
+                            batchRefiner(batchTargets.map { it.id }).fold(
+                                onSuccess = { (ok, fail) ->
+                                    showBatchSceneDirectorDialog = false
+                                    onStatusMessage(
+                                        if (fail == 0) "批量修脸完成：成功精修 $ok 镜"
+                                        else "批量修脸完成：成功 $ok 镜，失败 $fail 镜"
+                                    )
+                                },
+                                onFailure = { err -> onStatusMessage(err.message ?: "批量修脸失败") }
+                            )
+                        } finally {
+                            wave8Busy = false
+                        }
+                    }
+                }
             }
         )
     }
@@ -956,7 +977,22 @@ internal fun StoryboardPipelineTab(
                                         }
                                     }
                                 },
-                                onQuickRegenerate = { onGenerateKeyframe(shot.id) }
+                                onQuickRegenerate = { onGenerateKeyframe(shot.id) },
+                                onQuickInsertEmotionAfter = wave8Actions.onInsertEmotionBeatAfter?.let { inserter ->
+                                    {
+                                        wave8Busy = true
+                                        scope.launch {
+                                            try {
+                                                inserter(shot.id).fold(
+                                                    onSuccess = { added -> onStatusMessage("已在镜 #${shot.shotIndex} 后插入情绪留白特写（镜 #${added.shotIndex}）") },
+                                                    onFailure = { err -> onStatusMessage(err.message ?: "插入情绪特写格失败") }
+                                                )
+                                            } finally {
+                                                wave8Busy = false
+                                            }
+                                        }
+                                    }
+                                }
                             )
                         }
                     }

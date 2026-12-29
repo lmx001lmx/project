@@ -1456,6 +1456,77 @@ class DramaRepository(
         maskLocalPath = null
     )
 
+    /**
+     * 批量一键人脸/眼神精修（自动跳过未出图或已锁定分镜，每镜独立留存旧图历史）。
+     */
+    suspend fun batchRefineShotFaceDetails(
+        shotIds: Collection<String>,
+        denoiseStrength: Float = 0.32f
+    ): Result<Pair<Int, Int>> = runSuspendCatching {
+        val locked = getLockedShotIds()
+        val eligibleIds = withContext(Dispatchers.IO) {
+            shotIds.map { it.trim() }
+                .filter { it.isNotEmpty() && it !in locked }
+                .distinct()
+                .filter { id ->
+                    val shot = dao.getShot(id)?.toDomain()
+                    shot != null && shot.keyframeLocalPath.isNotBlank() && File(shot.keyframeLocalPath).exists()
+                }
+        }
+        require(eligibleIds.isNotEmpty()) { "选中的分镜均未出图或已锁定，无法批量修脸" }
+        var succeeded = 0
+        var failed = 0
+        for (id in eligibleIds) {
+            val res = refineShotFaceDetail(id, denoiseStrength)
+            if (res.isSuccess) succeeded++ else failed++
+        }
+        succeeded to failed
+    }
+
+    /**
+     * 在指定分镜之后快速插入一格「情绪特写 / 呼吸留白格」，自动继承当前场次、角色、光影与仪态状态。
+     */
+    suspend fun insertWebtoonEmotionInsertAfter(
+        afterShotId: String
+    ): Result<StoryboardShot> = runSuspendCatching {
+        val anchorShot = withContext(Dispatchers.IO) {
+            dao.getShot(afterShotId)?.toDomain()
+        } ?: error("未找到基准分镜")
+        val anchorSettings = withContext(Dispatchers.IO) { readShotImageSettings(anchorShot) }
+        val inserted = insertStoryboardShot(
+            episodeId = anchorShot.episodeId,
+            afterShotNumber = anchorShot.shotIndex,
+            visualPrompt = "情绪呼吸留白特写：放大人物微表情、眼神光与指尖/衣领细节，延续上一镜光影与情绪张力"
+        ).getOrThrow()
+
+        val enriched = inserted.copy(
+            scale = ShotScale.ECU,
+            sceneId = anchorShot.sceneId,
+            characterIds = anchorShot.characterIds,
+            emotionMood = anchorShot.emotionMood.ifBlank { "情绪留白" },
+            providerId = anchorShot.providerId,
+            updatedAt = System.currentTimeMillis()
+        )
+        withContext(Dispatchers.IO) {
+            dao.upsertShot(enriched.toEntity())
+            writeShotImageSettings(
+                enriched,
+                ShotImageSettings(
+                    cameraAngle = ShotCameraAngle.DETAIL_INSERT,
+                    panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
+                    lightingPreset = anchorSettings.lightingPreset,
+                    wardrobeState = anchorSettings.wardrobeState,
+                    bubbleStyle = WebtoonBubbleStyle.MONOLOGUE_GRADIENT,
+                    chainPreviousKeyframe = true,
+                    denoiseStrength = 0.55f,
+                    loraOverrides = anchorSettings.loraOverrides,
+                    aspectRatioOverride = ShotImageSettings.ASPECT_RATIO_AUTO_BY_RHYTHM
+                )
+            )
+        }
+        enriched
+    }
+
     suspend fun uploadLocalImageToHost(imageFile: File): Result<String> = runSuspendCatching {
         val uploader = imageHostUploader ?: error("图床上传服务未初始化")
         val fileValid = withContext(Dispatchers.IO) {
