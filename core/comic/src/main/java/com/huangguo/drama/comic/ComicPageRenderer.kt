@@ -1453,7 +1453,7 @@ class ComicPageRenderer {
     /**
      * 计算 CenterCrop 等比裁剪源矩形 `[left, top, right, bottom]`，避免副格图在画中画/分屏/斜切框中被非等比拉伸变形。
      */
-    internal fun computeCenterCropBounds(
+    fun computeCenterCropBounds(
         srcWidth: Int,
         srcHeight: Int,
         dstWidth: Float,

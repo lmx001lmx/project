@@ -431,16 +431,7 @@ object ProjectSidecarRegistry {
     ): SidecarPurgeReport {
         val cleanProjectId = projectId.trim()
         if (cleanProjectId.isEmpty()) {
-            // Prune project-scoped webtoon pose templates directory (manifest + images/)
-        runCatching {
-            val (poseCount, poseBytes) = com.huangguo.drama.data.purgePoseTemplatesForProject(baseDir, cleanProjectId)
-            deletedCount += poseCount
-            freedBytes += poseBytes
-        }.onFailure { err ->
-            errors += "Failed to purge webtoon pose templates for $cleanProjectId: ${err.message}"
-        }
-
-        return SidecarPurgeReport(
+            return SidecarPurgeReport(
                 projectId = "",
                 deletedCount = 0,
                 freedBytes = 0L,
@@ -489,6 +480,15 @@ object ProjectSidecarRegistry {
         }
 
         var prunedSharedRecordCount = 0
+
+        // Prune project-scoped webtoon pose templates directory (manifest + images/)
+        runCatching {
+            val (poseCount, poseBytes) = com.huangguo.drama.data.purgePoseTemplatesForProject(baseDir, cleanProjectId)
+            deletedCount += poseCount
+            freedBytes += poseBytes
+        }.onFailure { err ->
+            errors += "Failed to purge webtoon pose templates for $cleanProjectId: ${err.message}"
+        }
 
         // Prune shared multi-project ProjectLifecycleStore record for this project
         val lifecycleFile = File(baseDir, ProjectLifecycleStore.DEFAULT_FILE_NAME)
