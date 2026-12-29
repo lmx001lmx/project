@@ -68,7 +68,7 @@ private fun ComicPanel.replaceText(
                     WebtoonBubblePlacement.EDGE_SPLIT -> ComicBubbleAnchor.TOP_CENTER
                     WebtoonBubblePlacement.BOTTOM -> bubble.anchor
                 }
-                val safeFontScale = if (field == SyncField.DIALOGUE) primaryBubbleFontScale.coerceIn(0.6f, 1.8f) else bubble.fontScale
+                val safeFontScale = if (field == SyncField.DIALOGUE && kotlin.math.abs(primaryBubbleFontScale - 1.0f) > 0.001f) primaryBubbleFontScale.coerceIn(0.6f, 1.8f) else bubble.fontScale
                 val nextTailX = if (field == SyncField.DIALOGUE && primaryBubbleTailDirection != WebtoonBubbleTailDirection.AUTO) primaryBubbleTailDirection.tailTowardX else bubble.tailTowardX
                 val nextTailY = if (field == SyncField.DIALOGUE && primaryBubbleTailDirection != WebtoonBubbleTailDirection.AUTO) primaryBubbleTailDirection.tailTowardY else bubble.tailTowardY
                 add(bubble.copy(
