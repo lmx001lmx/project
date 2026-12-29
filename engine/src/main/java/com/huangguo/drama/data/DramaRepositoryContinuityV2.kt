@@ -320,11 +320,17 @@ suspend fun DramaRepository.proofreadEpisodeDialogue(
     } else {
         emptyMap()
     }
+    val extraBubblesByShotId = runCatching {
+        loadChapterDirectionSettings(episodeId)
+            .mapValues { it.value.extraBubbles }
+            .filterValues { it.isNotEmpty() }
+    }.getOrDefault(emptyMap())
     DialogueProofreader.proofreadChapter(
         episode = episode,
         shots = shots,
         characters = chars,
         characterProfiles = profiles,
-        resolvedByShotIndex = bundle.resolvedByShotIndex
+        resolvedByShotIndex = bundle.resolvedByShotIndex,
+        extraBubblesByShotId = extraBubblesByShotId
     )
 }

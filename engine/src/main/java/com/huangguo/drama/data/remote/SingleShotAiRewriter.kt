@@ -11,6 +11,8 @@ import com.huangguo.drama.agent.scriptChatProtocol
 import com.huangguo.drama.agent.scriptProviderAuthHeaders
 import com.huangguo.drama.agent.toScriptProtocolBody
 import com.huangguo.drama.data.ScriptRequestBudget
+import com.huangguo.drama.data.WebtoonBubbleStyle
+import com.huangguo.drama.data.WebtoonExtraBubble
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 
@@ -20,6 +22,7 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -50,6 +53,14 @@ enum class ShotRewritePreset(val label: String, val instruction: String) {
         label = "补充原著细节",
         instruction = "在忠实于原剧情脉络与人物设定的前提下，补足环境陈设、道具伏笔与符合角色性格的细节刻画。"
     ),
+    TOPTOON_TENSION(
+        label = "顶通暧昧张力",
+        instruction = "强化韩漫顶通厚涂光影（暗房暖边光/柔光微红）、眼神拉丝、呼吸停顿与指尖/衣领局部特写，把台词压缩为短促有气口的低语。"
+    ),
+    DUAL_WHISPER_SPLIT(
+        label = "拆双人气音气泡",
+        instruction = "将双人贴近互动拆为主对白（dialogue）+ 另一人的贴耳打断/低语追加气泡（extraBubbles，标注 speaker 与 style），并提取独立感官拟声词写入 sfxText。"
+    ),
     CUSTOM(
         label = "自定义指令",
         instruction = "严格按照用户提供的自定义改写要求进行单镜润色与重构。"
@@ -76,7 +87,10 @@ data class ShotRewriteContext(
 data class ShotRewriteProposal(
     val visualPrompt: String,
     val dialogue: String,
-    val rationale: String
+    val rationale: String,
+    val narration: String = "",
+    val sfxText: String = "",
+    val extraBubbles: List<WebtoonExtraBubble> = emptyList()
 )
 
 /**
@@ -282,6 +296,9 @@ class SingleShotAiRewriter(
             {
               "visualPrompt": "优化后的详细画面描述（含构图、光影、人物动作与微表情）",
               "dialogue": "优化后的角色台词（若原镜无台词且无需新增可留空）",
+              "narration": "优化后的旁白（可选，无改动可省略）",
+              "sfxText": "独立感官拟声词如 扑通|哈啊…（可选，无则留空）",
+              "extraBubbles": [{"speaker": "另一说话人", "text": "打断/低语短句", "style": "WHISPER_FLOATING"}],
               "rationale": "简明说明本次改写如何提升画面与台词表现力并与前后镜衔接"
             }
         """.trimIndent()
@@ -373,10 +390,27 @@ class SingleShotAiRewriter(
                 )
             }
 
+            val narrationRaw = obj.firstString("narration")
+            val sfxRaw = obj.firstString("sfxText", "sfx_text", "sfx")
+            val extraBubbles = (obj["extraBubbles"] as? JsonArray).orEmpty()
+                .filterIsInstance<JsonObject>()
+                .mapNotNull { item ->
+                    val text = item.firstString("text")?.trim().orEmpty()
+                    if (text.isEmpty()) return@mapNotNull null
+                    val speaker = item.firstString("speaker")?.trim().orEmpty()
+                    val styleName = item.firstString("style")?.trim()?.uppercase().orEmpty()
+                    val style = runCatching { WebtoonBubbleStyle.valueOf(styleName) }
+                        .getOrDefault(WebtoonBubbleStyle.STANDARD)
+                    WebtoonExtraBubble(speaker = speaker, text = text, style = style)
+                }
+
             val proposal = ShotRewriteProposal(
                 visualPrompt = visualRaw?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackShot.visualPrompt,
                 dialogue = if (dialogueRaw != null) dialogueRaw.trim() else fallbackShot.dialogue,
-                rationale = rationaleRaw?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_RATIONALE
+                rationale = rationaleRaw?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_RATIONALE,
+                narration = narrationRaw?.trim() ?: fallbackShot.narration,
+                sfxText = sfxRaw?.trim().orEmpty(),
+                extraBubbles = extraBubbles
             )
             return Result.success(proposal)
         }

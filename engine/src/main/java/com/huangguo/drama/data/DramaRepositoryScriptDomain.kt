@@ -629,7 +629,8 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
         autoPopulateShotDirectionSettings(
             shots = normalizedShots,
             projectVisualStyle = project.visualStyle,
-            extraBubblesByShotId = rawResult.shotExtraBubblesByShotId
+            extraBubblesByShotId = rawResult.shotExtraBubblesByShotId,
+            directionHintsByShotId = rawResult.shotDirectionHintsByShotId
         )
     }
     return rawResult.copy(episodes = normalizedEpisodes, shots = normalizedShots)
@@ -751,7 +752,8 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
         autoPopulateShotDirectionSettings(
             shots = normalizedShots,
             projectVisualStyle = project.visualStyle,
-            extraBubblesByShotId = continuation.shotExtraBubblesByShotId
+            extraBubblesByShotId = continuation.shotExtraBubblesByShotId,
+            directionHintsByShotId = continuation.shotDirectionHintsByShotId
         )
     }
     primaryNewEpisode
@@ -1263,7 +1265,8 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         autoPopulateShotDirectionSettings(
             shots = committedShots,
             projectVisualStyle = project.visualStyle,
-            extraBubblesByShotId = bundle.shotExtraBubblesByShotId
+            extraBubblesByShotId = bundle.shotExtraBubblesByShotId,
+            directionHintsByShotId = bundle.shotDirectionHintsByShotId
         )
     }
     if (!bundle.usedRemoteLlm) {

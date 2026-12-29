@@ -9,6 +9,11 @@ import com.huangguo.drama.domain.NovelCharacterNameExtractor
 import com.huangguo.drama.data.ScriptRequestBudget
 import com.huangguo.drama.data.WebtoonBubbleStyle
 import com.huangguo.drama.data.WebtoonExtraBubble
+import com.huangguo.drama.data.ShotCameraAngle
+import com.huangguo.drama.data.ShotImageSettings
+import com.huangguo.drama.data.TwoShotStaging
+import com.huangguo.drama.data.WardrobeDishevelment
+import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.data.estimateModelRequestCny
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.CharacterNameMatcher
@@ -147,7 +152,13 @@ data class GeneratedShotItem(
     val emotionMood: String = "沉静叙事",
     val sourceIds: List<String> = emptyList(),
     val omitNarration: Boolean = false,
-    val extraBubbles: List<GeneratedExtraBubbleItem> = emptyList()
+    val extraBubbles: List<GeneratedExtraBubbleItem> = emptyList(),
+    val cameraAngle: String = "",
+    val panelRhythm: String = "",
+    val twoShotStaging: String = "",
+    val wardrobeState: String = "",
+    val bubbleStyle: String = "",
+    val sfxText: String = ""
 )
 
 data class ScriptGenerationOutput(
@@ -157,7 +168,8 @@ data class ScriptGenerationOutput(
     val note: String,
     val characters: List<CharacterAsset> = emptyList(),
     val scenes: List<SceneAsset> = emptyList(),
-    val shotExtraBubblesByShotId: Map<String, List<WebtoonExtraBubble>> = emptyMap()
+    val shotExtraBubblesByShotId: Map<String, List<WebtoonExtraBubble>> = emptyMap(),
+    val shotDirectionHintsByShotId: Map<String, ShotImageSettings> = emptyMap()
 )
 
 data class GeneratedScriptResult(
@@ -169,7 +181,8 @@ data class GeneratedScriptResult(
     val characters: List<CharacterAsset> = emptyList(),
     val scenes: List<SceneAsset> = emptyList(),
     val continuityDeltaJson: String? = null,
-    val shotExtraBubblesByShotId: Map<String, List<WebtoonExtraBubble>> = emptyMap()
+    val shotExtraBubblesByShotId: Map<String, List<WebtoonExtraBubble>> = emptyMap(),
+    val shotDirectionHintsByShotId: Map<String, ShotImageSettings> = emptyMap()
 )
 
 typealias GeneratedScriptBundle = GeneratedScriptResult
@@ -716,7 +729,8 @@ class LlmScriptGenerator(
             note = mapped.note,
             characters = mapped.characters,
             scenes = mapped.scenes,
-            shotExtraBubblesByShotId = mapped.shotExtraBubblesByShotId
+            shotExtraBubblesByShotId = mapped.shotExtraBubblesByShotId,
+            shotDirectionHintsByShotId = mapped.shotDirectionHintsByShotId
         )
     }
 
@@ -940,6 +954,7 @@ class LlmScriptGenerator(
         val chunkSynopses = mutableListOf<String>()
         val chunkDeltaParts = mutableListOf<Pair<String, Int>>()
         val mergedExtraBubbles = mutableMapOf<String, List<WebtoonExtraBubble>>()
+        val mergedDirectionHints = mutableMapOf<String, ShotImageSettings>()
 
         var sourceOffset = 0
         chunks.forEachIndexed { idx, chunkText ->
@@ -1027,6 +1042,7 @@ class LlmScriptGenerator(
             }
             mergedShots.addAll(chunkBundle.shots)
             mergedExtraBubbles.putAll(chunkBundle.shotExtraBubblesByShotId)
+            mergedDirectionHints.putAll(chunkBundle.shotDirectionHintsByShotId)
             val chunkSynopsis = chunkBundle.episode.synopsis.trim()
             if (chunkSynopsis.isNotBlank()) {
                 chunkSynopses.add(chunkSynopsis)
@@ -1094,7 +1110,8 @@ class LlmScriptGenerator(
             characters = newlyDiscoveredCharacters,
             scenes = newlyDiscoveredScenes,
             continuityDeltaJson = ContinuityDeltaParser.mergeRawDeltas(chunkDeltaParts),
-            shotExtraBubblesByShotId = mergedExtraBubbles
+            shotExtraBubblesByShotId = mergedExtraBubbles,
+            shotDirectionHintsByShotId = mergedDirectionHints
         )
     }
 
@@ -1371,6 +1388,7 @@ class LlmScriptGenerator(
         var finalMemory = updatedMemory
         var finalNote = mapped.note
         val finalExtraBubbles = mapped.shotExtraBubblesByShotId.toMutableMap()
+        val finalDirectionHints = mapped.shotDirectionHintsByShotId.toMutableMap()
 
         if (wasTruncated) {
             val (pinnedForRetry, _) = splitPinnedDirectivesFromSummary(previousChapterSummary)
@@ -1408,6 +1426,7 @@ class LlmScriptGenerator(
             }
             finalShots = combinedShots
             finalExtraBubbles.putAll(retryBundle.shotExtraBubblesByShotId)
+            finalDirectionHints.putAll(retryBundle.shotDirectionHintsByShotId)
             val mergedCharPool = finalChars.toMutableList()
             val extraChars = retryBundle.characters.filter { ch ->
                 val key = normalizeAssetKeyForMatch(ch.name)
@@ -1442,7 +1461,8 @@ class LlmScriptGenerator(
             characters = finalChars,
             scenes = finalScenes,
             continuityDeltaJson = ContinuityDeltaParser.mergeRawDeltas(deltaParts),
-            shotExtraBubblesByShotId = finalExtraBubbles
+            shotExtraBubblesByShotId = finalExtraBubbles,
+            shotDirectionHintsByShotId = finalDirectionHints
         )
     }
 
@@ -2396,6 +2416,7 @@ class LlmScriptGenerator(
         val episodes = mutableListOf<Episode>()
         val shots = mutableListOf<StoryboardShot>()
         val extraBubblesByShotId = mutableMapOf<String, List<WebtoonExtraBubble>>()
+        val directionHintsByShotId = mutableMapOf<String, ShotImageSettings>()
         bundle.episodes.forEachIndexed { idx, epItem ->
             val epId = "ep_${UUID.randomUUID().toString().take(8)}"
             val epNum = if (epItem.episodeNumber > 0) epItem.episodeNumber else idx + 1
@@ -2452,6 +2473,10 @@ class LlmScriptGenerator(
                 if (parsedExtraBubbles.isNotEmpty()) {
                     extraBubblesByShotId[shotId] = parsedExtraBubbles
                 }
+                val parsedDirectionHint = parseShotDirectionHint(sItem)
+                if (parsedDirectionHint != null) {
+                    directionHintsByShotId[shotId] = parsedDirectionHint
+                }
                 shots.add(
                     StoryboardShot(
                         id = shotId,
@@ -2479,7 +2504,8 @@ class LlmScriptGenerator(
             note = note,
             characters = resolvedBundleCharacters,
             scenes = parsedScenes,
-            shotExtraBubblesByShotId = extraBubblesByShotId
+            shotExtraBubblesByShotId = extraBubblesByShotId,
+            shotDirectionHintsByShotId = directionHintsByShotId
         )
     }
 
@@ -3380,8 +3406,32 @@ class LlmScriptGenerator(
 
     companion object {
         private const val PANEL_RULES = "遵循项目画幅与视觉风格，每格定格一个动作或表情，保持视线方向和前后空间一致。用 WS 建立环境，MS/OTS 交代人物关系，CU/ECU 突出情绪。"
-        private const val TOPTOON_PACING_AND_DUAL_SPEAKER_RULES = "条漫节奏配额：日常过渡/赶路/说明段落精炼压缩为 1～2 格快切；暧昧拉扯、亲密互动、眼神交锋与情绪爆发名场面主动放慢节奏，拆分视线、呼吸、指尖、衣领与反应特写等慢镜头微动作，给予更高分镜占比。\n双人交叠与称呼递进：单格若出现双人贴近打断、抢话或交替低语，将主对白写入 characterName/dialogue，另一人的打断或气音短句写入可选数组 extraBubbles（含 speaker、text、style=STANDARD|WHISPER_FLOATING|MONOLOGUE_GRADIENT|TREMBLING_EMOTION，单人对白可省略）；严格追踪人物亲密度与称呼演变（如敬称滑向亲昵称呼/直呼其名），同一场戏升温后不得无故退回生分敬语。"
+        private const val TOPTOON_PACING_AND_DUAL_SPEAKER_RULES = "条漫节奏配额：日常过渡/赶路/说明段落精炼压缩为 1～2 格快切；暧昧拉扯、亲密互动、眼神交锋与情绪爆发名场面主动放慢节奏，拆分视线、呼吸、指尖、衣领与反应特写等慢镜头微动作，给予更高分镜占比。\n双人交叠与称呼递进：单格若出现双人贴近打断、抢话或交替低语，将主对白写入 characterName/dialogue，另一人的打断或气音短句写入可选数组 extraBubbles（含 speaker、text、style=STANDARD|WHISPER_FLOATING|MONOLOGUE_GRADIENT|TREMBLING_EMOTION，单人对白可省略）；严格追踪人物亲密度与称呼演变（如敬称滑向亲昵称呼/直呼其名），同一场戏升温后不得无故退回生分敬语。\n感官拟声词与导演直出：原著中的心跳、喘息、衣料摩擦、门锁声等感官拟声词请提取到可选字段 sfxText（如“扑通|哈啊…”）而非混入旁白；需要强调镜头语言时可在单镜附带可选字段 cameraAngle(EYE_LEVEL|HIGH_ANGLE|LOW_ANGLE|POV|DETAIL_INSERT)、panelRhythm(COMPACT_BEAT|STANDARD|LONG_EMOTION|FULL_BLEED_HERO)、twoShotStaging(NONE|OVER_DOMINANT|WALL_PIN|BACK_HUG|FACE_TO_FACE_CLOSE)、wardrobeState(NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION)、bubbleStyle。"
         private val logger: Logger = Logger.getLogger(LlmScriptGenerator::class.java.name)
+        private fun parseShotDirectionHint(item: GeneratedShotItem): ShotImageSettings? {
+            val angle = item.cameraAngle.trim().uppercase().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { ShotCameraAngle.valueOf(it) }.getOrNull() }
+            val rhythm = item.panelRhythm.trim().uppercase().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { WebtoonPanelRhythm.valueOf(it) }.getOrNull() }
+            val staging = item.twoShotStaging.trim().uppercase().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { TwoShotStaging.valueOf(it) }.getOrNull() }
+            val wardrobe = item.wardrobeState.trim().uppercase().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { WardrobeDishevelment.valueOf(it) }.getOrNull() }
+            val bubble = item.bubbleStyle.trim().uppercase().takeIf { it.isNotEmpty() }
+                ?.let { runCatching { WebtoonBubbleStyle.valueOf(it) }.getOrNull() }
+            val sfx = item.sfxText.trim()
+            if (angle == null && rhythm == null && staging == null && wardrobe == null && bubble == null && sfx.isEmpty()) {
+                return null
+            }
+            return ShotImageSettings(
+                cameraAngle = angle ?: ShotCameraAngle.EYE_LEVEL,
+                panelRhythm = rhythm ?: WebtoonPanelRhythm.STANDARD,
+                twoShotStaging = staging ?: TwoShotStaging.NONE,
+                wardrobeState = wardrobe ?: WardrobeDishevelment.NEAT,
+                bubbleStyle = bubble ?: WebtoonBubbleStyle.STANDARD,
+                sfxText = sfx
+            )
+        }
         private const val MAX_REMOTE_NOVEL_CHARS = 24_000
         private const val MAX_STORY_BIBLE_SAMPLE_CHARS = 14_000
         private const val DEFAULT_LLM_MAX_TOKENS = 8_192

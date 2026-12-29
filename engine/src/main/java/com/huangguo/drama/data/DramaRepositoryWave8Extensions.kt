@@ -87,7 +87,10 @@ suspend fun DramaRepository.applySingleShotRewrite(
     shotId: String,
     visualPrompt: String,
     dialogue: String,
-    expectedShot: StoryboardShot? = null
+    expectedShot: StoryboardShot? = null,
+    narration: String? = null,
+    sfxText: String? = null,
+    extraBubbles: List<WebtoonExtraBubble>? = null
 ): Result<StoryboardShot> = runWave8Catching {
     val cleanShotId = shotId.trim()
     require(cleanShotId.isNotEmpty()) { "分镜 ID 不能为空" }
@@ -103,6 +106,7 @@ suspend fun DramaRepository.applySingleShotRewrite(
     val updated = existing.copy(
         visualPrompt = resolvedVisualPrompt,
         dialogue = resolvedDialogue,
+        narration = narration?.trim() ?: existing.narration,
         updatedAt = System.currentTimeMillis()
     )
     val (saved, edit) = lockedShotsMutex.withLock {
@@ -112,6 +116,18 @@ suspend fun DramaRepository.applySingleShotRewrite(
             val saved = checkNotNull(saveShotEditableFields(updated))
             val after = dao.getEpisodeShots(existing.episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
             saved to StoryboardEditStep("AI 改写分镜 #${existing.shotIndex}", before, after)
+        }
+    }
+    if (!sfxText.isNullOrBlank() || !extraBubbles.isNullOrEmpty()) {
+        runCatching {
+            val prevSettings = readShotImageSettings(saved)
+            val mergedSettings = prevSettings.copy(
+                sfxText = sfxText?.trim()?.takeIf { it.isNotEmpty() } ?: prevSettings.sfxText,
+                extraBubbles = extraBubbles?.filter { it.text.isNotBlank() }?.takeIf { it.isNotEmpty() } ?: prevSettings.extraBubbles
+            )
+            if (mergedSettings != prevSettings) {
+                writeShotImageSettings(saved, mergedSettings)
+            }
         }
     }
     undoRedoManager.recordEdit(edit)

@@ -456,20 +456,26 @@ suspend fun DramaRepository.selectShotDirection(
 internal suspend fun DramaRepository.autoPopulateShotDirectionSettings(
     shots: List<StoryboardShot>,
     projectVisualStyle: String,
-    extraBubblesByShotId: Map<String, List<WebtoonExtraBubble>> = emptyMap()
+    extraBubblesByShotId: Map<String, List<WebtoonExtraBubble>> = emptyMap(),
+    directionHintsByShotId: Map<String, ShotImageSettings> = emptyMap()
 ) = withContext(Dispatchers.IO) {
     val defaultSettings = ShotImageSettings()
     for (shot in shots) {
         val manifest = File(imageSettingsDir(shot), "settings.json")
         if (manifest.exists()) continue
         val inferred = ShotDirectionAutoTagger.inferForShot(shot, projectVisualStyle)
+        val hint = directionHintsByShotId[shot.id]
         val extraBubbles = extraBubblesByShotId[shot.id].orEmpty()
             .filter { it.text.isNotBlank() }
-        val merged = if (extraBubbles.isNotEmpty()) {
-            inferred.copy(extraBubbles = extraBubbles)
-        } else {
-            inferred
-        }
+        val merged = inferred.copy(
+            cameraAngle = hint?.cameraAngle?.takeIf { it != ShotCameraAngle.EYE_LEVEL } ?: inferred.cameraAngle,
+            panelRhythm = hint?.panelRhythm?.takeIf { it != WebtoonPanelRhythm.STANDARD } ?: inferred.panelRhythm,
+            twoShotStaging = hint?.twoShotStaging?.takeIf { it != TwoShotStaging.NONE } ?: inferred.twoShotStaging,
+            wardrobeState = hint?.wardrobeState?.takeIf { it != WardrobeDishevelment.NEAT } ?: inferred.wardrobeState,
+            bubbleStyle = hint?.bubbleStyle?.takeIf { it != WebtoonBubbleStyle.STANDARD } ?: inferred.bubbleStyle,
+            sfxText = hint?.sfxText?.takeIf { it.isNotBlank() } ?: inferred.sfxText,
+            extraBubbles = if (extraBubbles.isNotEmpty()) extraBubbles else inferred.extraBubbles
+        )
         if (merged != defaultSettings) {
             runCatching { writeShotImageSettings(shot, merged) }
         }

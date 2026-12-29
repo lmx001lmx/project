@@ -1,6 +1,14 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.data.WebtoonBubbleStyle
+import com.huangguo.drama.data.DialogueProofreader
+import com.huangguo.drama.data.ShotCameraAngle
+import com.huangguo.drama.data.TwoShotStaging
+import com.huangguo.drama.data.WardrobeDishevelment
+import com.huangguo.drama.data.WebtoonExtraBubble
+import com.huangguo.drama.data.WebtoonPanelRhythm
+import com.huangguo.drama.domain.model.Episode
+import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -124,5 +132,109 @@ class WebtoonScriptPacingAndSplitTest {
         assertEquals("韩叙", extras[0].speaker)
         assertEquals("叫我哥，锁我已经反锁了。", extras[0].text)
         assertEquals(WebtoonBubbleStyle.WHISPER_FLOATING, extras[0].style)
+    }
+
+    @Test
+    fun adaptChapterParsesDirectToptoonDirectionTagsAndSfxText() = runTest {
+        val payload = """
+            {
+              "characters": [],
+              "scenes": [{"name": "主卧", "environmentPrompt": "暖黄台灯与窗帘投影", "lightingStyle": "暗房暖边光"}],
+              "episodes": [{
+                "episodeNumber": 1,
+                "shots": [{
+                  "scale": "ECU",
+                  "characterName": "林夕",
+                  "sceneName": "主卧",
+                  "visualPrompt": "暖黄灯光勾勒锁骨剪影，指尖攥紧白色床单",
+                  "dialogue": "别看……",
+                  "narration": "",
+                  "cameraAngle": "DETAIL_INSERT",
+                  "panelRhythm": "LONG_EMOTION",
+                  "twoShotStaging": "FACE_TO_FACE_CLOSE",
+                  "wardrobeState": "DISHEVELED_FLUSHED",
+                  "bubbleStyle": "WHISPER_FLOATING",
+                  "sfxText": "扑通|哈啊…",
+                  "sourceIds": ["S001"],
+                  "emotionMood": "克制窒息"
+                }]
+              }]
+            }
+        """.trimIndent()
+        server.enqueue(
+            MockResponse().setBody(
+                """{"choices":[{"finish_reason":"stop","message":{"content":${JsonPrimitive(payload)}}}]}"""
+            )
+        )
+
+        val result = generator.adaptNovelChapterFaithfully(
+            config = config.copy(providerKindId = "OPENAI_COMPATIBLE"),
+            project = project,
+            chapterNumber = 1,
+            chapterTitle = "暗夜微光",
+            chapterText = "林夕攥紧床单低声道：“别看……”",
+            mode = ChapterScriptMode.CREATIVE
+        )
+
+        val shot = result.shots.single()
+        val hint = result.shotDirectionHintsByShotId[shot.id]
+        assertTrue("应解析出 LLM 直出的顶通导演字段", hint != null)
+        assertEquals(ShotCameraAngle.DETAIL_INSERT, hint!!.cameraAngle)
+        assertEquals(WebtoonPanelRhythm.LONG_EMOTION, hint.panelRhythm)
+        assertEquals(TwoShotStaging.FACE_TO_FACE_CLOSE, hint.twoShotStaging)
+        assertEquals(WardrobeDishevelment.DISHEVELED_FLUSHED, hint.wardrobeState)
+        assertEquals(WebtoonBubbleStyle.WHISPER_FLOATING, hint.bubbleStyle)
+        assertEquals("扑通|哈啊…", hint.sfxText)
+    }
+
+    @Test
+    fun singleShotRewriterSupportsToptoonPresetsAndMultiFieldOutput() {
+        val fallbackShot = StoryboardShot(
+            id = "s1", episodeId = "ep1", projectId = project.id, shotIndex = 1,
+            visualPrompt = "原画面", dialogue = "原对白", narration = "原旁白"
+        )
+        val raw = """
+            {
+              "visualPrompt": "暖光勾勒两人咫尺剪影，她指尖微颤攥住他衣领",
+              "dialogue": "学长……门外有人。",
+              "narration": "",
+              "sfxText": "咔嗒|扑通",
+              "extraBubbles": [{"speaker": "韩叙", "text": "嘘，叫我哥。", "style": "WHISPER_FLOATING"}],
+              "rationale": "已切换为顶通暧昧气口与双气泡"
+            }
+        """.trimIndent()
+        val proposal = SingleShotAiRewriter.parseRewriteResponse(raw, fallbackShot).getOrThrow()
+        assertEquals("咔嗒|扑通", proposal.sfxText)
+        assertEquals(1, proposal.extraBubbles.size)
+        assertEquals("韩叙", proposal.extraBubbles[0].speaker)
+        assertEquals(WebtoonBubbleStyle.WHISPER_FLOATING, proposal.extraBubbles[0].style)
+        assertTrue(ShotRewritePreset.entries.containsAll(listOf(
+            ShotRewritePreset.TOPTOON_TENSION,
+            ShotRewritePreset.DUAL_WHISPER_SPLIT
+        )))
+    }
+
+    @Test
+    fun dialogueProofreaderChecksExtraBubblesAndFlagsLongBubbles() {
+        val ep = Episode(id = "ep1", projectId = project.id, episodeNumber = 1, title = "测试话")
+        val shot = StoryboardShot(
+            id = "s1", episodeId = ep.id, projectId = project.id, shotIndex = 1,
+            visualPrompt = "双人对视",
+            dialogue = "林夕：这是一句刻意写得非常非常长、超过二十八个字在手机竖屏条漫里会塞满整格画面的长台词测试。"
+        )
+        val lines = DialogueProofreader.proofreadChapter(
+            episode = ep,
+            shots = listOf(shot),
+            characters = emptyList(),
+            characterProfiles = emptyMap(),
+            resolvedByShotIndex = emptyMap(),
+            extraBubblesByShotId = mapOf(
+                shot.id to listOf(WebtoonExtraBubble(speaker = "韩叙", text = "嘘，小声点。", style = WebtoonBubbleStyle.WHISPER_FLOATING))
+            )
+        )
+        assertEquals(2, lines.size)
+        assertTrue("超过28字的主对白应触发 LONG_BUBBLE 预警", lines[0].issues.any { it.kind == "LONG_BUBBLE" })
+        assertTrue("短促追加气泡不应触发超字预警", lines[1].issues.none { it.kind == "LONG_BUBBLE" })
+        assertEquals("韩叙", lines[1].speakerName)
     }
 }

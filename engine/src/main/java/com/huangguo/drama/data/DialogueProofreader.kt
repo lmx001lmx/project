@@ -40,26 +40,36 @@ object DialogueProofreader {
 
     private val SPEAKER_PREFIX_REGEX = Regex("""^([^：:“‘「『"\s]{1,16})[：:]\s*(.+)$""")
 
+    const val DEFAULT_MAX_WEBTOON_BUBBLE_CHARS = 28
+
     fun proofreadChapter(
         episode: Episode,
         shots: List<StoryboardShot>,
         characters: List<CharacterAsset>,
         characterProfiles: Map<String, CharacterContinuityProfile>,
-        resolvedByShotIndex: Map<Int, ResolvedShotContinuity>
+        resolvedByShotIndex: Map<Int, ResolvedShotContinuity>,
+        extraBubblesByShotId: Map<String, List<WebtoonExtraBubble>> = emptyMap(),
+        maxBubbleChars: Int = DEFAULT_MAX_WEBTOON_BUBBLE_CHARS
     ): List<ProofreadDialogueLine> {
         val charById = characters.associateBy { it.id }
         val lines = mutableListOf<ProofreadDialogueLine>()
 
         for (shot in shots.sortedBy { it.shotIndex }) {
             val rawDialogue = shot.dialogue.trim()
-            if (rawDialogue.isEmpty()) continue
+            val extraLines = extraBubblesByShotId[shot.id].orEmpty()
+                .filter { it.text.isNotBlank() }
+                .map { extra ->
+                    val sp = extra.speaker.trim()
+                    if (sp.isNotEmpty()) "$sp：${extra.text.trim()}" else extra.text.trim()
+                }
+            if (rawDialogue.isEmpty() && extraLines.isEmpty()) continue
             val resolved = resolvedByShotIndex[shot.shotIndex]
             val activeAddresses = resolved?.activeAddresses.orEmpty()
 
             val splitLines = rawDialogue.lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
-                .toList()
+                .toList() + extraLines
 
             for (rawLine in splitLines) {
                 val match = SPEAKER_PREFIX_REGEX.matchEntire(rawLine)
@@ -121,6 +131,20 @@ object DialogueProofreader {
                             )
                         }
                     }
+                }
+
+                if (maxBubbleChars > 0 && speechText.length > maxBubbleChars) {
+                    issues += DialogueLintIssue(
+                        episodeId = episode.id,
+                        episodeNumber = episode.episodeNumber,
+                        shotIndex = shot.shotIndex,
+                        speakerId = speakerId,
+                        speakerName = speakerName,
+                        dialogueLine = speechText,
+                        kind = "LONG_BUBBLE",
+                        message = "单气泡 ${speechText.length} 字（建议 ≤$maxBubbleChars 字），竖屏条漫建议拆成短句或追加气口气泡",
+                        severity = DialogueLintSeverity.WARNING
+                    )
                 }
 
                 lines += ProofreadDialogueLine(
