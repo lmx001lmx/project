@@ -14,13 +14,16 @@ import com.huangguo.drama.comic.ComicQualityStatus
 import com.huangguo.drama.comic.ComicScriptAdapter
 import com.huangguo.drama.comic.ComicSpeechBubble
 import com.huangguo.drama.comic.ComicTonePostProcess
+import com.huangguo.drama.comic.shouldCarryPreviousPanelReference
 import com.huangguo.drama.data.remote.GeneratedShotItem
+import com.huangguo.drama.data.remote.GeneratedStoryboardBundle
 import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.data.remote.comicImageSize
 import com.huangguo.drama.data.remote.compactPromptForNaturalLanguageCloud
 import com.huangguo.drama.data.remote.resolveCloudPromptBudget
 import com.huangguo.drama.data.remote.sizedForAspect
 import com.huangguo.drama.comic.ComicGenerationPipeline
+import com.huangguo.drama.domain.NovelChapterParser
 import com.huangguo.drama.domain.PacingIssueKind
 import com.huangguo.drama.domain.ShotPacingAndVarietyAnalyzer
 import com.huangguo.drama.domain.V2PacingFrame
@@ -71,9 +74,15 @@ class WebtoonDualModelAuditFixesTest {
 
     @Test
     fun cloudSizing_supportsExtendedWebtoonRatiosAndAgnesGrid() {
-        assertEquals("640x1488", comicImageSize("9:21"))
+        assertEquals("624x1456", comicImageSize("9:21"))
         assertEquals("640x1280", comicImageSize("1:2"))
         assertEquals("896x1120", comicImageSize("4:5"))
+        assertEquals(ComicPanelAspect.TALL_9_21, ComicScriptAdapter.parsePanelAspect("9:21", ComicFormat.WEBTOON_STRIP))
+        assertEquals(ComicPanelAspect.TALL_1_2, ComicScriptAdapter.parsePanelAspect("1:2", ComicFormat.WEBTOON_STRIP))
+        assertEquals(ComicPanelAspect.PORTRAIT_4_5, ComicScriptAdapter.parsePanelAspect("4:5", ComicFormat.WEBTOON_STRIP))
+        assertEquals("9:21", ComicGenerationPipeline.mapPanelAspectToRatio(ComicPanelAspect.TALL_9_21))
+        assertEquals("1:2", ComicGenerationPipeline.mapPanelAspectToRatio(ComicPanelAspect.TALL_1_2))
+        assertEquals("4:5", ComicGenerationPipeline.mapPanelAspectToRatio(ComicPanelAspect.PORTRAIT_4_5))
 
         val agnesCfg = ImageModelConfig(
             providerType = ImageProviderType.OPENAI_COMPAT,
@@ -119,7 +128,7 @@ class WebtoonDualModelAuditFixesTest {
             gutterTransition = WebtoonGutterTransition.FADE_TO_DARK
         )
         assertTrue(compiled.contains("纯画面无文字、无水印、无气泡"))
-        assertTrue(compiled.contains("转场留白节奏：${WebtoonGutterTransition.FADE_TO_DARK.label}"))
+        assertFalse("留白转场元数据不应泄漏进单格生图提示词: $compiled", compiled.contains("转场留白节奏"))
         assertTrue(compiled.contains("180°轴线双人近景正反打"))
         assertTrue(compiled.contains(WebtoonActionBeat.CONTACT.promptDirective.take(6)))
         assertTrue(compiled.contains(WebtoonEyeLine.EYE_CONTACT_LOCKED.promptDirective.take(6)))
@@ -130,13 +139,25 @@ class WebtoonDualModelAuditFixesTest {
         val json = Json { ignoreUnknownKeys = true }
         val item = json.decodeFromString(
             GeneratedShotItem.serializer(),
-            """{"scale":"CU","inner_monologue":"别回头","pov_mode":"FIRST_PERSON_SUBJECTIVE","sfx_text":"扑通","action_beat":"PEAK","eye_line":"LOOKING_UP"}"""
+            """{"scale":"CU","source_ids":["S001"],"inner_monologue":"别回头","pov_mode":"FIRST_PERSON_SUBJECTIVE","sfx_text":"扑通","action_beat":"PEAK","eye_line":"LOOKING_UP"}"""
         )
+        assertEquals(listOf("S001"), item.sourceIds)
         assertEquals("别回头", item.innerMonologue)
         assertEquals("FIRST_PERSON_SUBJECTIVE", item.povMode)
         assertEquals("扑通", item.sfxText)
         assertEquals("PEAK", item.actionBeat)
         assertEquals("LOOKING_UP", item.eyeLine)
+
+        val bundle = json.decodeFromString(
+            GeneratedStoryboardBundle.serializer(),
+            """{"story_memory_summary":"记忆","characters":[{"name":"林晚","role_tag":"主角","appearance_prompt":"黑长直"}],"scenes":[{"name":"卧室","environment_prompt":"暖灯","lighting_style":"柔光"}],"episodes":[{"episode_number":2,"hook_ending":"门口响动","story_memory_summary":"推进","shots":[{"source_ids":["S001"]}]}]}"""
+        )
+        assertEquals("记忆", bundle.storyMemorySummary)
+        assertEquals("主角", bundle.characters.single().roleTag)
+        assertEquals("暖灯", bundle.scenes.single().environmentPrompt)
+        assertEquals(2, bundle.episodes.single().episodeNumber)
+        assertEquals("门口响动", bundle.episodes.single().hookEnding)
+        assertEquals(listOf("S001"), bundle.episodes.single().shots.single().sourceIds)
     }
 
     @Test
@@ -170,6 +191,18 @@ class WebtoonDualModelAuditFixesTest {
             format = ComicFormat.WEBTOON_STRIP
         )
         assertEquals("条漫首格应默认竖幅而非横幅", ComicPanelAspect.TALL_9_16, offline.panels.first().aspect)
+
+        val shoutChapter = ComicScriptAdapter.adaptChapterOffline(
+            projectId = "p1",
+            chapterId = "c3",
+            chapterTitle = "争执",
+            chapterText = "开场。他怒吼道：「滚出去！」尾声。",
+            format = ComicFormat.WEBTOON_STRIP
+        )
+        assertTrue("条漫内尖叫气泡不应强制插入 21:9 横条", shoutChapter.panels.none { it.aspect == ComicPanelAspect.ULTRAWIDE_21_9 })
+
+        val ko = NovelChapterParser.parsePlainText("제1화 첫만남\n내용입니다.\n\n프롤로그\n시작.")
+        assertTrue("应识别韩文章节标题", ko.chapters.size >= 2)
     }
 
     @Test
@@ -183,33 +216,43 @@ class WebtoonDualModelAuditFixesTest {
         assertEquals(listOf("/tmp/repaired.png"), kept.historyImagePaths)
         assertTrue(kept.failureReason.contains("76→52"))
 
+        val tiedReport = recheck.copy(score = 76)
+        val keptTie = ComicGenerationPipeline.chooseRepairedOrKeepOriginal(first, firstReport, repaired, tiedReport, "repair")
+        assertEquals("同分失败也应保留初稿", "/tmp/first.png", keptTie.imagePath)
+
         val p0 = ComicPanel(id = "p0", panelIndex = 0, visualPrompt = "走廊", sceneName = "卧室", characterNames = listOf("林晚"))
         val p1 = ComicPanel(id = "p1", panelIndex = 1, visualPrompt = "低头", sceneName = "卧室", characterNames = listOf("林晚"))
         val p2 = ComicPanel(id = "p2", panelIndex = 2, visualPrompt = "切场", sceneName = "办公室", characterNames = listOf("沈砚"))
         val p3 = ComicPanel(id = "p3", panelIndex = 3, visualPrompt = "走近", sceneName = "办公室", characterNames = listOf("沈砚"))
         val chains = ComicGenerationPipeline.buildDependencyChains(listOf(p0, p1, p2, p3))
         assertEquals(listOf(listOf("p0", "p1"), listOf("p2", "p3")), chains.map { c -> c.map { it.id } })
+        assertFalse("无交集换人镜头应自动断开上一格参考", shouldCarryPreviousPanelReference(p0, p0.copy(id = "p0b", panelIndex = 1, characterNames = listOf("沈砚"))))
 
         val dual = ComicPanel(
             id = "d1",
             panelIndex = 0,
             visualPrompt = "壁咚",
-            characterNames = listOf("沈砚", "林晚"),
+            characterNames = listOf("沈砚", "林晚", "顾洲"),
             director = ComicDirectorSnapshot(
+                dominantCharacterName = "林晚",
                 spatialAnchor = "DOMINANT_RIGHT_RECEPTIVE_LEFT",
                 wardrobeState = "SLIGHTLY_LOOSE",
                 characterWardrobeStates = mapOf("林晚" to "OUTERWEAR_REMOVED")
             )
         )
+        // Duplicate /a.png must be deduplicated so image indices align with uploadImageEdit.
         val binding = ComicGenerationPipeline.buildCloudDualCharacterSpatialBinding(
             dual,
             listOf(
                 ComicImageBinding.character("/a.png", "沈砚"),
-                ComicImageBinding.character("/b.png", "林晚", preserveWardrobe = false)
+                ComicImageBinding.character("/a.png", "沈砚"),
+                ComicImageBinding.character("/b.png", "林晚", preserveWardrobe = false),
+                ComicImageBinding.character("/c.png", "顾洲")
             )
         )
-        assertTrue(binding.contains("image 2 -> left subject 林晚"))
-        assertTrue(binding.contains("image 1 -> right subject 沈砚"))
+        assertTrue("dominant=林晚且RIGHT应把林晚放右侧: $binding", binding.contains("image 2 -> right subject 林晚"))
+        assertTrue("沈砚应在左侧且槽位为1: $binding", binding.contains("image 1 -> left subject 沈砚"))
+        assertTrue("三人局应绑定第三角色去重槽位3: $binding", binding.contains("image 3 -> background/third subject 顾洲"))
         assertTrue(binding.contains("OUTERWEAR_REMOVED"))
     }
 
@@ -245,6 +288,17 @@ class WebtoonDualModelAuditFixesTest {
         )
         val report = ShotPacingAndVarietyAnalyzer.analyzeV2(frames)
         assertTrue(report.issues.any { it.kind == PacingIssueKind.EYELINE_AXIS_JUMP && it.message.contains("站位锚点") })
+        val receptiveFrames = listOf(
+            V2PacingFrame(
+                shotIndex = 1,
+                sceneKey = "room",
+                characterKey = "林晚",
+                dominantCharacterName = "沈砚",
+                eyeLine = WebtoonEyeLine.LOOKING_LEFT,
+                spatialAnchor = "DOMINANT_LEFT_RECEPTIVE_RIGHT"
+            )
+        )
+        assertTrue("反打受控方不应误报主导站位越轴", ShotPacingAndVarietyAnalyzer.analyzeV2(receptiveFrames).issues.none { it.message.contains("站位锚点") })
 
         val shots = listOf(
             StoryboardShot(id = "s0", episodeId = "e", projectId = "p", shotIndex = 1, scale = ShotScale.WS, visualPrompt = "a", dialogue = "走"),

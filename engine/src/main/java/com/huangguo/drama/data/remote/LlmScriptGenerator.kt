@@ -114,39 +114,44 @@ object FlexibleIntSerializer : KSerializer<Int> {
     }
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class GeneratedCharacterItem(
     val name: String,
-    val roleTag: String = "配角",
-    val appearancePrompt: String = "",
-    val wardrobePrompt: String = "",
+    @JsonNames("role_tag") val roleTag: String = "配角",
+    @JsonNames("appearance_prompt") val appearancePrompt: String = "",
+    @JsonNames("wardrobe_prompt") val wardrobePrompt: String = "",
     val aliases: List<String> = emptyList(),
-    val roleTier: String = ""
+    @JsonNames("role_tier") val roleTier: String = ""
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class GeneratedSceneItem(
     val name: String,
-    val environmentPrompt: String = "",
-    val lightingStyle: String = "场景光影"
+    @JsonNames("environment_prompt") val environmentPrompt: String = "",
+    @JsonNames("lighting_style") val lightingStyle: String = "场景光影"
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class GeneratedStoryboardBundle(
     val characters: List<GeneratedCharacterItem> = emptyList(),
     val scenes: List<GeneratedSceneItem> = emptyList(),
     val episodes: List<GeneratedEpisodeItem> = emptyList(),
-    val storyMemorySummary: String = ""
+    @JsonNames("story_memory_summary") val storyMemorySummary: String = ""
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class GeneratedEpisodeItem(
+    @JsonNames("episode_number")
     @Serializable(with = FlexibleIntSerializer::class)
     val episodeNumber: Int = 0,
     val title: String = "",
     val synopsis: String = "",
-    val hookEnding: String = "",
-    val storyMemorySummary: String = "",
+    @JsonNames("hook_ending") val hookEnding: String = "",
+    @JsonNames("story_memory_summary") val storyMemorySummary: String = "",
     val shots: List<GeneratedShotItem> = emptyList()
 )
 
@@ -167,7 +172,7 @@ data class GeneratedShotItem(
     val dialogue: String = "",
     val narration: String = "",
     @JsonNames("emotion_mood") val emotionMood: String = "沉静叙事",
-    val sourceIds: List<String> = emptyList(),
+    @JsonNames("source_ids") val sourceIds: List<String> = emptyList(),
     @JsonNames("omit_narration") val omitNarration: Boolean = false,
     @JsonNames("extra_bubbles") val extraBubbles: List<GeneratedExtraBubbleItem> = emptyList(),
     @JsonNames("camera_angle") val cameraAngle: String = "",
@@ -222,27 +227,30 @@ data class GeneratedScriptResult(
 
 typealias GeneratedScriptBundle = GeneratedScriptResult
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class SplitNovelEpisodeItem(
+    @JsonNames("episode_number")
     @Serializable(with = FlexibleIntSerializer::class)
     val episodeNumber: Int = 0,
-    val episodeTitle: String = "",
+    @JsonNames("episode_title") val episodeTitle: String = "",
     val title: String = "",
-    val episodeSynopsis: String = "",
+    @JsonNames("episode_synopsis") val episodeSynopsis: String = "",
     val synopsis: String = "",
-    val hookEnding: String = "",
-    val storyMemorySummary: String = "",
+    @JsonNames("hook_ending") val hookEnding: String = "",
+    @JsonNames("story_memory_summary") val storyMemorySummary: String = "",
     val characters: List<GeneratedCharacterItem> = emptyList(),
     val scenes: List<GeneratedSceneItem> = emptyList(),
     val shots: List<GeneratedShotItem> = emptyList()
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class SplitNovelBundle(
     val episodes: List<SplitNovelEpisodeItem> = emptyList(),
     val characters: List<GeneratedCharacterItem> = emptyList(),
     val scenes: List<GeneratedSceneItem> = emptyList(),
-    val storyMemorySummary: String = ""
+    @JsonNames("story_memory_summary") val storyMemorySummary: String = ""
 )
 
 @Serializable
@@ -1660,9 +1668,16 @@ class LlmScriptGenerator(
         val resolvedSynopsis = buildObjectiveChapterSynopsis(chapterText)
         val remainingTail = if (wasTruncated) plan.remainingTail(targetEpItem.shots) else ""
         val coveredPrefix = chapterText.dropLast(remainingTail.length)
-        val updatedMemory = buildFaithfulMemorySummary(
-            previousChapterSummary, chapterNumber, resolvedEpTitle, buildObjectiveChapterSynopsis(coveredPrefix)
-        )
+        val llmMemory = if (allowLlmHookEnding && !wasTruncated) {
+            targetEpItem.storyMemorySummary.trim().ifBlank { bundle.storyMemorySummary.trim() }
+        } else ""
+        val updatedMemory = if (llmMemory.isNotBlank()) {
+            NovelHandoff.memory(splitPinnedDirectivesFromSummary(previousChapterSummary).second, llmMemory)
+        } else {
+            buildFaithfulMemorySummary(
+                previousChapterSummary, chapterNumber, resolvedEpTitle, buildObjectiveChapterSynopsis(coveredPrefix)
+            )
+        }
 
         val normalizedBundle = bundle.copy(
             episodes = listOf(

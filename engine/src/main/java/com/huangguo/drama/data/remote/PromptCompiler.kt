@@ -576,9 +576,6 @@ object PromptCompiler {
             if (triadLayering.promptDirective.isNotBlank()) add(triadLayering.promptDirective)
             if (actionBeat.promptDirective.isNotBlank()) add(actionBeat.promptDirective)
             if (eyeLine.promptDirective.isNotBlank()) add(eyeLine.promptDirective)
-            if (gutterTransition != null && gutterTransition != WebtoonGutterTransition.DEFAULT) {
-                add("转场留白节奏：${gutterTransition.label}")
-            }
             if (!hasPerCharWardrobe && wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
         }
         if (directionNotes.isNotEmpty()) {
@@ -983,9 +980,6 @@ object PromptCompiler {
             if (triadLayering.promptDirective.isNotBlank()) add(triadLayering.promptDirective)
             if (actionBeat.promptDirective.isNotBlank()) add(actionBeat.promptDirective)
             if (eyeLine.promptDirective.isNotBlank()) add(eyeLine.promptDirective)
-            if (gutterTransition != null && gutterTransition != WebtoonGutterTransition.DEFAULT) {
-                add("转场留白节奏：${gutterTransition.label}")
-            }
             if (!hasPerCharWardrobe && wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
         }
         if (directionDirectives.isNotEmpty()) {

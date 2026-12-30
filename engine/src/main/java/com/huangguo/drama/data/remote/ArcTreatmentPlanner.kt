@@ -52,6 +52,10 @@ object ArcTreatmentPlanner {
     private const val MIN_CLIMAX_EP = 10
     private const val MAX_CLIMAX_EP = 15
 
+    private val NEGATED_CLIMAX_REGEX = Regex(
+        """(?:并非|并不是|不是|没有|未曾|绝无|毫无|假装|假意|谈不上|不算)[\u4e00-\u9fa5]{0,4}(?:高潮|决战|反转|揭晓|真相|摊牌|告白|订婚|退婚|突破|觉醒|背叛|死亡|爆炸|围杀|大婚|越界|试探|撞破|失控|壁咚|强吻|拥吻|同床|捉奸|秘密曝光)"""
+    )
+
     private val CLIMAX_KEYWORDS = Regex(
         "高潮|决战|反转|揭晓|真相|摊牌|告白|订婚|退婚|突破|觉醒|背叛|死亡|爆炸|围杀|大婚|坠崖|重生|对决|巅峰|终局|" +
             "越界|试探|撞破|修罗场|把柄|条件交换|失控|壁咚|强吻|拥吻|初吻|同床|共度|事后|余韵|升温|误会|吃醋|占有|捉奸|秘密曝光|协议"
@@ -126,7 +130,8 @@ object ArcTreatmentPlanner {
         }
 
         val scores = ordered.associate { ch ->
-            ch.episodeNumber to CLIMAX_KEYWORDS.findAll("${ch.title} ${ch.synopsis}").count()
+            val sanitized = NEGATED_CLIMAX_REGEX.replace("${ch.title} ${ch.synopsis}", "")
+            ch.episodeNumber to CLIMAX_KEYWORDS.findAll(sanitized).count()
         }
         val climaxCandidates = ordered.filter { it.episodeNumber in climaxRange }
         val topClimaxEp = (climaxCandidates.ifEmpty { ordered })
@@ -151,7 +156,7 @@ object ArcTreatmentPlanner {
                 .distinct()
                 .take(5)
             val budget = if (isClimax) (baseShots * 1.25f).toInt().coerceAtLeast(baseShots + 1).coerceAtMost(120) else baseShots
-            val keyScenes = CLIMAX_KEYWORDS.findAll(ch.synopsis)
+            val keyScenes = CLIMAX_KEYWORDS.findAll(NEGATED_CLIMAX_REGEX.replace(ch.synopsis, ""))
                 .map { it.value }
                 .distinct()
                 .take(3)

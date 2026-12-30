@@ -87,7 +87,8 @@ class CloudImagePanelContext(
     val characterWardrobeStates: Map<String, String> = emptyMap(),
     val bindings: List<ComicImageBinding> = emptyList(),
     val cloudSafetyTier: WebtoonCloudSafetyTier? = null,
-    val compactPromptForNl: Boolean = true
+    val compactPromptForNl: Boolean = true,
+    val forceHeadOnlyRef: Boolean = false
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<CloudImagePanelContext>
 }
@@ -194,27 +195,41 @@ internal fun compactPromptForNaturalLanguageCloud(
         return isHardLock(seg) || l.contains("camera") ||
             l.contains("rim light") || l.contains("backlight") ||
             l.contains("bokeh") || l.contains("逆光") ||
-            l.contains("gaze") || l.contains("眼神") ||
-            l.contains("blush") || l.contains("微表情") ||
-            l.contains("eye contact") || l.contains("two-shot") ||
+            l.contains("浅景深") || l.contains("gaze") ||
+            l.contains("眼神") || l.contains("blush") ||
+            l.contains("微表情") || l.contains("eye contact") ||
+            l.contains("eyeline") || l.contains("视线") ||
+            l.contains("action beat") || l.contains("180°轴线") ||
+            l.contains("safe zone") || l.contains("情绪氛围") ||
+            l.contains("spatial identity lock") || l.contains("two-shot") ||
             l.contains("character appearance lock") || l.contains("光影") ||
             l.contains("lighting")
     }
-    val hardLocks = tailSegments.filter(::isHardLock).map { it.take(160) }
-    val softCritical = tailSegments.filter { isCritical(it) && !isHardLock(it) }.map { it.take(140) }
+    val hardLocks = tailSegments.filter(::isHardLock)
+        .sortedByDescending { seg ->
+            val l = seg.lowercase()
+            when {
+                l.contains("no text") || l.contains("无文字") -> 3
+                l.contains("wardrobe state") || l.contains("严禁画回") -> 2
+                l.contains("spatial identity lock") || NL_HARD_LOCK_REF_REGEX.containsMatchIn(seg) -> 1
+                else -> 0
+            }
+        }
+        .map { it.take(260) }
+    val softCritical = tailSegments.filter { isCritical(it) && !isHardLock(it) }.map { it.take(160) }
     val rest = tailSegments.filterNot(::isCritical)
     val budget = maxChars.coerceAtLeast(320)
-    val hardLockCost = hardLocks.sumOf { it.length + 2 }
-    val leadMax = ((budget - hardLockCost) * 0.65f).toInt().coerceIn(80, (budget * 0.45f).toInt().coerceAtLeast(80))
+    val reservedForLocks = minOf(hardLocks.sumOf { it.length + 2 }, (budget * 0.62f).toInt())
+    val leadMax = (budget - reservedForLocks).coerceIn(80, (budget * 0.45f).toInt().coerceAtLeast(80))
     val selected = linkedSetOf<String>()
     var length = 0
     val clippedLead = subjectLead.take(leadMax)
     selected += clippedLead
     length += clippedLead.length + 2
     for (seg in hardLocks) {
-        if (length + seg.length + 2 <= budget || selected.size <= 1 || seg.lowercase().let {
-                it.contains("wardrobe state") || it.contains("no text") || it.contains("严禁画回") || NL_HARD_LOCK_REF_REGEX.containsMatchIn(seg)
-            }) {
+        val l = seg.lowercase()
+        val mustKeep = l.contains("wardrobe state") || l.contains("no text") || l.contains("无文字") || l.contains("严禁画回")
+        if (length + seg.length + 2 <= budget || mustKeep) {
             selected += seg
             length += seg.length + 2
         }
@@ -250,7 +265,7 @@ fun comicImageSize(ratio: String): String? = when (ratio.trim()) {
     "21:9" -> "1344x576"
     "9:16" -> "720x1280"
     "1:2" -> "640x1280"
-    "9:21" -> "640x1488"
+    "9:21" -> "624x1456"
     else -> null
 }
 
@@ -801,7 +816,9 @@ class ImageGenerationService(
             when (effectiveConfig.providerType) {
                 ImageProviderType.OPENAI_COMPAT -> {
                     val cloudCtx = coroutineContext[CloudImagePanelContext]
-                    val compacted = if (cloudCtx?.compactPromptForNl != false && comicStaging) {
+                    val shouldCompact = cloudCtx?.compactPromptForNl == true ||
+                        (cloudCtx?.compactPromptForNl != false && comicStaging)
+                    val compacted = if (shouldCompact) {
                         compactPromptForNaturalLanguageCloud(
                             prompt = prompt,
                             modelName = effectiveConfig.modelName,
@@ -813,7 +830,7 @@ class ImageGenerationService(
                         prompt
                     }
                     val safeNeg = sanitizeNegativeForNaturalLanguageCloud(effectiveConfig.modelName, negativePrompt)
-                    val cloudPrompt = if (comicStaging && safeNeg.isNotBlank()) {
+                    val cloudPrompt = if ((comicStaging || cloudCtx?.compactPromptForNl == true) && safeNeg.isNotBlank()) {
                         "$compacted. Avoid: $safeNeg"
                     } else {
                         compacted
@@ -1436,6 +1453,11 @@ class ImageGenerationService(
         val globalState = (cloudCtx?.wardrobeState ?: comfyCtx?.wardrobeState).orEmpty().trim().uppercase()
         val charStates = cloudCtx?.characterWardrobeStates.orEmpty()
         val bindings = cloudCtx?.bindings.orEmpty().ifEmpty { comfyCtx?.bindings.orEmpty() }
+        if (cloudCtx?.forceHeadOnlyRef == true) {
+            return bindings
+                .filter { it.kind == ComicReferenceKind.CHARACTER }
+                .mapTo(linkedSetOf()) { it.path.trim() }
+        }
         val globalCrop = globalState in HEAD_ONLY_WARDROBE_STATES
         val anyPerCharCrop = charStates.values.any { it.trim().uppercase() in HEAD_ONLY_WARDROBE_STATES }
         if (!globalCrop && !anyPerCharCrop) return emptySet()

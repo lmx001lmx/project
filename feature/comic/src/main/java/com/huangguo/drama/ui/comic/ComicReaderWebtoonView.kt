@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -236,7 +237,7 @@ internal fun WebtoonStripReaderView(
                     translationY = zoom.pan.y
                 },
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             if (missingCount > 0) {
                 item(key = "missing_panels_banner") {
@@ -309,6 +310,26 @@ internal fun WebtoonStripReaderView(
                         onRegeneratePanel(panel.id, repairPrompt)
                     }
                 )
+                val transition = panel.gutterTransition
+                val gapDp = if (transition != null && transition != com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT) {
+                    (20f * transition.heightMultiplier * panel.gutterHeightMultiplier.coerceIn(0.3f, 4f)).coerceIn(8f, 180f).dp
+                } else {
+                    (12f * panel.gutterHeightMultiplier.coerceIn(0.3f, 4f)).coerceIn(4f, 120f).dp
+                }
+                if (transition != null && transition != com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(gapDp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color(transition.topColorHex), Color(transition.bottomColorHex))
+                                )
+                            )
+                    )
+                } else {
+                    Spacer(modifier = Modifier.height(gapDp))
+                }
             }
 
             if (previousChapter != null || nextChapter != null) {

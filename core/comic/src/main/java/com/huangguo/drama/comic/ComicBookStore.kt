@@ -3808,7 +3808,9 @@ class ComicBookStore(
         updateCaption: Boolean = caption != null,
         captionStyle: ComicCaptionStyle? = null,
         sfxStyle: ComicSfxStyle? = null,
-        placementZone: ComicBubblePlacementZone? = null
+        placementZone: ComicBubblePlacementZone? = null,
+        updateCaptionStyle: Boolean = captionStyle != null,
+        updateSfxStyle: Boolean = sfxStyle != null
     ): ComicChapter? = lock.withLock {
         val targetFile = chapterJsonFile(projectId, chapterId)
         val existing = readChapterLocked(targetFile) ?: return@withLock null
@@ -3819,13 +3821,21 @@ class ComicBookStore(
             panel.copy(
                 bubbles = panel.bubbles.map { bubble ->
                     if (onlySameType != null && bubble.type != onlySameType) bubble else {
+                        val nextZone = placementZone ?: bubble.placementZone
+                        val syncedAnchor = when {
+                            placementZone == null || placementZone == bubble.placementZone -> bubble.anchor
+                            placementZone == ComicBubblePlacementZone.GUTTER_ABOVE -> ComicBubbleAnchor.TOP_LEFT
+                            placementZone == ComicBubblePlacementZone.GUTTER_BELOW -> ComicBubbleAnchor.BOTTOM_LEFT
+                            else -> bubble.anchor
+                        }
                         bubble.copy(
                             fontScale = clampedScale,
                             verticalTextOverride = verticalTextOverride,
                             caption = if (updateCaption) caption else bubble.caption,
-                            captionStyle = captionStyle ?: bubble.captionStyle,
-                            sfxStyle = sfxStyle ?: bubble.sfxStyle,
-                            placementZone = placementZone ?: bubble.placementZone
+                            captionStyle = if (updateCaptionStyle) captionStyle else bubble.captionStyle,
+                            sfxStyle = if (updateSfxStyle) sfxStyle else bubble.sfxStyle,
+                            placementZone = nextZone,
+                            anchor = syncedAnchor
                         )
                     }
                 }

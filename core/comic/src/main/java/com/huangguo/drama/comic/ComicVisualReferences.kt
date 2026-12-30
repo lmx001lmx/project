@@ -60,6 +60,11 @@ fun shouldCarryPreviousPanelReference(previous: ComicPanel, current: ComicPanel)
     val sameScene = previous.sceneName.isBlank() || current.sceneName.isBlank() ||
         previous.sceneName.trim().equals(current.sceneName.trim(), ignoreCase = true)
     if (!sameScene) return false
+    val prevChars = previous.characterNames.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+    val curChars = current.characterNames.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+    if (prevChars.isNotEmpty() && curChars.isNotEmpty() && prevChars.intersect(curChars).isEmpty()) {
+        return false
+    }
     val outfitOrTimeBreak = PREVIOUS_REF_BREAKER_REGEX.containsMatchIn(
         "${current.visualPrompt} ${current.cameraAngle}"
     ) || panelBreaksPreviousByWardrobe(previous, current)

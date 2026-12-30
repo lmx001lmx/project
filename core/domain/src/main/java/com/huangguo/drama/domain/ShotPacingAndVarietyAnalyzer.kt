@@ -29,7 +29,8 @@ data class V2PacingFrame(
     val panelRhythm: String = "",
     val wardrobeState: String = "",
     val characterKey: String = "",
-    val spatialAnchor: String = ""
+    val spatialAnchor: String = "",
+    val dominantCharacterName: String = ""
 )
 
 data class PacingIssue(
@@ -180,8 +181,13 @@ object ShotPacingAndVarietyAnalyzer {
             )
         }
 
-        // 3b) 同格双人站位锚点与视线方向矛盾检查（如 DOMINANT_LEFT_RECEPTIVE_RIGHT 却标为 LOOKING_LEFT）
+        // 3b) 同格双人站位锚点与视线方向矛盾检查（仅在主体未指向受控方时触发，避免反打客体误报）
         val anchorConflictIndexes = sorted.filter { frame ->
+            val dom = frame.dominantCharacterName.trim()
+            val curChar = frame.characterKey.trim()
+            if (dom.isNotEmpty() && curChar.isNotEmpty() && !curChar.equals(dom, ignoreCase = true)) {
+                return@filter false
+            }
             val anchor = frame.spatialAnchor.trim().uppercase()
             when (anchor) {
                 "DOMINANT_LEFT_RECEPTIVE_RIGHT" -> frame.eyeLine == WebtoonEyeLine.LOOKING_LEFT
@@ -314,10 +320,14 @@ object ShotPacingAndVarietyAnalyzer {
                 run++
                 val isProtectedEstablishing = position == 0 || (current.shotIndex == 1 && current.scale == ShotScale.WS)
                 val isSilentBreathBeat = current.dialogue.isBlank() && current.narration.isBlank()
-                if (run > MAX_CONSECUTIVE_SCALE && current.id !in lockedShotIds && !isProtectedEstablishing && !isSilentBreathBeat) {
+                if (isProtectedEstablishing || isSilentBreathBeat) {
+                    run = 1
+                } else if (run > MAX_CONSECUTIVE_SCALE && current.id !in lockedShotIds) {
                     val nextScale = indexes.getOrNull(position + 1)?.let { result[it].scale }
-                    val alt = narrativeOrder.firstOrNull { it != previous.scale && it != nextScale }
-                        ?: ShotScale.MS
+                    val allowOts = current.characterIds.size >= 2
+                    val alt = narrativeOrder.firstOrNull {
+                        it != previous.scale && it != nextScale && (allowOts || it != ShotScale.OTS)
+                    } ?: ShotScale.MS
                     result[i] = current.copy(scale = alt)
                     run = 1
                 }

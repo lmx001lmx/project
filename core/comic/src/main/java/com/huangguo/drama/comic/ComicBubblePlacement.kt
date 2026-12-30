@@ -54,7 +54,10 @@ object ComicBubblePlacement {
                 sample.getPixels(pixels, 0, sample.width, 0, 0, sample.width, sample.height)
                 val density = detailMap(pixels, sample.width, sample.height)
                 val skin = skinToneMap(pixels, sample.width, sample.height)
-                result[panel.id] = place(panel.bubbles, width, height, faces, density, skin)
+                result[panel.id] = place(
+                    panel.bubbles, width, height, faces, density, skin,
+                    allowGutterFallback = true
+                )
             } finally { sample.recycle() }
         }
         return result

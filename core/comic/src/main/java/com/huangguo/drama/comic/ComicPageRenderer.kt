@@ -1067,15 +1067,6 @@ internal object ComicToneProcessor {
                 outG *= shade
                 outB *= shade
 
-                if (warmGlow > 0.001f && mode == ComicToneMode.NONE) {
-                    val luma = 0.299f * outR + 0.587f * outG + 0.114f * outB
-                    val bloom = smoothstep(0.55f, 1.0f, luma) * warmGlow
-                    // 顶通彩漫柔和暖调高光溢色（柔粉金辉光），避免过曝发白
-                    outR = outR + bloom * 0.48f * (1f - outR * 0.35f)
-                    outG = outG + bloom * 0.31f * (1f - outG * 0.35f)
-                    outB = outB + bloom * 0.18f * (1f - outB * 0.35f)
-                }
-
                 if (grainStrength > 0.001f) {
                     var hVal = x * 374761393 + y * 668265263
                     hVal = (hVal xor (hVal ushr 13)) * 1274126177
@@ -1092,6 +1083,79 @@ internal object ComicToneProcessor {
                 row[x] = (a shl 24) or (ri shl 16) or (gi shl 8) or bi
             }
             bitmap.setPixels(row, 0, w, 0, y, w, 1)
+        }
+        if (warmGlow > 0.001f && mode == ComicToneMode.NONE) {
+            applySpatialWarmBloom(bitmap, warmGlow)
+        }
+    }
+
+    /** 降采样可分离水平+垂直盒式模糊高光溢色（真实空间柔光 Bloom），避免仅逐像素提亮发白。 */
+    private fun applySpatialWarmBloom(bitmap: Bitmap, strength: Float) {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 8 || h < 8) return
+        val scale = max(1, max(w, h) / 160)
+        val bw = max(4, w / scale)
+        val bh = max(4, h / scale)
+        val small = Bitmap.createScaledBitmap(bitmap, bw, bh, true)
+        val tmp = FloatArray(bw * bh)
+        val glow = FloatArray(bw * bh)
+        val smallPx = IntArray(bw * bh)
+        try {
+            small.getPixels(smallPx, 0, bw, 0, 0, bw, bh)
+            for (i in smallPx.indices) {
+                val p = smallPx[i]
+                val r = ((p ushr 16) and 0xFF) / 255f
+                val g = ((p ushr 8) and 0xFF) / 255f
+                val b = (p and 0xFF) / 255f
+                val luma = 0.299f * r + 0.587f * g + 0.114f * b
+                tmp[i] = smoothstep(0.56f, 1.0f, luma)
+            }
+            val radius = 3
+            val win = radius * 2 + 1
+            for (y in 0 until bh) {
+                val base = y * bw
+                for (x in 0 until bw) {
+                    var sum = 0f
+                    for (k in -radius..radius) {
+                        sum += tmp[base + (x + k).coerceIn(0, bw - 1)]
+                    }
+                    glow[base + x] = sum / win
+                }
+            }
+            for (x in 0 until bw) {
+                for (y in 0 until bh) {
+                    var sum = 0f
+                    for (k in -radius..radius) {
+                        sum += glow[(y + k).coerceIn(0, bh - 1) * bw + x]
+                    }
+                    tmp[y * bw + x] = (sum / win).coerceIn(0f, 1f)
+                }
+            }
+            val row = IntArray(w)
+            for (y in 0 until h) {
+                bitmap.getPixels(row, 0, w, 0, y, w, 1)
+                val sy = (y * bh / h).coerceIn(0, bh - 1)
+                val rowBase = sy * bw
+                for (x in 0 until w) {
+                    val px = row[x]
+                    val a = (px ushr 24) and 0xFF
+                    if (a == 0) continue
+                    val sx = (x * bw / w).coerceIn(0, bw - 1)
+                    val bVal = tmp[rowBase + sx] * strength
+                    if (bVal <= 0.002f) continue
+                    val r = ((px ushr 16) and 0xFF) / 255f
+                    val g = ((px ushr 8) and 0xFF) / 255f
+                    val b = (px and 0xFF) / 255f
+                    val nr = ((r + bVal * 0.48f * (1f - r * 0.3f)) * 255f).roundToInt().coerceIn(0, 255)
+                    val ng = ((g + bVal * 0.30f * (1f - g * 0.3f)) * 255f).roundToInt().coerceIn(0, 255)
+                    val nb = ((b + bVal * 0.16f * (1f - b * 0.3f)) * 255f).roundToInt().coerceIn(0, 255)
+                    row[x] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
+                }
+                bitmap.setPixels(row, 0, w, 0, y, w, 1)
+            }
+        } finally {
+            if (small !== bitmap) small.recycle()
         }
     }
 
@@ -1452,6 +1516,7 @@ class ComicPageRenderer {
                     val width = min(maxW, (height * ComicLayoutEngine.parseAspectRatio(panel.aspect)).roundToInt())
                     val rawPanelBitmap = renderSlot(
                         panel, width, height, monochrome, chapter.artStyle, verticalText, resolvedStyle,
+                        hideBorder = panel.panelIndex in fullBleedPanelIndices,
                         chapterPostProcess = chapter.tonePostProcess,
                         renderSecondaryAndGutterExternally = true
                     )

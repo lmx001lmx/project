@@ -139,7 +139,7 @@ fun ComicPublishCenterDialog(
     onShareExport: (String) -> Unit = {},
     onExportBundle: (ComicPublishBundleAction, ComicBookPublishConfig) -> Unit
 ) {
-    val selectionKey = chapters.map { Triple(it.projectId, it.id, it.contentVersion) }
+    val selectionKey = chapters.map { it.projectId to it.id }
     val formState = remember(projectTitle, selectionKey) { ComicPublicationFormState(projectTitle, chapters) }
     var importPolicy by remember(projectTitle, selectionKey) { mutableStateOf(ComicImportConflictPolicy.SAVE_AS_NEW_VERSION) }
     var importInProgress by remember(projectTitle, selectionKey) { mutableStateOf(false) }

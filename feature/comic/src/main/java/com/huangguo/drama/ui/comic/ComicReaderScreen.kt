@@ -862,7 +862,10 @@ fun ComicReaderScreen(
                                 text = aspect.ratioLabel + when (aspect) {
                                     ComicPanelAspect.WIDE_16_9 -> "（标准宽屏默认）"
                                     ComicPanelAspect.ULTRAWIDE_21_9 -> "（电影极宽银幕）"
+                                    ComicPanelAspect.PORTRAIT_4_5 -> "（竖版人物特写）"
                                     ComicPanelAspect.TALL_9_16 -> "（竖屏高冲击）"
+                                    ComicPanelAspect.TALL_1_2 -> "（韩漫长竖格）"
+                                    ComicPanelAspect.TALL_9_21 -> "（极长竖格留白）"
                                     else -> ""
                                 },
                                 color = if (active) HuangguoColors.MangoGold else HuangguoColors.TextPrimary,

@@ -944,7 +944,7 @@ private suspend fun DramaRepository.recentStoryMemory(projectId: String, newestF
         val previous = dao.getEpisode(id) ?: error("前章已删除，请重试")
         check(previous.projectId == projectId) { "前章归属已变更" }
         if (previous.storyMemorySummary.isNotBlank()) history += previous.storyMemorySummary
-        if (history.size == 4) break
+        if (history.size == 8) break
     }
     return NovelHandoff.memory(*history.asReversed().toTypedArray())
 }

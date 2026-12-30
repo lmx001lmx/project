@@ -81,8 +81,9 @@ internal object NovelSegments {
 
     private fun isHighTensionParagraph(paragraph: String): Boolean {
         if (paragraph.isBlank()) return false
-        return TENSION_CUES_REGEX.containsMatchIn(paragraph) ||
-            EMOTION_PUNCT_REGEX.findAll(paragraph).count() >= 2
+        val sanitized = NEGATED_TENSION_REGEX.replace(paragraph, "")
+        return TENSION_CUES_REGEX.containsMatchIn(sanitized) ||
+            EMOTION_PUNCT_REGEX.findAll(sanitized).count() >= 2
     }
 
     private fun isShortDialogueParagraph(paragraph: String): Boolean {

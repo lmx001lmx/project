@@ -215,7 +215,10 @@ enum class ComicPanelAspect(
     STANDARD_4_3("4:3", 4f, 3f),
     SQUARE_1_1("1:1", 1f, 1f),
     PORTRAIT_3_4("3:4", 3f, 4f),
+    PORTRAIT_4_5("4:5", 4f, 5f),
     TALL_9_16("9:16", 9f, 16f),
+    TALL_1_2("1:2", 1f, 2f),
+    TALL_9_21("9:21", 9f, 21f),
     PORTRAIT_2_3("2:3", 2f, 3f);
 
     val aspectRatio: Float

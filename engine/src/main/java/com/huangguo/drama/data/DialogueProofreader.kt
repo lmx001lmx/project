@@ -310,7 +310,14 @@ object DialogueProofreader {
                 if (speakerId.isNotEmpty()) {
                     val unquoted = QUOTED_SEGMENT_REGEX.replace(speechText, "")
                     val partnerIds = shot.characterIds.filter { it != speakerId && it in charById }
-                    val targetIdForPair = partnerIds.singleOrNull()
+                    val targetIdForPair = partnerIds.singleOrNull() ?: partnerIds.firstOrNull { pid ->
+                        val tName = charById[pid]?.name?.trim().orEmpty()
+                        tName.length >= 2 && (unquoted.contains(tName) ||
+                            unquoted.contains("阿${tName.last()}") ||
+                            FORMAL_TITLE_SUFFIX_REGEX.findAll(unquoted).any {
+                                it.groupValues[1] == tName.take(1) || it.groupValues[1] == tName.take(2)
+                            })
+                    }
                     if (targetIdForPair != null) {
                         val pairKey = "$speakerId->$targetIdForPair"
                         val hasPolite = POLITE_YOU_REGEX.containsMatchIn(unquoted)
@@ -431,15 +438,26 @@ object DialogueProofreader {
         val charById = characters.associateBy { it.id }
         val honorificByPair = priorCarryover?.honorificByPair?.toMutableMap() ?: mutableMapOf()
         val intimatePairs = priorCarryover?.intimatePairs?.toMutableSet() ?: mutableSetOf()
-        val traces = priorCarryover?.physicalTraces?.toMutableSet() ?: mutableSetOf()
+        val tracesBySubject = mutableMapOf<String, MutableSet<String>>()
+        priorCarryover?.physicalTraces?.takeIf { it.isNotEmpty() }?.let {
+            tracesBySubject["__GLOBAL__"] = it.toMutableSet()
+        }
 
         for (shot in shots.sortedBy { it.shotIndex }) {
             val combined = "${shot.visualPrompt} ${shot.dialogue} ${shot.narration}"
+            val subjectKey = if (shot.characterIds.size == 1) shot.characterIds.single() else "__GLOBAL__"
             if (TRACE_RESET_CUE_REGEX.containsMatchIn(combined)) {
-                traces.clear()
+                val isGlobalReset = Regex("""次日|第二天|几天后|数日后|清晨|翌日""").containsMatchIn(combined)
+                if (isGlobalReset || subjectKey == "__GLOBAL__") {
+                    tracesBySubject.clear()
+                } else {
+                    tracesBySubject.remove(subjectKey)
+                }
             }
             for (term in PHYSICAL_TRACE_TERMS) {
-                if (combined.contains(term)) traces += term
+                if (combined.contains(term)) {
+                    tracesBySubject.getOrPut(subjectKey) { mutableSetOf() } += term
+                }
             }
             for (rawLine in shot.dialogue.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }) {
                 val match = SPEAKER_PREFIX_REGEX.matchEntire(rawLine)
@@ -448,7 +466,14 @@ object DialogueProofreader {
                 val speaker = resolveSpeaker(speakerLabel, shot.characterIds, characters, charById) ?: continue
                 val unquoted = QUOTED_SEGMENT_REGEX.replace(speechText, "")
                 val partnerIds = shot.characterIds.filter { it != speaker.id && it in charById }
-                val singlePartner = partnerIds.singleOrNull()
+                val singlePartner = partnerIds.singleOrNull() ?: partnerIds.firstOrNull { pid ->
+                    val tName = charById[pid]?.name?.trim().orEmpty()
+                    tName.length >= 2 && (unquoted.contains(tName) ||
+                        unquoted.contains("阿${tName.last()}") ||
+                        FORMAL_TITLE_SUFFIX_REGEX.findAll(unquoted).any {
+                            it.groupValues[1] == tName.take(1) || it.groupValues[1] == tName.take(2)
+                        })
+                }
                 if (singlePartner != null) {
                     val key = "${speaker.id}->$singlePartner"
                     val hasPolite = POLITE_YOU_REGEX.containsMatchIn(unquoted)
@@ -471,6 +496,7 @@ object DialogueProofreader {
                 }
             }
         }
+        val traces = tracesBySubject.values.flatten().toSet()
         return EpisodeContinuityCarryover(
             honorificByPair = honorificByPair,
             intimatePairs = intimatePairs,

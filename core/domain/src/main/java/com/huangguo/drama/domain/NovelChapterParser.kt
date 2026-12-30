@@ -77,6 +77,11 @@ object NovelChapterParser {
         RegexOption.IGNORE_CASE
     )
 
+    // Matches Korean webnovel/webtoon chapter headings: "제1화", "1화", "제 12 화 - 제목", "프롤로그", "에필로그", "외전"
+    private val KO_CHAPTER_REGEX = Regex(
+        """^(?:제\s*\d+\s*[화장회부편]|\d+\s*화|프롤로그|에필로그|외전\s*\d*|후기)(?:$|[\s:：·\-—.．].*)$"""
+    )
+
     private val BOOK_TITLE_BRACKET_REGEX = Regex("""^《([^《》]{1,40})》$""")
     private val BOOK_TITLE_LABEL_REGEX = Regex("""^(?:书名|作品|小说名)\s*[:：]\s*(.{1,40})$""")
 
@@ -1790,6 +1795,7 @@ object NovelChapterParser {
         if (CN_CHAPTER_WITH_SEP_REGEX.matches(line)) return true
         if (CN_SPECIAL_SECTION_REGEX.matches(line)) return true
         if (EN_CHAPTER_REGEX.matches(line)) return true
+        if (KO_CHAPTER_REGEX.matches(line)) return true
         if (line.length <= 36 &&
             !line.contains('，') &&
             !line.contains('；') &&

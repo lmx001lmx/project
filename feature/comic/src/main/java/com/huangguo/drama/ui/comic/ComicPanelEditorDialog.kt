@@ -80,6 +80,9 @@ import com.huangguo.drama.comic.ComicReadingDirection
 import com.huangguo.drama.comic.ComicSpeechBubble
 import com.huangguo.drama.comic.ComicTonePostProcess
 import com.huangguo.drama.comic.ComicTypographyConfig
+import com.huangguo.drama.domain.model.WebtoonActionBeat
+import com.huangguo.drama.domain.model.WebtoonEyeLine
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.comic.ComicLayoutEngine
 import com.huangguo.drama.comic.needsVisionReview
@@ -161,16 +164,25 @@ fun ComicPanelEditorDialog(
     var aspectDraft by remember(panel.id) { mutableStateOf(panel.aspect) }
     var lightingKeyDraft by remember(panel.id) { mutableStateOf(panel.lightingKey) }
     var accentColorHintDraft by remember(panel.id) { mutableStateOf(panel.accentColorHint) }
+    var modelOverrideDraft by remember(panel.id) { mutableStateOf(panel.modelOverride) }
+    var gutterTransitionDraft by remember(panel.id) { mutableStateOf(panel.gutterTransition ?: WebtoonGutterTransition.DEFAULT) }
+    var actionBeatDraft by remember(panel.id) { mutableStateOf(panel.actionBeat) }
+    var eyeLineDraft by remember(panel.id) { mutableStateOf(panel.eyeLine) }
     val parsedCharacters = remember(charactersDraft) {
         charactersDraft.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
     }
     val trimmedPrompt = promptDraft.trim().ifBlank { baseline.visualPrompt }
     val trimmedCamera = cameraAngleDraft.trim()
     val trimmedAccentHint = accentColorHintDraft.trim()
+    val trimmedModelOverride = modelOverrideDraft.trim()
+    val effectiveGutterTransition = gutterTransitionDraft.takeIf { it != WebtoonGutterTransition.DEFAULT }
     val drawingChanged = trimmedPrompt != baseline.visualPrompt || trimmedCamera != baseline.cameraAngle ||
         parsedCharacters != baseline.characterNames || aspectDraft != baseline.aspect ||
-        lightingKeyDraft != baseline.lightingKey || trimmedAccentHint != baseline.accentColorHint
-    val hasDraft = drawingChanged || editableBubbles.toList() != baseline.bubbles || effectsDraft != baseline.effects
+        lightingKeyDraft != baseline.lightingKey || trimmedAccentHint != baseline.accentColorHint ||
+        trimmedModelOverride != baseline.modelOverride || actionBeatDraft != baseline.actionBeat ||
+        eyeLineDraft != baseline.eyeLine
+    val hasDraft = drawingChanged || editableBubbles.toList() != baseline.bubbles || effectsDraft != baseline.effects ||
+        effectiveGutterTransition != baseline.gutterTransition
     val canRestructure = !isBusy && !saving && !hasDraft
     var selectedBubbleIdx by remember(panel.id) { mutableIntStateOf(0) }
     var dragTailMode by remember(panel.id) { mutableStateOf(false) }
@@ -193,6 +205,10 @@ fun ComicPanelEditorDialog(
             aspectDraft = panel.aspect
             lightingKeyDraft = panel.lightingKey
             accentColorHintDraft = panel.accentColorHint
+            modelOverrideDraft = panel.modelOverride
+            gutterTransitionDraft = panel.gutterTransition ?: WebtoonGutterTransition.DEFAULT
+            actionBeatDraft = panel.actionBeat
+            eyeLineDraft = panel.eyeLine
             editableBubbles.clear()
             editableBubbles.addAll(panel.bubbles)
             bubbleUndo.clear(); bubbleRedo.clear()
@@ -228,6 +244,10 @@ fun ComicPanelEditorDialog(
             aspect = aspectDraft,
             lightingKey = lightingKeyDraft,
             accentColorHint = trimmedAccentHint,
+            modelOverride = trimmedModelOverride,
+            gutterTransition = effectiveGutterTransition,
+            actionBeat = actionBeatDraft,
+            eyeLine = eyeLineDraft,
             effects = effectsDraft,
             bubbles = if (dropBlank) editableBubbles.filter { it.text.isNotBlank() } else editableBubbles.toList()
         )
@@ -245,6 +265,10 @@ fun ComicPanelEditorDialog(
                 aspectDraft = draft.aspect
                 lightingKeyDraft = draft.lightingKey
                 accentColorHintDraft = draft.accentColorHint
+                modelOverrideDraft = draft.modelOverride
+                gutterTransitionDraft = draft.gutterTransition ?: WebtoonGutterTransition.DEFAULT
+                actionBeatDraft = draft.actionBeat
+                eyeLineDraft = draft.eyeLine
                 editableBubbles.clear()
                 editableBubbles.addAll(draft.bubbles)
                 selectedBubbleIdx = selectedBubbleIdx.coerceAtMost((editableBubbles.size - 1).coerceAtLeast(0))
@@ -803,6 +827,86 @@ fun ComicPanelEditorDialog(
                                     shape = RoundedCornerShape(12.dp),
                                     colors = warmPaperFieldColors()
                                 )
+
+                                Text(
+                                    text = "单格生图模型覆写（双模型分层）",
+                                    color = HuangguoColors.TextMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        "" to "跟随全局",
+                                        "gpt-image-2.6-sunburst" to "sunburst 精绘",
+                                        "agnes-image-2.5-flash" to "flash 速出"
+                                    ).forEach { (id, label) ->
+                                        WarmSelectablePill(
+                                            label = label,
+                                            selected = trimmedModelOverride == id,
+                                            onClick = { modelOverrideDraft = id }
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "格间转场留白带（条漫预演与导出）",
+                                    color = HuangguoColors.TextMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    WebtoonGutterTransition.entries.forEach { trans ->
+                                        WarmSelectablePill(
+                                            label = trans.shortBadge.ifBlank { trans.label },
+                                            selected = gutterTransitionDraft == trans,
+                                            onClick = { gutterTransitionDraft = trans }
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "动作相位（Action Beat）",
+                                    color = HuangguoColors.TextMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    WebtoonActionBeat.entries.forEach { beat ->
+                                        WarmSelectablePill(
+                                            label = beat.shortBadge.ifBlank { beat.label },
+                                            selected = actionBeatDraft == beat,
+                                            onClick = { actionBeatDraft = beat }
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "视线方向（Eye Line）",
+                                    color = HuangguoColors.TextMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    WebtoonEyeLine.entries.forEach { eye ->
+                                        WarmSelectablePill(
+                                            label = eye.shortBadge.ifBlank { eye.label },
+                                            selected = eyeLineDraft == eye,
+                                            onClick = { eyeLineDraft = eye }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

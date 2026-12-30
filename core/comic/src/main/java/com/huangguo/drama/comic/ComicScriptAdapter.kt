@@ -87,7 +87,7 @@ object ComicScriptAdapter {
     private const val MAX_TOTAL_CHUNKED_CHARS = DEFAULT_CHUNK_MAX_CHARS * MAX_CHAPTER_CHUNKS
     private const val MIN_TARGET_PANELS = 4
     const val MAX_LLM_PANELS = 80
-    private const val MAX_PARSED_LLM_PANELS = 96
+    private const val MAX_PARSED_LLM_PANELS = 120
     private const val MAX_LLM_BUBBLES_PER_PANEL = 4
     private const val MAX_NARRATION_CHARS = 42
 
@@ -1396,6 +1396,9 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
         ComicPanelAspect.entries.firstOrNull { it.name == normalized }?.let { return it }
 
         return when {
+            normalized.contains("9_21") || normalized.contains("9:21") -> ComicPanelAspect.TALL_9_21
+            normalized.contains("1_2") || normalized.contains("1:2") -> ComicPanelAspect.TALL_1_2
+            normalized.contains("4_5") || normalized.contains("4:5") -> ComicPanelAspect.PORTRAIT_4_5
             normalized.contains("21_9") || normalized.contains("21:9") || normalized.contains("ULTRAWIDE") ->
                 ComicPanelAspect.ULTRAWIDE_21_9
             normalized.contains("16_9") || normalized.contains("16:9") || normalized.contains("WIDE") || normalized.contains("LANDSCAPE") ->
@@ -1774,7 +1777,9 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             return if (format == ComicFormat.WEBTOON_STRIP) ComicPanelAspect.TALL_9_16 else ComicPanelAspect.ULTRAWIDE_21_9
         }
         val hasShout = bubbles.any { it.type == ComicBubbleType.SHOUT }
-        if (hasShout) return ComicPanelAspect.ULTRAWIDE_21_9
+        if (hasShout) {
+            return if (format == ComicFormat.WEBTOON_STRIP) ComicPanelAspect.TALL_9_16 else ComicPanelAspect.ULTRAWIDE_21_9
+        }
         return if (format == ComicFormat.WEBTOON_STRIP) {
             when (index % 3) {
                 0 -> ComicPanelAspect.PORTRAIT_3_4
