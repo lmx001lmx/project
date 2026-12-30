@@ -892,17 +892,17 @@ class ComicScriptAdapterTest {
     fun automaticLongChapterUsesTheSamePlanForPreviewAndOfflinePanels() = runTest {
         val text = "雨".repeat(12000) + "雪".repeat(2000)
         val parts = ComicScriptAdapter.completeChunks(text)
-        assertEquals(listOf(36, 8), ComicScriptAdapter.panelTargets(parts, 0))
+        assertEquals(listOf(47, 8), ComicScriptAdapter.panelTargets(parts, 0))
         assertEquals(listOf(3, 2), ComicScriptAdapter.panelTargets(parts, 5))
-        assertEquals(44, ComicScriptAdapter.estimateEpisodePanelCount(text))
+        assertEquals(55, ComicScriptAdapter.estimateEpisodePanelCount(text))
         fun cost(target: Int?) = ComicGenerationPipeline.estimateBatchComicCostCny(
             listOf(ComicBatchChapterInput(1, "风雪", text)), ComicBatchJobMetadata(targetPanelCount = target),
             emptyList(), emptyList(), null, "", 0.5, null, "")
-        assertEquals(44.0, cost(null), 0.0001)
+        assertEquals(55.0, cost(null), 0.0001)
         assertEquals(5.0, cost(5), 0.0001)
         val pipeline = ComicGenerationPipeline(ComicBookStore(tempFolder.root), panelImageGenerator = { _, _, _, _ -> error("unused") })
         val chapter = pipeline.adaptChapter("p", "ch", "风雪", text)
-        assertEquals(44, chapter.panels.size)
+        assertEquals(55, chapter.panels.size)
         assertEquals(text.length, chapter.processedChars)
         assertFalse(chapter.truncated)
     }
@@ -971,14 +971,23 @@ class ComicScriptAdapterTest {
         )
         assertEquals(4, clampedMin.panels.size)
 
+        val withinNewCap = ComicScriptAdapter.adaptChapterOffline(
+            projectId = "proj_target",
+            chapterId = "ch_60",
+            chapterTitle = "60格商业容量",
+            chapterText = novelText,
+            targetPanelCount = 60
+        )
+        assertEquals(60, withinNewCap.panels.size)
+
         val clampedMax = ComicScriptAdapter.adaptChapterOffline(
             projectId = "proj_target",
             chapterId = "ch_max",
             chapterTitle = "钳制上限",
             chapterText = novelText,
-            targetPanelCount = 60
+            targetPanelCount = 120
         )
-        assertEquals(36, clampedMax.panels.size)
+        assertEquals(80, clampedMax.panels.size)
     }
 
     @Test

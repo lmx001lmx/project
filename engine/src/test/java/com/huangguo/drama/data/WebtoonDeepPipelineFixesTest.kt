@@ -98,7 +98,10 @@ class WebtoonDeepPipelineFixesTest {
 
     @Test
     fun comicVisualReferences_breaksPreviousPanelByWardrobeEnumWithoutKeywords() {
-        val tempImg = File.createTempFile("prev_panel_", ".png").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        val minimalPng = java.util.Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        val tempImg = File.createTempFile("prev_panel_", ".png").apply { writeBytes(minimalPng) }
         try {
             val prev = ComicPanel(
                 id = "p0", panelIndex = 0, visualPrompt = "走廊对话", sceneName = "卧室",

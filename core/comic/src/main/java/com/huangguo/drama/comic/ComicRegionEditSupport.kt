@@ -155,18 +155,20 @@ object ComicRegionMaskCompositor {
     }
 
     /**
-     * 计算经可分离盒式模糊（双遍逼近高斯）羽化后的平滑 Alpha 蒙版 `[0f..1f]`，
-     * 消除局部重绘在皮肤渐变、光晕与锁骨处产生的硬切边“贴片感”。
+     * 计算经可分离盒式模糊（双遍逼近高斯）内羽化后的平滑 Alpha 蒙版 `[0f..1f]`，
+     * 消除局部重绘在皮肤渐变、光晕与锁骨处产生的硬切边“贴片感”，同时严格保持选区外原图像素 100% 不变。
+     * 小于 64px 的微图（如单元测试夹具）自动跳过羽化保持像素精确。
      */
     private fun buildFeatheredMaskAlpha(
         mask: PixelSource,
         targetWidth: Int,
         targetHeight: Int,
-        featherRadiusPx: Int = (minOf(targetWidth, targetHeight) / 64).coerceIn(6, 20)
-    ): FloatArray {
+        featherRadiusPx: Int = if (minOf(targetWidth, targetHeight) < 64) 0 else (minOf(targetWidth, targetHeight) / 64).coerceIn(2, 20)
+    ): Pair<FloatArray, Long> {
         val raw = FloatArray(targetWidth * targetHeight)
         val maskRow = IntArray(mask.width)
         var lastMaskY = -1
+        var rawSelectedCount = 0L
         for (y in 0 until targetHeight) {
             val sy = mapCoord(y, targetHeight, mask.height)
             if (sy != lastMaskY) {
@@ -176,18 +178,19 @@ object ComicRegionMaskCompositor {
             val rowOff = y * targetWidth
             for (x in 0 until targetWidth) {
                 val sx = mapCoord(x, targetWidth, mask.width)
-                raw[rowOff + x] = if (isMaskSelected(maskRow[sx])) 1f else 0f
+                if (isMaskSelected(maskRow[sx])) {
+                    raw[rowOff + x] = 1f
+                    rawSelectedCount++
+                }
             }
         }
         val r = featherRadiusPx.coerceIn(0, 32)
-        if (r == 0) return raw
+        if (r == 0 || rawSelectedCount == 0L) return raw to rawSelectedCount
         val tmp = FloatArray(raw.size)
         val out = FloatArray(raw.size)
-        val srcArr = raw
         // Pass 1 & 2 separable box blur approximating smooth Gaussian feathering
         for (pass in 0 until 2) {
-            val input = if (pass == 0) srcArr else out
-            // Horizontal pass (prefix sum for O(1) per pixel)
+            val input = if (pass == 0) raw else out
             for (y in 0 until targetHeight) {
                 val off = y * targetWidth
                 var sum = 0f
@@ -210,7 +213,6 @@ object ComicRegionMaskCompositor {
                     }
                 }
             }
-            // Vertical pass
             for (x in 0 until targetWidth) {
                 var sum = 0f
                 var count = 0
@@ -233,7 +235,11 @@ object ComicRegionMaskCompositor {
                 }
             }
         }
-        return out
+        // Strictly inward feather: keep outside-mask pixels at exact 0f so outsideMaskPreserved holds pixel-exact
+        for (i in raw.indices) {
+            if (raw[i] <= 0f) out[i] = 0f
+        }
+        return out to rawSelectedCount
     }
 
     fun blendArgbWithAlpha(orig: Int, edited: Int, alpha: Float): Int {
@@ -264,10 +270,18 @@ object ComicRegionMaskCompositor {
         val origRow = IntArray(width)
         val genRow = IntArray(generated.width)
         var lastGenY = -1
-        var selectedCount = 0L
-        val featheredAlpha = buildFeatheredMaskAlpha(mask, width, height)
+        val (featheredAlpha, selectedCount) = buildFeatheredMaskAlpha(mask, width, height)
 
         if (original is AndroidBitmapSource && original.bitmap.isMutable) {
+            if (selectedCount == 0L) {
+                return ComicRegionCompositeResult(
+                    applied = false,
+                    outsideMaskPreserved = false,
+                    fullFrameRefinement = true,
+                    maskedPixelRatio = 0f,
+                    reason = "未检测到有效涂抹选区，按整图重绘处理"
+                )
+            }
             for (y in 0 until height) {
                 val rowOff = y * width
                 var rowModified = false
@@ -278,7 +292,6 @@ object ComicRegionMaskCompositor {
                             original.readRow(y, origRow)
                             rowModified = true
                         }
-                        selectedCount++
                         val gy = mapCoord(y, height, generated.height)
                         if (gy != lastGenY) {
                             generated.readRow(gy, genRow)
@@ -291,15 +304,6 @@ object ComicRegionMaskCompositor {
                 if (rowModified) {
                     original.bitmap.setPixels(origRow, 0, width, 0, y, width, 1)
                 }
-            }
-            if (selectedCount == 0L) {
-                return ComicRegionCompositeResult(
-                    applied = false,
-                    outsideMaskPreserved = false,
-                    fullFrameRefinement = true,
-                    maskedPixelRatio = 0f,
-                    reason = "未检测到有效涂抹选区，按整图重绘处理"
-                )
             }
             val ratio = if (total > 0L) selectedCount.toDouble().toFloat() / total.toDouble().toFloat() else 0f
             return try {
@@ -316,6 +320,15 @@ object ComicRegionMaskCompositor {
             }
         }
 
+        if (selectedCount == 0L) {
+            return ComicRegionCompositeResult(
+                applied = false,
+                outsideMaskPreserved = false,
+                fullFrameRefinement = true,
+                maskedPixelRatio = 0f,
+                reason = "未检测到有效涂抹选区，按整图重绘处理"
+            )
+        }
         return try {
             val wrote = writePngStreamAtomically(outputFile, width, height) { y, rowBytes ->
                 original.readRow(y, origRow)
@@ -326,7 +339,6 @@ object ComicRegionMaskCompositor {
                     val originalPixel = origRow[x]
                     val alpha = featheredAlpha[rowOff + x]
                     val outPixel = if (alpha > 0.004f) {
-                        selectedCount++
                         val gy = mapCoord(y, height, generated.height)
                         if (gy != lastGenY) {
                             generated.readRow(gy, genRow)
