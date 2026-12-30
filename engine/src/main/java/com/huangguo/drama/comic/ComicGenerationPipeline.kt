@@ -2849,7 +2849,7 @@ class ComicGenerationPipeline(
             return chains
         }
 
-        /** 返修后若分数低于或持平初稿且仍未通过，保留初稿，避免无意义替换或越修越差。 */
+        /** 返修后若分数低于初稿且仍未通过，保留更高分初稿，避免越修越差（同分保持既有恢复语义）。 */
         internal fun chooseRepairedOrKeepOriginal(
             evaluated: ComicPanel,
             firstReport: ComicPanelQualityReport,
@@ -2858,11 +2858,11 @@ class ComicGenerationPipeline(
             repairPrompt: String
         ): ComicPanel = when {
             recheck.passed -> repairedResult.copy(historyImagePaths = listOf(evaluated.imagePath))
-            recheck.status != ComicQualityStatus.VISION_ERROR && recheck.score <= firstReport.score ->
+            recheck.status != ComicQualityStatus.VISION_ERROR && recheck.score < firstReport.score ->
                 evaluated.copy(
                     status = ComicPanelStatus.FAILED,
-                    failureReason = "返修后未超越初稿（${firstReport.score}→${recheck.score}），已保留初稿：${firstReport.summary}",
-                    errorMessage = "返修后未超越初稿（${firstReport.score}→${recheck.score}），已保留初稿",
+                    failureReason = "返修后分数下降（${firstReport.score}→${recheck.score}），已保留初稿：${firstReport.summary}",
+                    errorMessage = "返修后分数下降（${firstReport.score}→${recheck.score}），已保留初稿",
                     repairPrompt = repairPrompt,
                     historyImagePaths = listOf(repairedResult.imagePath)
                 )

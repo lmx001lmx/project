@@ -161,8 +161,9 @@ internal fun compactPromptForNaturalLanguageCloud(
     safetyTier: WebtoonCloudSafetyTier? = null
 ): String {
     val safeBase = safetyTier?.sanitizeCloudVisualPrompt(prompt) ?: prompt
+    if (!isNaturalLanguageCloudModel(modelName)) return safeBase
     val normalized = safeBase.replace(Regex("""[ \t]{2,}"""), " ").trim()
-    if (!isNaturalLanguageCloudModel(modelName) || normalized.length <= maxChars) {
+    if (normalized.length <= maxChars) {
         return normalized.replace(Regex("""\s*\n+\s*"""), " ").trim()
     }
     val coarseSegments = normalized

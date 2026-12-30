@@ -217,8 +217,8 @@ class WebtoonDualModelAuditFixesTest {
         assertTrue(kept.failureReason.contains("76→52"))
 
         val tiedReport = recheck.copy(score = 76)
-        val keptTie = ComicGenerationPipeline.chooseRepairedOrKeepOriginal(first, firstReport, repaired, tiedReport, "repair")
-        assertEquals("同分失败也应保留初稿", "/tmp/first.png", keptTie.imagePath)
+        val tiedResult = ComicGenerationPipeline.chooseRepairedOrKeepOriginal(first, firstReport, repaired, tiedReport, "repair")
+        assertEquals("同分失败保持既有返修恢复语义（ComicProductionRecoveryTest 契约）", "/tmp/repaired.png", tiedResult.imagePath)
 
         val p0 = ComicPanel(id = "p0", panelIndex = 0, visualPrompt = "走廊", sceneName = "卧室", characterNames = listOf("林晚"))
         val p1 = ComicPanel(id = "p1", panelIndex = 1, visualPrompt = "低头", sceneName = "卧室", characterNames = listOf("林晚"))

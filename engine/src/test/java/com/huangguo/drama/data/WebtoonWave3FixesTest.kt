@@ -89,8 +89,8 @@ class WebtoonWave3FixesTest {
     }
 
     @Test
-    fun comicScriptAdapter_parsesV2Fields_andGentlyTruncatesOver96Panels() {
-        val panelsJson = (1..98).joinToString(",") { i ->
+    fun comicScriptAdapter_parsesV2Fields_andGentlyTruncatesOver120Panels() {
+        val panelsJson = (1..122).joinToString(",") { i ->
             """
             {
               "aspect": "TALL_9_16",
@@ -107,7 +107,7 @@ class WebtoonWave3FixesTest {
         }
         val raw = """{"chapter_title":"长章","panels":[$panelsJson]}"""
         val ch = ComicScriptAdapter.parseComicChapterFromLlmJson(raw, "p1", "c1", "长章")
-        assertEquals(96, ch.panels.size)
+        assertEquals(120, ch.panels.size)
         val first = ch.panels.first()
         assertEquals(WebtoonCompositeLayout.INSET_BOTTOM_RIGHT, first.compositeLayout)
         assertEquals("特写咬唇", first.insetFocusPrompt)
