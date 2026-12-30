@@ -35,7 +35,8 @@ data class ProofreadDialogueLine(
 data class EpisodeContinuityCarryover(
     val honorificByPair: Map<String, String> = emptyMap(),
     val intimatePairs: Set<String> = emptySet(),
-    val physicalTraces: Set<String> = emptySet()
+    val physicalTraces: Set<String> = emptySet(),
+    val physicalTracesByCharacter: Map<String, Set<String>> = emptyMap()
 )
 
 /**
@@ -439,8 +440,14 @@ object DialogueProofreader {
         val honorificByPair = priorCarryover?.honorificByPair?.toMutableMap() ?: mutableMapOf()
         val intimatePairs = priorCarryover?.intimatePairs?.toMutableSet() ?: mutableSetOf()
         val tracesBySubject = mutableMapOf<String, MutableSet<String>>()
-        priorCarryover?.physicalTraces?.takeIf { it.isNotEmpty() }?.let {
-            tracesBySubject["__GLOBAL__"] = it.toMutableSet()
+        if (priorCarryover?.physicalTracesByCharacter?.isNotEmpty() == true) {
+            priorCarryover.physicalTracesByCharacter.forEach { (k, v) ->
+                if (v.isNotEmpty()) tracesBySubject[k] = v.toMutableSet()
+            }
+        } else {
+            priorCarryover?.physicalTraces?.takeIf { it.isNotEmpty() }?.let {
+                tracesBySubject["__GLOBAL__"] = it.toMutableSet()
+            }
         }
 
         for (shot in shots.sortedBy { it.shotIndex }) {
@@ -500,7 +507,8 @@ object DialogueProofreader {
         return EpisodeContinuityCarryover(
             honorificByPair = honorificByPair,
             intimatePairs = intimatePairs,
-            physicalTraces = traces
+            physicalTraces = traces,
+            physicalTracesByCharacter = tracesBySubject.mapValues { it.value.toSet() }
         )
     }
 

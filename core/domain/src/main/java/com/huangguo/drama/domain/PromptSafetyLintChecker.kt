@@ -107,7 +107,29 @@ object PromptSafetyLintChecker {
         )
     }
 
+    private val HARD_LOCK_REGEX = Regex(
+        """wardrobe state|严禁画回|no text|无文字|no watermark|无水印|spatial identity lock|第\s*\d+\s*张图用于""",
+        RegexOption.IGNORE_CASE
+    )
+
     private fun truncateSafely(text: String, maxPromptLength: Int): String {
+        if (text.length <= maxPromptLength) return text
+        val segments = text.split(Regex("""(?<=[。；;])\s*|\n+|\s*\.\s+(?=[A-Za-z\u4e00-\u9fa5【])"""))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val hardLocks = segments.drop(1).filter { HARD_LOCK_REGEX.containsMatchIn(it) }
+        if (hardLocks.isNotEmpty()) {
+            val lockSuffix = hardLocks.joinToString(". ")
+            val leadBudget = (maxPromptLength - lockSuffix.length - 2).coerceAtLeast(maxPromptLength / 3)
+            if (leadBudget > 20 && lockSuffix.length < maxPromptLength) {
+                val lead = truncateRawBoundary(segments.first(), leadBudget)
+                return "$lead. $lockSuffix".take(maxPromptLength)
+            }
+        }
+        return truncateRawBoundary(text, maxPromptLength)
+    }
+
+    private fun truncateRawBoundary(text: String, maxPromptLength: Int): String {
         if (text.length <= maxPromptLength) return text
         var endIndex = maxPromptLength
         if (text[endIndex - 1].isHighSurrogate() && text[endIndex].isLowSurrogate()) {

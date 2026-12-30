@@ -222,9 +222,15 @@ object ComicToneHarmonizer {
                     val r = (px ushr 16) and 0xFF
                     val gr = (px ushr 8) and 0xFF
                     val b = px and 0xFF
-                    val nr = ((r - tgt.meanR) * gR + tgt.meanR + sR).roundToInt().coerceIn(0, 255)
-                    val ng = ((gr - tgt.meanG) * gG + tgt.meanG + sG).roundToInt().coerceIn(0, 255)
-                    val nb = ((b - tgt.meanB) * gB + tgt.meanB + sB).roundToInt().coerceIn(0, 255)
+                    // 肤色保护阻尼：在暖肤色像素上减弱 65% 全局色彩迁移，防止暗场↔暖场拉平时人脸发黄/偏灰。
+                    val isWarmSkin = r >= 115 && r > gr && gr >= b && (r - b) in 18..140
+                    val pScale = if (isWarmSkin) 0.35f else 1.0f
+                    val tr = ((r - tgt.meanR) * gR + tgt.meanR + sR)
+                    val tg = ((gr - tgt.meanG) * gG + tgt.meanG + sG)
+                    val tb = ((b - tgt.meanB) * gB + tgt.meanB + sB)
+                    val nr = (r + (tr - r) * pScale).roundToInt().coerceIn(0, 255)
+                    val ng = (gr + (tg - gr) * pScale).roundToInt().coerceIn(0, 255)
+                    val nb = (b + (tb - b) * pScale).roundToInt().coerceIn(0, 255)
                     row[rx] = (px and 0xFF000000.toInt()) or (nr shl 16) or (ng shl 8) or nb
                 }
                 bmp.setPixels(row, 0, bmp.width, 0, ry, bmp.width, 1)

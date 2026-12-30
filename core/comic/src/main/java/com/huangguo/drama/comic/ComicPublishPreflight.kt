@@ -1173,7 +1173,7 @@ object ComicPublishExporter {
                     pageRenderer.renderWebtoonStrips(
                         ch, pageDir,
                         stripWidth = config.exportWidthPx.coerceIn(480, 2160),
-                        maxStripHeightPx = config.maxStripHeightPx.coerceIn(2048, 16384),
+                        maxStripHeightPx = config.maxStripHeightPx.coerceIn(1280, 16384),
                         compressionFormat = fmt,
                         compressionQuality = config.compressionQuality,
                         authorWatermark = config.authorName
@@ -1273,7 +1273,7 @@ object ComicPublishExporter {
                     pageRenderer.renderWebtoonStrips(
                         ch, pageDir,
                         stripWidth = config.exportWidthPx.coerceIn(480, 2160),
-                        maxStripHeightPx = config.maxStripHeightPx.coerceIn(2048, 16384),
+                        maxStripHeightPx = config.maxStripHeightPx.coerceIn(1280, 16384),
                         compressionFormat = fmt,
                         compressionQuality = config.compressionQuality,
                         authorWatermark = config.authorName
@@ -1346,7 +1346,7 @@ object ComicPublishExporter {
                     pageRenderer.renderWebtoonStrips(
                         ch, chDir,
                         stripWidth = config.exportWidthPx.coerceIn(480, 2160),
-                        maxStripHeightPx = config.maxStripHeightPx.coerceIn(2048, 16384),
+                        maxStripHeightPx = config.maxStripHeightPx.coerceIn(1280, 16384),
                         compressionFormat = fmt,
                         compressionQuality = config.compressionQuality,
                         authorWatermark = config.authorName

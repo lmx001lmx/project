@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -92,7 +92,8 @@ internal fun WebtoonStripReaderView(
     onPanelEditClick: (ComicPanel) -> Unit,
     onReviewPanel: (String) -> Unit,
     onRenderMissingPanels: () -> Unit,
-    onRegeneratePanel: (String, String?) -> Unit
+    onRegeneratePanel: (String, String?) -> Unit,
+    hookEnding: String = ""
 ) {
     if (panels.isEmpty()) {
         Box(
@@ -282,10 +283,11 @@ internal fun WebtoonStripReaderView(
                             )
                         }
                     }
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
             }
 
-            items(orderedPanels, key = { it.id }) { panel ->
+            itemsIndexed(orderedPanels, key = { _, p -> p.id }) { idx, panel ->
                 WebtoonPanelCard(
                     panel = panel,
                     isBusy = isBusy,
@@ -310,25 +312,75 @@ internal fun WebtoonStripReaderView(
                         onRegeneratePanel(panel.id, repairPrompt)
                     }
                 )
-                val transition = panel.gutterTransition
-                val gapDp = if (transition != null && transition != com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT) {
-                    (20f * transition.heightMultiplier * panel.gutterHeightMultiplier.coerceIn(0.3f, 4f)).coerceIn(8f, 180f).dp
-                } else {
-                    (12f * panel.gutterHeightMultiplier.coerceIn(0.3f, 4f)).coerceIn(4f, 120f).dp
+                if (idx < orderedPanels.lastIndex) {
+                    val nextPanel = orderedPanels[idx + 1]
+                    val gutterBubbles = buildList {
+                        addAll(panel.bubbles.filter { it.placementZone == com.huangguo.drama.comic.ComicBubblePlacementZone.GUTTER_BELOW && it.text.isNotBlank() })
+                        addAll(nextPanel.bubbles.filter { it.placementZone == com.huangguo.drama.comic.ComicBubblePlacementZone.GUTTER_ABOVE && it.text.isNotBlank() })
+                    }
+                    val transition = panel.gutterTransition
+                    val baseGapDp = if (transition != null && transition != com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT) {
+                        (20f * transition.heightMultiplier * panel.gutterHeightMultiplier.coerceIn(0.3f, 4f)).coerceIn(8f, 180f)
+                    } else {
+                        (12f * panel.gutterHeightMultiplier.coerceIn(0.3f, 4f)).coerceIn(4f, 120f)
+                    }
+                    val hasSpecialBand = transition != null && transition != com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT
+                    if (hasSpecialBand || gutterBubbles.isNotEmpty()) {
+                        val bandMod = if (hasSpecialBand) {
+                            Modifier.background(
+                                Brush.verticalGradient(
+                                    listOf(Color(transition!!.topColorHex), Color(transition.bottomColorHex))
+                                )
+                            )
+                        } else Modifier
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (gutterBubbles.isEmpty()) Modifier.height(baseGapDp.dp) else Modifier.padding(vertical = 8.dp))
+                                .then(bandMod),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (gutterBubbles.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    val inkColor = if (hasSpecialBand && transition!!.isDarkOrMist) Color(0xFFF3F4F6) else HuangguoColors.TextPrimary
+                                    gutterBubbles.forEach { gb ->
+                                        Text(
+                                            text = gb.text,
+                                            color = inkColor,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.height(baseGapDp.dp))
+                    }
                 }
-                if (transition != null && transition != com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT) {
+            }
+
+            if (hookEnding.isNotBlank()) {
+                item(key = "webtoon_hook_ending") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(gapDp)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color(transition.topColorHex), Color(transition.bottomColorHex))
-                                )
-                            )
-                    )
-                } else {
-                    Spacer(modifier = Modifier.height(gapDp))
+                            .padding(top = 12.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("下话悬念钩子", color = HuangguoColors.MangoGold, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                            Text(hookEnding.trim(), color = HuangguoColors.TextSecondary, fontSize = 12.5.sp, lineHeight = 18.sp)
+                        }
+                    }
                 }
             }
 
@@ -424,9 +476,11 @@ private fun WebtoonPanelCard(
                 )
             }
 
-            // 实时轻量气泡预览叠层（0 费用即时反映气泡修改）
+            // 实时轻量气泡预览叠层（0 费用即时反映气泡修改；留白带气泡改绘于格间过渡带内）
             panel.bubbles.forEach { bubble ->
-                if (bubble.text.isNotBlank()) {
+                val inGutterBand = bubble.placementZone == com.huangguo.drama.comic.ComicBubblePlacementZone.GUTTER_ABOVE ||
+                    bubble.placementZone == com.huangguo.drama.comic.ComicBubblePlacementZone.GUTTER_BELOW
+                if (!inGutterBand && bubble.text.isNotBlank()) {
                     BubblePreviewOverlay(
                         bubble = bubble,
                         containerWidth = containerWidth,

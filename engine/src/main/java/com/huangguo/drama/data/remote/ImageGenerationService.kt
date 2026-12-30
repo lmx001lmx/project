@@ -229,8 +229,9 @@ internal fun compactPromptForNaturalLanguageCloud(
     length += clippedLead.length + 2
     for (seg in hardLocks) {
         val l = seg.lowercase()
-        val mustKeep = l.contains("wardrobe state") || l.contains("no text") || l.contains("无文字") || l.contains("严禁画回")
-        if (length + seg.length + 2 <= budget || mustKeep) {
+        val mustKeep = l.contains("wardrobe state") || l.contains("no text") || l.contains("无文字") ||
+            l.contains("严禁画回") || l.contains("spatial identity lock")
+        if (length + seg.length + 2 <= budget || (mustKeep && length + seg.length + 2 <= budget + 240)) {
             selected += seg
             length += seg.length + 2
         }
@@ -1440,8 +1441,12 @@ class ImageGenerationService(
                 "局部重绘的附加参考图超过配置上限"
             }
             val directions = if (extraReferences.isEmpty()) emptyList() else referenceInstructions
+            val cropPaths = resolveCloudHeadOnlyCropPaths(
+                cloudCtx = coroutineContext[CloudImagePanelContext],
+                comfyCtx = coroutineContext[ComfyUiPanelContext]
+            )
             return uploadImageEdit(config, (listOf(prompt) + directions).joinToString(". "), outputFile,
-                listOf(originalImageFile.absolutePath) + extraReferences, budget, mask, seed)
+                listOf(originalImageFile.absolutePath) + extraReferences, budget, mask, seed, cropHeadOnlyPaths = cropPaths)
         } finally {
             mask.delete()
         }
@@ -1490,7 +1495,10 @@ class ImageGenerationService(
                 .addFormDataPart("n", "1")
             config.quality.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("quality", it) }
             config.outputFormat.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("output_format", it) }
-            config.inputFidelity.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("input_fidelity", it) }
+            val forceHeadOnly = coroutineContext[CloudImagePanelContext]?.forceHeadOnlyRef == true
+            if (config.gptImageGeneration() != null && !forceHeadOnly) {
+                config.inputFidelity.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("input_fidelity", it) }
+            }
             if (seed != null && !config.usesLocalAssetUpload()) form.addFormDataPart("seed", seed.toString())
             val field = if (paths.size > 1) "image[]" else "image"
             paths.forEachIndexed { index, path ->

@@ -447,7 +447,7 @@ private fun ComicPublicationOptions(
                             Text("平台规格参数", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = HuangguoColors.TextPrimary)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("宽度:", fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
-                                listOf(800, 1080, 1440).forEach { w ->
+                                listOf(800, 1080, 1280, 1440).forEach { w ->
                                     val active = formState.exportWidthPx == w
                                     Box(
                                         modifier = Modifier
@@ -473,18 +473,22 @@ private fun ComicPublicationOptions(
                                     }
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("条漫长图单段限高:", fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
-                                listOf(4096, 6144, 8192).forEach { h ->
-                                    val active = formState.maxStripHeightPx == h
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
-                                            .clickable(enabled = !busy) { formState.maxStripHeightPx = h }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text("${h}px", color = if (active) Color.White else HuangguoColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                listOf(listOf(2048, 4096, 6144), listOf(8192, 12288, 16384)).forEach { rowHeights ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        rowHeights.forEach { h ->
+                                            val active = formState.maxStripHeightPx == h
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
+                                                    .clickable(enabled = !busy) { formState.maxStripHeightPx = h }
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Text("${h}px", color = if (active) Color.White else HuangguoColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
                                     }
                                 }
                             }

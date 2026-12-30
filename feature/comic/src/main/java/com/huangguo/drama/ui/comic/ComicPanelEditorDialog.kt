@@ -166,6 +166,7 @@ fun ComicPanelEditorDialog(
     var accentColorHintDraft by remember(panel.id) { mutableStateOf(panel.accentColorHint) }
     var modelOverrideDraft by remember(panel.id) { mutableStateOf(panel.modelOverride) }
     var gutterTransitionDraft by remember(panel.id) { mutableStateOf(panel.gutterTransition ?: WebtoonGutterTransition.DEFAULT) }
+    var gutterMultiplierDraft by remember(panel.id) { mutableStateOf(panel.gutterHeightMultiplier) }
     var actionBeatDraft by remember(panel.id) { mutableStateOf(panel.actionBeat) }
     var eyeLineDraft by remember(panel.id) { mutableStateOf(panel.eyeLine) }
     val parsedCharacters = remember(charactersDraft) {
@@ -182,7 +183,8 @@ fun ComicPanelEditorDialog(
         trimmedModelOverride != baseline.modelOverride || actionBeatDraft != baseline.actionBeat ||
         eyeLineDraft != baseline.eyeLine
     val hasDraft = drawingChanged || editableBubbles.toList() != baseline.bubbles || effectsDraft != baseline.effects ||
-        effectiveGutterTransition != baseline.gutterTransition
+        effectiveGutterTransition != baseline.gutterTransition ||
+        kotlin.math.abs(gutterMultiplierDraft - baseline.gutterHeightMultiplier) > 0.01f
     val canRestructure = !isBusy && !saving && !hasDraft
     var selectedBubbleIdx by remember(panel.id) { mutableIntStateOf(0) }
     var dragTailMode by remember(panel.id) { mutableStateOf(false) }
@@ -207,6 +209,7 @@ fun ComicPanelEditorDialog(
             accentColorHintDraft = panel.accentColorHint
             modelOverrideDraft = panel.modelOverride
             gutterTransitionDraft = panel.gutterTransition ?: WebtoonGutterTransition.DEFAULT
+            gutterMultiplierDraft = panel.gutterHeightMultiplier
             actionBeatDraft = panel.actionBeat
             eyeLineDraft = panel.eyeLine
             editableBubbles.clear()
@@ -246,6 +249,7 @@ fun ComicPanelEditorDialog(
             accentColorHint = trimmedAccentHint,
             modelOverride = trimmedModelOverride,
             gutterTransition = effectiveGutterTransition,
+            gutterHeightMultiplier = gutterMultiplierDraft,
             actionBeat = actionBeatDraft,
             eyeLine = eyeLineDraft,
             effects = effectsDraft,
@@ -267,6 +271,7 @@ fun ComicPanelEditorDialog(
                 accentColorHintDraft = draft.accentColorHint
                 modelOverrideDraft = draft.modelOverride
                 gutterTransitionDraft = draft.gutterTransition ?: WebtoonGutterTransition.DEFAULT
+                gutterMultiplierDraft = draft.gutterHeightMultiplier
                 actionBeatDraft = draft.actionBeat
                 eyeLineDraft = draft.eyeLine
                 editableBubbles.clear()
@@ -866,6 +871,24 @@ fun ComicPanelEditorDialog(
                                             label = trans.shortBadge.ifBlank { trans.label },
                                             selected = gutterTransitionDraft == trans,
                                             onClick = { gutterTransitionDraft = trans }
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "格间留白高度倍率",
+                                    color = HuangguoColors.TextMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(0.5f, 0.75f, 1.0f, 1.5f, 2.0f, 3.0f).forEach { mult ->
+                                        WarmSelectablePill(
+                                            label = "${mult}x",
+                                            selected = kotlin.math.abs(gutterMultiplierDraft - mult) < 0.05f,
+                                            onClick = { gutterMultiplierDraft = mult }
                                         )
                                     }
                                 }

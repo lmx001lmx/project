@@ -1,11 +1,14 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.comic.ComicBookStore
+import com.huangguo.drama.comic.ComicBubbleAnchor
+import com.huangguo.drama.comic.ComicBubblePlacementZone
 import com.huangguo.drama.comic.ComicBubbleType
 import com.huangguo.drama.comic.ComicCaption
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicFormat
 import com.huangguo.drama.comic.ComicImageBinding
+import com.huangguo.drama.comic.ComicLayoutEngine
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelAspect
 import com.huangguo.drama.comic.ComicPanelQualityReport
@@ -25,6 +28,7 @@ import com.huangguo.drama.data.remote.sizedForAspect
 import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.domain.NovelChapterParser
 import com.huangguo.drama.domain.PacingIssueKind
+import com.huangguo.drama.domain.PromptSafetyLintChecker
 import com.huangguo.drama.domain.ShotPacingAndVarietyAnalyzer
 import com.huangguo.drama.domain.V2PacingFrame
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -203,6 +207,18 @@ class WebtoonDualModelAuditFixesTest {
 
         val ko = NovelChapterParser.parsePlainText("제1화 첫만남\n내용입니다.\n\n프롤로그\n시작.")
         assertTrue("应识别韩文章节标题", ko.chapters.size >= 2)
+        val koBracket = NovelChapterParser.parsePlainText("[1화] 시작\n내용입니다.\n\n【제2화】 갈등\n계속.")
+        assertTrue("应识别括号韩文章节标题", koBracket.chapters.size >= 2)
+        val promptSchema = ComicScriptAdapter.buildComicScriptMessages(
+            chapterTitle = "测试",
+            chapterText = "雨夜走廊。",
+            artStyle = com.huangguo.drama.comic.ComicArtStyle.MANHWA_PAINTED,
+            format = ComicFormat.WEBTOON_STRIP
+        ).first().content.orEmpty()
+        assertTrue(promptSchema.contains("PORTRAIT_4_5"))
+        assertTrue(promptSchema.contains("TALL_1_2"))
+        assertTrue(promptSchema.contains("TALL_9_21"))
+        assertTrue(promptSchema.contains("hook_ending"))
     }
 
     @Test
@@ -274,6 +290,48 @@ class WebtoonDualModelAuditFixesTest {
         )
         assertEquals("未显式修改时不应清空既有 caption", ComicCaption.BLUE, updated.panels.single().bubbles.single().caption)
         assertEquals(1.2f, updated.panels.single().bubbles.single().fontScale, 0.001f)
+
+        val moved = checkNotNull(
+            store.applyBubbleStyleToChapter(
+                "proj", "ch1", fontScale = 1.0f, verticalTextOverride = false,
+                expectedChapter = updated, placementZone = ComicBubblePlacementZone.GUTTER_ABOVE
+            )
+        )
+        assertEquals(ComicBubbleAnchor.GUTTER_TOP, moved.panels.single().bubbles.single().anchor)
+
+        val protectedChunks = ComicLayoutEngine.sliceStripChunksWithVariableGutters(
+            panelHeights = listOf(1000, 1000, 1000),
+            gutterHeightsAfterPanel = listOf(100, 100),
+            maxChunkHeightPx = 2200,
+            protectedBreakAfter = setOf(1)
+        )
+        assertEquals("保护边界 1 时应回退到 0|1..2 避免切穿跨格气泡", listOf(0..0, 1..2), protectedChunks)
+
+        val linted = PromptSafetyLintChecker.sanitizePrompt(
+            "主画面${"背景修饰".repeat(40)}。wardrobe state: OUTERWEAR_REMOVED。no text",
+            maxPromptLength = 120
+        )
+        assertTrue("超长缩短应保留末尾硬锁: $linted", linted.contains("wardrobe state"))
+        assertTrue("超长缩短应保留无文字约束: $linted", linted.contains("no text"))
+
+        val baseCfg = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT, modelName = "gpt-image-2.6-sunburst", quality = "high")
+        assertFalse(baseCfg.sameBillingRoute(baseCfg.copy(quality = "medium")))
+        assertFalse(baseCfg.sameBillingRoute(baseCfg.copy(outputFormat = "webp")))
+        assertFalse(baseCfg.sameBillingRoute(baseCfg.copy(inputFidelity = "high")))
+
+        val carryover = DialogueProofreader.extractEpisodeCarryover(
+            shots = listOf(
+                StoryboardShot(id = "a1", episodeId = "e1", projectId = "p1", shotIndex = 1, scale = ShotScale.MS, characterIds = listOf("c1"), visualPrompt = "湿发滴水", dialogue = ""),
+                StoryboardShot(id = "a2", episodeId = "e1", projectId = "p1", shotIndex = 2, scale = ShotScale.MS, characterIds = listOf("c2"), visualPrompt = "红痕明显", dialogue = ""),
+                StoryboardShot(id = "a3", episodeId = "e1", projectId = "p1", shotIndex = 3, scale = ShotScale.MS, characterIds = listOf("c1"), visualPrompt = "吹干头发", dialogue = "")
+            ),
+            characters = listOf(
+                CharacterAsset(id = "c1", projectId = "p1", name = "甲", roleTag = "主角", appearancePrompt = "", wardrobePrompt = ""),
+                CharacterAsset(id = "c2", projectId = "p1", name = "乙", roleTag = "主角", appearancePrompt = "", wardrobePrompt = "")
+            )
+        )
+        assertTrue("甲吹干头发后乙的红痕归属仍应保留", carryover.physicalTracesByCharacter["c2"]?.contains("红痕") == true)
+        assertFalse("甲自己的湿发应被清除", carryover.physicalTracesByCharacter.containsKey("c1"))
     }
 
     @Test

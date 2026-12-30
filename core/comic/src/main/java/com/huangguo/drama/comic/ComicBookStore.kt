@@ -3824,8 +3824,8 @@ class ComicBookStore(
                         val nextZone = placementZone ?: bubble.placementZone
                         val syncedAnchor = when {
                             placementZone == null || placementZone == bubble.placementZone -> bubble.anchor
-                            placementZone == ComicBubblePlacementZone.GUTTER_ABOVE -> ComicBubbleAnchor.TOP_LEFT
-                            placementZone == ComicBubblePlacementZone.GUTTER_BELOW -> ComicBubbleAnchor.BOTTOM_LEFT
+                            placementZone == ComicBubblePlacementZone.GUTTER_ABOVE -> ComicBubbleAnchor.GUTTER_TOP
+                            placementZone == ComicBubblePlacementZone.GUTTER_BELOW -> ComicBubbleAnchor.GUTTER_BOTTOM
                             else -> bubble.anchor
                         }
                         bubble.copy(

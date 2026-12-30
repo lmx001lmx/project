@@ -451,11 +451,12 @@ object ComicLayoutEngine {
         return Triple(px, transition.topColorHex, transition.bottomColorHex)
     }
 
-    /** 支持可变转场留白高度的条漫切片，保证切割线严格落在画格间留白处。 */
+    /** 支持可变转场留白高度的条漫切片，保证切割线严格落在画格间留白处并尽量避开跨边线/留白带气泡。 */
     fun sliceStripChunksWithVariableGutters(
         panelHeights: List<Int>,
         gutterHeightsAfterPanel: List<Int>,
-        maxChunkHeightPx: Int = 8192
+        maxChunkHeightPx: Int = 8192,
+        protectedBreakAfter: Set<Int> = emptySet()
     ): List<IntRange> {
         if (panelHeights.isEmpty()) return emptyList()
         require(maxChunkHeightPx > 0) { "maxChunkHeightPx 必须大于 0" }
@@ -468,9 +469,23 @@ object ComicLayoutEngine {
             if (chunkHeight + gap + h <= maxChunkHeightPx) {
                 chunkHeight += gap + h
             } else {
-                chunks += chunkStart until i
-                chunkStart = i
-                chunkHeight = h
+                var cut = i
+                // 若拟切点恰好穿过跨格/留白带气泡，在当前 chunk 内回退至最近的非保护边界
+                while (cut - 1 > chunkStart && (cut - 1) in protectedBreakAfter) {
+                    cut--
+                }
+                if (cut == i || cut <= chunkStart) {
+                    chunks += chunkStart until i
+                    chunkStart = i
+                    chunkHeight = h
+                } else {
+                    chunks += chunkStart until cut
+                    chunkStart = cut
+                    chunkHeight = (cut..i).sumOf { idx ->
+                        panelHeights[idx].coerceIn(1, maxChunkHeightPx).toLong() +
+                            if (idx < i) (gutterHeightsAfterPanel.getOrNull(idx) ?: 0).coerceAtLeast(0).toLong() else 0L
+                    }
+                }
             }
         }
         chunks += chunkStart..panelHeights.lastIndex
@@ -1442,10 +1457,27 @@ class ComicPageRenderer {
                 maxChunkHeightPx = maxContentHeight
             )
         } else {
+            val protectedBreaks = buildSet {
+                orderedPanels.forEachIndexed { idx, p ->
+                    if (idx < orderedPanels.lastIndex && p.bubbles.any {
+                            it.placementZone == ComicBubblePlacementZone.GUTTER_BELOW ||
+                                it.placementZone == ComicBubblePlacementZone.STRADDLE_BOTTOM
+                        }) {
+                        add(idx)
+                    }
+                    if (idx > 0 && p.bubbles.any {
+                            it.placementZone == ComicBubblePlacementZone.GUTTER_ABOVE ||
+                                it.placementZone == ComicBubblePlacementZone.STRADDLE_TOP
+                        }) {
+                        add(idx - 1)
+                    }
+                }
+            }
             ComicLayoutEngine.sliceStripChunksWithVariableGutters(
                 panelHeights = panelHeights,
                 gutterHeightsAfterPanel = gutterBands.map { it.first },
-                maxChunkHeightPx = maxContentHeight
+                maxChunkHeightPx = maxContentHeight,
+                protectedBreakAfter = protectedBreaks
             )
         }
 

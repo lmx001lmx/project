@@ -357,7 +357,7 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
                     characterWardrobeStates = wardrobeByName,
                     bindings = charBindings,
                     cloudSafetyTier = safetyTier,
-                    compactPromptForNl = true
+                    compactPromptForNl = isNaturalLanguageCloudModel(imgCfg.modelName)
                 )
             ) { requestKeyframe() }
         } else {

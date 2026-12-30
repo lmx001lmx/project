@@ -131,7 +131,10 @@ data class ImageModelConfig(
             comfyUi == other.comfyUi &&
             useEditsDirectUpload == other.useEditsDirectUpload &&
             magpieMode == other.magpieMode &&
-            maxReferenceImages == other.maxReferenceImages
+            maxReferenceImages == other.maxReferenceImages &&
+            quality == other.quality &&
+            outputFormat == other.outputFormat &&
+            inputFidelity == other.inputFidelity
 
     companion object {
         private val GPT_IMAGE = Regex("""(?:^|[/:])gpt-image-(\d+)(?:[-./:]|$)""", RegexOption.IGNORE_CASE)

@@ -930,17 +930,24 @@ class ComicGenerationPipeline(
                 characterAppearanceAnchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors))
             val rawBindings = visual.bindings + resolveReferenceBindings(template, characterPortraitMap, sceneReferenceMap,
                 visual.bible, chapter.selectedCharacterNames, referenceContext)
-            val bindings = applyPipelineReferenceBudget(rawBindings, bible, config)
+            val effectiveCandConfigGlobal = config?.let { base ->
+                val ov = template.modelOverride.trim()
+                if (ov.isNotEmpty() && base.providerType == ImageProviderType.OPENAI_COMPAT) {
+                    base.copy(modelName = ov)
+                } else base
+            }
+            val bindings = applyPipelineReferenceBudget(rawBindings, bible, effectiveCandConfigGlobal)
             val references = bindings.map { it.path }
-            val useLocalAssets = config?.usesLocalAssetUpload() == true
+            val useLocalAssets = effectiveCandConfigGlobal?.usesLocalAssetUpload() == true
             val referenceDigests = withContext(Dispatchers.IO) {
                 references.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
             }
             val candRequestDigest = comicRequestDigest(
                 projectId, chapterId, panelId, chapter.createdAtMs.toString(), original.revision.toString(),
                 count.toString(), explicitRootSeed?.toString(), chapter.artStyle.name, template.aspect.name,
-                chapter.artStyle.compilePanelPrompt(template), referenceRequestKey(referenceDigests, bindings, config),
-                config?.providerType?.id, config?.modelName, config?.baseUrl, config?.size
+                chapter.artStyle.compilePanelPrompt(template), referenceRequestKey(referenceDigests, bindings, effectiveCandConfigGlobal),
+                effectiveCandConfigGlobal?.providerType?.id, effectiveCandConfigGlobal?.modelName, effectiveCandConfigGlobal?.baseUrl, effectiveCandConfigGlobal?.size,
+                effectiveCandConfigGlobal?.quality.orEmpty(), effectiveCandConfigGlobal?.outputFormat.orEmpty(), effectiveCandConfigGlobal?.inputFidelity.orEmpty()
             )
             val comparison = if (bible?.compareVisionReferences == true && qualityLlmProfile != null)
                 bindings.reviewReferences("") else emptyList()
@@ -1009,12 +1016,7 @@ class ComicGenerationPipeline(
                             try {
                                 val id = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}_${index + 1}"
                                 val target = File(dir, "cand_${candRequestDigest}_$id.png")
-                                val effectiveCandConfig = config?.let { base ->
-                                    val ov = draftPanel.modelOverride.trim()
-                                    if (ov.isNotEmpty() && base.providerType == ImageProviderType.OPENAI_COMPAT) {
-                                        base.copy(modelName = ov)
-                                    } else base
-                                }
+                                val effectiveCandConfig = effectiveCandConfigGlobal
                                 val amount = if (effectiveCandConfig == null) 0.15 else budgetRepository?.estimateImageCallCostCny(effectiveCandConfig)
                                     ?: when (effectiveCandConfig.providerType) {
                                         ImageProviderType.COMFYUI -> effectiveCandConfig.comfyUi.sanitizedCostPerCallCny()
@@ -1490,7 +1492,7 @@ class ComicGenerationPipeline(
                             }
                             generateCandidate(task, dir, original, seededPending, config, refs, bindings, anchors, retries, gate,
                                 profile, key, heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
-                                referenceDigests = referenceDigests, paidCheckpoints = paidCheckpoints)
+                                referenceDigests = referenceDigests, paidCheckpoints = paidCheckpoints, uploads = uploads)
                         } catch (error: Exception) {
                             error.rethrowComicStop()
                             seededPending.failed(error.message ?: "漫画生图失败")
@@ -1580,7 +1582,8 @@ class ComicGenerationPipeline(
         regionEdit: ComicRegionEditElement? = null,
         sceneConsistencyAnchors: Map<String, String> = emptyMap(),
         referenceDigests: List<String>,
-        paidCheckpoints: MutableList<File>
+        paidCheckpoints: MutableList<File>,
+        uploads: ReferenceUploadSession? = null
     ): ComicPanel {
         val chapter = checkNotNull(task.initial)
         val projectId = chapter.projectId
@@ -1638,6 +1641,7 @@ class ComicGenerationPipeline(
                     visual.bible?.cloudSafetyTier?.name.orEmpty(),
                     referenceRequestKey(referenceDigests, bindings, effectiveConfig),
                     effectiveConfig?.providerType?.id, effectiveConfig?.modelName, effectiveConfig?.baseUrl, effectiveConfig?.size,
+                    effectiveConfig?.quality.orEmpty(), effectiveConfig?.outputFormat.orEmpty(), effectiveConfig?.inputFidelity.orEmpty(),
                     activeRegionEdit?.instruction, activeRegionEdit?.regionSummary,
                     activeRegionEdit?.maskFile?.let { ComicPublishManifest.sha256Hex(it) })
             }
@@ -1697,8 +1701,38 @@ class ComicGenerationPipeline(
                             redraw -> "COMIC_REDRAW"
                             else -> "COMIC_IMAGE"
                         }, verifyTarget = { comicStore.verifyPanel(task, original) }) {
-                        suspend fun invoke() = invokePanelGenerator(input, chapter.artStyle, refs, bindings, target, panel.seed,
-                            activeRegionEdit, onGenerated = { preserve(it) })
+                        suspend fun invoke(): Result<File> {
+                            val headCropTemps = mutableListOf<File>()
+                            val invokeRefs = if (forceHeadOnlyRef && effectiveConfig?.usesLocalAssetUpload() == false && uploads != null) {
+                                val croppedPaths = withContext(Dispatchers.IO) {
+                                    bindings.mapIndexed { idx, b ->
+                                        val rawLocal = if (b.kind == ComicReferenceKind.CHARACTER && !isRemoteHttpUrl(b.path)) {
+                                            File(b.path.removePrefix("file://")).takeIf { it.isFile && it.length() > 0L }
+                                        } else null
+                                        if (rawLocal != null) {
+                                            ComicBubblePlacement.cropCharacterHeadPortrait(rawLocal, dir)
+                                                ?.also { headCropTemps += it }?.absolutePath ?: refs.getOrElse(idx) { b.path }
+                                        } else {
+                                            refs.getOrElse(idx) { b.path }
+                                        }
+                                    }
+                                }
+                                if (headCropTemps.isEmpty()) refs else try {
+                                    val croppedDigests = withContext(Dispatchers.IO) {
+                                        croppedPaths.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
+                                    }
+                                    uploads.resolveAll(croppedPaths, expectedDigests = croppedDigests) {
+                                        comicStore.verifyPanel(task, original)
+                                    }
+                                } finally {
+                                    headCropTemps.forEach { runCatching { it.delete() } }
+                                }
+                            } else {
+                                refs
+                            }
+                            return invokePanelGenerator(input, chapter.artStyle, invokeRefs, bindings, target, panel.seed,
+                                activeRegionEdit, onGenerated = { preserve(it) })
+                        }
                         val safetyTier = visual.bible?.cloudSafetyTier
                         val routeCtx: kotlin.coroutines.CoroutineContext = listOfNotNull(
                             effectiveConfig?.let { ComicImageRoute(it) },

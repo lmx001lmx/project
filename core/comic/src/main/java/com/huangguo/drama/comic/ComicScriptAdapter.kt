@@ -250,9 +250,10 @@ object ComicScriptAdapter {
                 """
                 {
                   "chapter_title": "章节标题",
+                  "hook_ending": "话尾悬念钩子（可选，无则留空）",
                   "panels": [
                     {
-                      "aspect": "WIDE_16_9 | ULTRAWIDE_21_9 | STANDARD_4_3 | SQUARE_1_1 | PORTRAIT_3_4 | TALL_9_16 | PORTRAIT_2_3",
+                      "aspect": "WIDE_16_9 | ULTRAWIDE_21_9 | STANDARD_4_3 | SQUARE_1_1 | PORTRAIT_3_4 | PORTRAIT_4_5 | TALL_9_16 | TALL_1_2 | TALL_9_21 | PORTRAIT_2_3",
                       "camera_angle": "例如：广角俯拍全景 / 过肩中景 / 仰拍压迫近景 / 情绪大特写",
                       "visual_prompt": "纯画面视觉描述，严禁出现任何文字、台词、对话气泡或拟声字",
                       "safe_zone_hint": "例如：顶部左侧留白用于对白气泡",
@@ -1781,9 +1782,10 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             return if (format == ComicFormat.WEBTOON_STRIP) ComicPanelAspect.TALL_9_16 else ComicPanelAspect.ULTRAWIDE_21_9
         }
         return if (format == ComicFormat.WEBTOON_STRIP) {
-            when (index % 3) {
-                0 -> ComicPanelAspect.PORTRAIT_3_4
+            when (index % 4) {
+                0 -> ComicPanelAspect.PORTRAIT_4_5
                 1 -> ComicPanelAspect.TALL_9_16
+                2 -> ComicPanelAspect.TALL_1_2
                 else -> ComicPanelAspect.PORTRAIT_3_4
             }
         } else {

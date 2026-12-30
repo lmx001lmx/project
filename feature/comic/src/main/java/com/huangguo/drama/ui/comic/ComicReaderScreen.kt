@@ -331,7 +331,8 @@ fun ComicReaderScreen(
                             onMark = { repairPanelId = it.id },
                             onReviewPanel = { onInspectChapterQuality(false, it) },
                             onRenderMissingPanels = onRenderMissingPanels,
-                            onRegeneratePanel = onRegeneratePanel
+                            onRegeneratePanel = onRegeneratePanel,
+                            hookEnding = chapter.hookEnding
                         )
                     }
 

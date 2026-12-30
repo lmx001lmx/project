@@ -1874,7 +1874,9 @@ class NovelAgentComicToolExecutor(
                     gutterTransition = p.gutterTransition ?: WebtoonGutterTransition.DEFAULT,
                     panelRhythm = p.director?.panelRhythm.orEmpty(),
                     wardrobeState = p.director?.wardrobeState.orEmpty(),
-                    characterKey = p.characterNames.firstOrNull().orEmpty()
+                    characterKey = p.characterNames.firstOrNull().orEmpty(),
+                    spatialAnchor = p.director?.spatialAnchor.orEmpty(),
+                    dominantCharacterName = p.director?.dominantCharacterName.orEmpty()
                 )
             }
         )
@@ -2160,10 +2162,18 @@ class NovelAgentComicToolExecutor(
                             eyeLine = parsedEyeLine ?: cur.eyeLine,
                             poseTemplateTag = if ("pose_template_tag" in args) args.optionalStr("pose_template_tag").trim() else cur.poseTemplateTag,
                             accentColorHint = if ("accent_color_hint" in args) args.optionalStr("accent_color_hint").trim() else cur.accentColorHint,
+                            modelOverride = if ("model_override" in args) args.optionalStr("model_override").trim() else cur.modelOverride,
                             director = nextDir
                         )
                     }
                 ) { "漫画或分格已删除" }
+                // Optional chapter-level warm glow bloom intensity (0 API cost).
+                val warmGlowArg = args.optionalDouble("warm_glow_strength")?.toFloat()
+                    ?.takeIf { it.isFinite() }?.coerceIn(0f, 0.6f)
+                if (warmGlowArg != null) {
+                    val baseTone = updated.tonePostProcess ?: com.huangguo.drama.comic.ComicTonePostProcess(contrast = 1.0f)
+                    comicBookStore.saveChapter(updated.copy(tonePostProcess = baseTone.copy(warmGlowStrength = warmGlowArg)))
+                }
                 // Optional project-level safety tier & tone harmonization toggles (0 API cost).
                 val rawSafety = if ("cloud_safety_tier" in args) args.optionalStr("cloud_safety_tier").trim().uppercase() else null
                 val harmonizeToggle = args.bool("harmonize_same_scene_tone")
@@ -2202,6 +2212,8 @@ class NovelAgentComicToolExecutor(
                         put("eye_line", updatedPanel.eyeLine.name)
                         put("pose_template_tag", updatedPanel.poseTemplateTag)
                         put("accent_color_hint", updatedPanel.accentColorHint)
+                        put("model_override", updatedPanel.modelOverride)
+                        put("warm_glow_strength", warmGlowArg ?: updated.tonePostProcess?.warmGlowStrength ?: 0f)
                         put("wardrobe_state", updatedPanel.director?.wardrobeState.orEmpty())
                         put("two_shot_staging", updatedPanel.director?.twoShotStaging.orEmpty())
                         put("lighting_preset", updatedPanel.director?.lightingPreset.orEmpty())
