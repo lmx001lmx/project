@@ -280,8 +280,19 @@ internal fun compactPromptForNaturalLanguageCloud(
     val modelAdapted = if (isAgnes) adaptPromptForAgnesManhwa(safeBase) else safeBase
     val budget = maxChars.coerceAtLeast(1)
     val normalized = modelAdapted.replace(Regex("""[ \t]{2,}"""), " ").trim()
-    if (normalized.length <= budget && !isAgnes) {
-        return normalized.replace(Regex("""\s*\n+\s*"""), " ").trim()
+    if (normalized.length <= budget) {
+        val compact = normalized.replace(Regex("""\s*\n+\s*"""), " ").trim()
+        if (!isAgnes) return compact
+        val parts = compact
+            .split(Regex("""(?<=[。；;])\s*"""))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val styleIdx = parts.indexOfFirst { it.startsWith("视觉画风") || it.startsWith("【风格】") }
+        return if (styleIdx > 0) {
+            (listOf(parts[styleIdx]) + parts.filterIndexed { i, _ -> i != styleIdx }).joinToString(" ").trim()
+        } else {
+            compact
+        }
     }
     val coarseSegments = normalized
         .split(Regex("""(?<=[。；;])\s*|\n+|\s*\.\s+(?=[A-Za-z\u4e00-\u9fa5【])"""))
