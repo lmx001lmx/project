@@ -788,7 +788,7 @@ class ComicQualityGate(
                 val actualAspect = metrics.sampleWidth.toFloat() / metrics.sampleHeight.toFloat()
                 val ratioDrift = max(actualAspect / expectedAspect, expectedAspect / actualAspect)
                 if (ratioDrift > 1.38f) {
-                    issues += "成图纵横比偏差过大（实际 ${metrics.sampleWidth}×${metrics.sampleHeight}，目标 ${panel.aspect.ratio}），疑似比例参数未生效或被默认方形裁切"
+                    issues += "成图纵横比偏差过大（实际 ${metrics.sampleWidth}×${metrics.sampleHeight}，目标 ${panel.aspect.ratioLabel}），疑似比例参数未生效或被默认方形裁切"
                 }
             }
 

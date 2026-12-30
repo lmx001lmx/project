@@ -1775,7 +1775,7 @@ class ComicPageRenderer {
                 val resolvedFloatingQueue = if (floatingDrawQueue.size > 1) {
                     val sorted = floatingDrawQueue.sortedBy { it.second.top }
                     val minGapY = 10f
-                    val placed = mutableListOf<Pair<ComicSpeechBubble, PanelRectF>>()
+                    val placed = mutableListOf<Pair<ComicSpeechBubble, ComicLayoutEngine.PanelRectF>>()
                     for ((fb, rect) in sorted) {
                         var adjusted = rect
                         for ((_, prev) in placed) {
@@ -1784,7 +1784,7 @@ class ComicPageRenderer {
                                 val shift = (prev.bottom + minGapY) - adjusted.top
                                 val maxTop = (totalHeight.toFloat() - adjusted.height - 4f).coerceAtLeast(0f)
                                 val nextTop = (adjusted.top + shift).coerceAtMost(maxTop)
-                                adjusted = PanelRectF(
+                                adjusted = ComicLayoutEngine.PanelRectF(
                                     left = adjusted.left,
                                     top = nextTop,
                                     right = adjusted.right,
@@ -4741,9 +4741,9 @@ object ComicExporter {
                     var sliceStart = 0
                     while (sliceStart < rh) {
                         checkRenderActive()
-                        val cutY = findTallStripCutRow(rh, rw, sliceStart, maxSliceHeight) { absY, pixels ->
+                        val cutY = findTallStripCutRow(rh, rw, sliceStart, maxSliceHeight, readRow = { absY, pixels ->
                             rgb.invoke(image, 0, absY, rw, 1, pixels, 0, rw)
-                        }
+                        })
                         val currentStart = sliceStart
                         onSlice(rw, cutY - currentStart) { localY, pixels ->
                             rgb.invoke(image, 0, currentStart + localY, rw, 1, pixels, 0, rw)
