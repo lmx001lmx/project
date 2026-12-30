@@ -3,6 +3,7 @@ name: Android CI & APK Build
 on:
   push:
     branches: [ main, master, feat/comic-studio-only ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master, feat/comic-studio-only ]
   workflow_dispatch:
@@ -12,10 +13,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Test, Lint & Build APKs
+  debug-test-and-build:
+    name: Unit Tests & Debug APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -35,9 +36,6 @@ jobs:
 
       - name: Run unit tests & build Debug APK
         run: ./gradlew testDebugUnitTest assembleDebug --continue --stacktrace --console=plain
-
-      - name: Run Lint & Release build verification
-        run: ./gradlew lintDebug lintRelease assembleRelease --stacktrace --console=plain
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
@@ -63,9 +61,67 @@ jobs:
           path: core/database/schemas/**/*.json
           if-no-files-found: warn
 
+  lint-debug:
+    name: Lint Debug
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Run Lint Debug
+        run: ./gradlew lintDebug --stacktrace --console=plain
+
       - name: Upload Lint reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: android-lint-reports
           path: app/build/reports/lint-results-*
+          if-no-files-found: warn
+
+  release-verify:
+    name: Lint Release & Release Build
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Run Lint Release & Release build verification
+        run: ./gradlew lintRelease assembleRelease --stacktrace --console=plain
+
+      - name: Upload Release Lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-lint-release-reports
+          path: app/build/reports/lint-results-release*
+          if-no-files-found: warn
