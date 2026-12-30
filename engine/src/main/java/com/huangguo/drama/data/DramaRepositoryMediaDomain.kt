@@ -7,9 +7,12 @@ import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.remote.BudgetReservation
+import com.huangguo.drama.data.remote.CloudImagePanelContext
 import com.huangguo.drama.data.remote.ComfyUiPanelContext
 import com.huangguo.drama.data.remote.ImageGenerationResult
 import com.huangguo.drama.data.remote.ModelSubmission
+import com.huangguo.drama.data.remote.isNaturalLanguageCloudModel
+import com.huangguo.drama.comic.ComicImageBinding
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
@@ -133,7 +136,8 @@ internal suspend fun DramaRepository.prepareShotImage(
         insetFocusPrompt = settings.insetFocusPrompt,
         sceneSpatialAnchor = v2SceneAnchor,
         sceneAnchorOverride = settings.sceneAnchorOverride,
-        includeInlineNegativeClause = imgCfg.providerType != ImageProviderType.COMFYUI
+        includeInlineNegativeClause = imgCfg.providerType != ImageProviderType.COMFYUI &&
+            !isNaturalLanguageCloudModel(imgCfg.modelName)
     )
     val sources = linkedSetOf<String>()
     fun include(raw: String?) {
@@ -309,6 +313,37 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
                     structuredDirectorTags = structuredPos,
                     structuredDirectorNegatives = structuredNeg,
                     wardrobeState = preview.settings.wardrobeState.name
+                )
+            ) { requestKeyframe() }
+        } else if (effectiveImgCfg.providerType == ImageProviderType.OPENAI_COMPAT) {
+            val allProjectChars = withContext(Dispatchers.IO) {
+                dao.getCharacters(project.id).map { it.toDomain() }
+            }
+            val shotChars = shot.characterIds.mapNotNull { cid -> allProjectChars.firstOrNull { it.id == cid } }
+            val charBindings = refUrls.mapNotNull { url ->
+                val matchedChar = shotChars.firstOrNull { ch ->
+                    val cleanUrl = url.trim()
+                    cleanUrl.isNotEmpty() && (
+                        ch.referenceImageUrl.trim() == cleanUrl ||
+                            ch.turnaroundImageUrl.trim() == cleanUrl ||
+                            ch.referenceImageUrl.trim().endsWith(File(cleanUrl).name) && File(cleanUrl).name.isNotBlank() ||
+                            ch.turnaroundImageUrl.trim().endsWith(File(cleanUrl).name) && File(cleanUrl).name.isNotBlank()
+                        )
+                }
+                matchedChar?.let { ComicImageBinding.character(url, it.name) }
+            }
+            val wardrobeByName = buildMap {
+                preview.settings.characterWardrobeStates.forEach { (k, st) ->
+                    put(k, st.name)
+                    shotChars.firstOrNull { it.id == k }?.let { ch -> put(ch.name, st.name) }
+                }
+            }
+            withContext(
+                CloudImagePanelContext(
+                    wardrobeState = preview.settings.wardrobeState.name,
+                    characterWardrobeStates = wardrobeByName,
+                    bindings = charBindings,
+                    compactPromptForNl = true
                 )
             ) { requestKeyframe() }
         } else {

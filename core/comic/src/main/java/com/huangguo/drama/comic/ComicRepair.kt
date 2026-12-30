@@ -13,7 +13,7 @@ object ComicRepair {
             "肩、肘、腕自然相连，左右手臂各自归属清晰", "extra arms, duplicate hands, disconnected limbs"),
         HANDS(Regex("手指|多指|手部|手掌|finger|hand"),
             "手指与手掌自然连接，关节与握姿准确", "extra fingers, fused fingers, malformed hands"),
-        BODY(Regex("肢体|畸变|扭曲|解剖|比例|腿|limb|anatomy|deform|malformed"),
+        BODY(Regex("肢体|畸变|扭曲|解剖|比例|腿|穿模|粘连|limb|anatomy|deform|malformed|clipping|fused"),
             "人体比例自然，四肢关节连续，遮挡关系清晰", "extra limbs, distorted anatomy"),
         SCENE(Regex("背景|场景|环境|布景|background|scenery"),
             "背景保留原场景的地标、空间层次和光源方向", "missing background, inconsistent scenery"),
@@ -49,6 +49,9 @@ object ComicRepair {
         if (report.passed || report.status == ComicQualityStatus.VISION_ERROR || report.status == ComicQualityStatus.NOT_CHECKED) {
             return false
         }
+        if (report.recommendedRepairAction == ComicRepairAction.REDRAW_HEAD_ONLY_REF) {
+            return false
+        }
         if (report.issues.size > 3) return false
         val diagnosis = (report.issues + report.summary).joinToString(" ").lowercase(Locale.ROOT)
         if (diagnosis.isBlank() || GLOBAL_FAILURE_KEYWORDS.containsMatchIn(diagnosis)) return false
@@ -64,8 +67,14 @@ object ComicRepair {
     /** 生成用于 `ComicRegionEditElement` 的局部修补指令，明确要求保持构图、表情与 180° 轴线。 */
     fun localizedRegionEditInstruction(panel: ComicPanel, report: ComicPanelQualityReport): String {
         val base = prompt(panel, report)
+        val targeted = when (report.recommendedRepairAction) {
+            ComicRepairAction.INPAINT_HANDS_OR_BODY -> "重点修正手部指节与双人肢体穿模遮挡层次"
+            ComicRepairAction.REDRAW_STRICT_NO_TEXT -> "彻底移除底图中误绘的对白/乱码文字并还原干净背景"
+            else -> ""
+        }
         val preserveClause = "保持原有构图、人物表情、动作姿态与180°轴线不变，仅局部修正上述穿帮细节"
-        return if (preserveClause in base) base else "$base。$preserveClause"
+        val combined = listOf(base, targeted).filter { it.isNotBlank() }.joinToString("。")
+        return if (preserveClause in combined) combined else "$combined。$preserveClause"
     }
 
     // 固定的画面约束随分格保存，恢复任务和重算请求摘要时能得到相同的负向词。

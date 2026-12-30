@@ -94,7 +94,10 @@ enum class ComicArtStyle(
         negativePrompt = "cartoonish caricature, chibi, flat vector, text, speech bubbles, watermark"
     );
 
-    fun compilePanelPrompt(panel: ComicPanel): String {
+    fun compilePanelPrompt(
+        panel: ComicPanel,
+        suppressCompositeDirective: Boolean = false
+    ): String {
         val parts = mutableListOf<String>()
         if (!panel.customStyleApplied) parts += promptPrefix.trim()
 
@@ -136,6 +139,27 @@ enum class ComicArtStyle(
         val accentHint = panel.accentColorHint.trim()
         if (accentHint.isNotEmpty() && !accentHint.equals("none", ignoreCase = true)) {
             parts += "selective localized spot color accent ($accentHint) over restrained grayscale base"
+        }
+
+        val directorDirectives = panel.director?.toCloudPromptDirectives(
+            characterNames = characters,
+            actionBeat = panel.actionBeat,
+            eyeLine = panel.eyeLine,
+            compositeLayout = panel.compositeLayout,
+            insetFocusPrompt = panel.insetFocusPrompt,
+            suppressCompositeDirective = suppressCompositeDirective
+        ) ?: buildList {
+            if (panel.actionBeat.promptDirective.isNotBlank()) add(panel.actionBeat.promptDirective)
+            if (panel.eyeLine.promptDirective.isNotBlank()) add(panel.eyeLine.promptDirective)
+            if (!suppressCompositeDirective && panel.compositeLayout != null && panel.compositeLayout != WebtoonCompositeLayout.NONE) {
+                val focus = panel.insetFocusPrompt.trim().takeIf { it.isNotEmpty() }?.let { " (inset focus: $it)" }.orEmpty()
+                add("${panel.compositeLayout.promptDirective}$focus")
+            }
+        }
+        directorDirectives.forEach { d ->
+            if (d.isNotBlank() && !parts.any { it.contains(d, ignoreCase = true) }) {
+                parts += d
+            }
         }
 
         parts += MANDATORY_NO_TEXT_CONSTRAINT

@@ -9,6 +9,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.ColorSpace
 import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
+import android.graphics.RadialGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -2139,19 +2140,26 @@ class ComicPageRenderer {
             }
 
             "THOUGHT" -> {
-                drawThoughtCloudBubble(canvas, rect, targetX, targetY, strokeW, style)
+                val useMonologueStrip = !effectiveVertical &&
+                    (rect.width >= rect.height * 1.45f || rect.height >= rect.width * 1.8f)
+                if (useMonologueStrip) {
+                    drawMonologueGradientStrip(canvas, rect, monochrome, style)
+                } else {
+                    drawThoughtCloudBubble(canvas, rect, targetX, targetY, strokeW, style)
+                }
                 drawBubbleText(
                     canvas = canvas,
                     text = text,
                     rect = rect,
-                    insetX = rect.width * 0.16f,
-                    insetY = rect.height * 0.16f,
+                    insetX = rect.width * if (useMonologueStrip) 0.10f else 0.16f,
+                    insetY = rect.height * if (useMonologueStrip) 0.14f else 0.16f,
                     baseFontSize = fontSize,
                     bold = false,
                     textColor = style.ink,
                     verticalText = effectiveVertical,
                     style = style
                 )
+                drawEmotionDecorationsIfNeeded(canvas, text, rect, monochrome, style)
             }
 
             "NARRATION" -> {
@@ -2174,6 +2182,7 @@ class ComicPageRenderer {
                 val lettering = bubble.sfxStyle
                 val isMist = lettering?.font == ComicSfxFont.WHISPER_MIST
                 val isHand = lettering?.font == ComicSfxFont.HANDWRITTEN
+                val isHeavy = lettering?.font == ComicSfxFont.HEAVY
                 val sfxStyle = if (lettering == null) style else style.copy(
                     sfxTypeface = when (lettering.font) {
                         ComicSfxFont.DEFAULT -> style.sfxTypeface
@@ -2184,8 +2193,15 @@ class ComicPageRenderer {
                         ComicSfxFont.WHISPER_MIST -> Typeface.create(Typeface.SERIF, Typeface.ITALIC)
                     },
                     sfxRotationDegrees = lettering.rotation.coerceIn(-45f, 45f),
-                    sfxStrokeWidthScale = lettering.outlineScale.coerceIn(0.2f, 2f)
+                    sfxStrokeWidthScale = (lettering.outlineScale * if (isHeavy) 1.25f else 1f).coerceIn(0.2f, 2.5f)
                 )
+                val autoGradientEnd = if (!monochrome) when {
+                    isMist -> 0xFFB87092.toInt()
+                    isHand -> 0xFFE65A7A.toInt()
+                    isHeavy -> 0xFF5A0A1E.toInt()
+                    else -> 0xFFE05263.toInt()
+                } else null
+                val autoSecondaryOutline = if (isHeavy && !monochrome) 0xFF1A090F.toInt() else null
                 drawSfxText(
                     canvas = canvas,
                     text = text,
@@ -2194,28 +2210,36 @@ class ComicPageRenderer {
                     monochrome = monochrome,
                     verticalText = effectiveVertical,
                     style = sfxStyle,
-                    glowColor = if (isMist && !monochrome) Color.argb(145, 255, 232, 240) else null,
-                    glowRadiusScale = if (isMist) 0.9f else 0f,
+                    secondaryOutlineColor = autoSecondaryOutline,
+                    glowColor = if (isMist && !monochrome) Color.argb(175, 255, 224, 238) else if (!monochrome && isHeavy) Color.argb(90, 255, 195, 160) else null,
+                    glowRadiusScale = if (isMist) 1.05f else if (isHeavy) 0.45f else 0f,
+                    gradientEndColor = autoGradientEnd,
                     jitterPx = if (isHand && (lettering?.jitterPx ?: 0f) <= 0f) (fontSize * 0.12f).coerceIn(2f, 8f) else (lettering?.jitterPx ?: 0f),
                     arcCurvature = lettering?.arcCurvature ?: 0f,
-                    mistAlpha = if (isMist && (lettering?.mistBlurAlpha ?: 1f) >= 0.99f) 0.78f else (lettering?.mistBlurAlpha ?: 1f)
+                    mistAlpha = if (isMist && (lettering?.mistBlurAlpha ?: 1f) >= 0.99f) 0.80f else (lettering?.mistBlurAlpha ?: 1f)
                 )
             }
 
             "WHISPER" -> {
-                drawWhisperBubble(canvas, rect, targetX, targetY, strokeW, style)
+                val borderlessMist = bubble.sfxStyle?.font == ComicSfxFont.WHISPER_MIST || text.length <= 8
+                if (borderlessMist) {
+                    drawBorderlessWhisperMist(canvas, rect, style)
+                } else {
+                    drawWhisperBubble(canvas, rect, targetX, targetY, strokeW, style)
+                }
                 drawBubbleText(
                     canvas = canvas,
                     text = text,
                     rect = rect,
-                    insetX = rect.width * 0.13f,
-                    insetY = rect.height * 0.14f,
-                    baseFontSize = fontSize,
+                    insetX = rect.width * 0.12f,
+                    insetY = rect.height * 0.13f,
+                    baseFontSize = fontSize * if (borderlessMist) 0.92f else 1f,
                     bold = false,
                     textColor = style.whisperInk,
                     verticalText = effectiveVertical,
-                    style = style
+                    style = if (borderlessMist) style.copy(bodyTypeface = style.serifTypeface ?: Typeface.create(Typeface.SERIF, Typeface.ITALIC)) else style
                 )
+                drawEmotionDecorationsIfNeeded(canvas, text, rect, monochrome, style)
             }
 
             else -> {
@@ -2489,6 +2513,137 @@ class ComicPageRenderer {
         }
         canvas.drawOval(rf, fillPaint)
         canvas.drawOval(rf, dashedStrokePaint)
+    }
+
+    /**
+     * 无框贴肤气音小字底晕（柔白雾化光晕 + 无硬边框，贴合韩漫暧昧低语氛围）。
+     */
+    private fun drawBorderlessWhisperMist(
+        canvas: Canvas,
+        rect: ComicLayoutEngine.PanelRectF,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
+    ) {
+        val cx = rect.centerX
+        val cy = rect.centerY
+        val radius = max(rect.width, rect.height) * 0.56f
+        val mistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.FILL
+            shader = RadialGradient(
+                cx, cy, radius.coerceAtLeast(12f),
+                intArrayOf(
+                    Color.argb(215, 255, 252, 253),
+                    Color.argb(120, 255, 240, 246),
+                    Color.argb(0, 255, 255, 255)
+                ),
+                floatArrayOf(0f, 0.58f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawOval(RectF(rect.left, rect.top, rect.right, rect.bottom), mistPaint)
+        // Subtle hairline underline shimmer instead of heavy bubble outline.
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(85, Color.red(style.whisperInk), Color.green(style.whisperInk), Color.blue(style.whisperInk))
+            strokeWidth = 1.4f
+            pathEffect = DashPathEffect(floatArrayOf(5f, 6f), 0f)
+        }
+        canvas.drawLine(rect.left + rect.width * 0.18f, rect.bottom - rect.height * 0.08f, rect.right - rect.width * 0.18f, rect.bottom - rect.height * 0.08f, linePaint)
+    }
+
+    /**
+     * 韩漫内心独白渐变长条（上下或左右羽化半透明过渡底条）。
+     */
+    private fun drawMonologueGradientStrip(
+        canvas: Canvas,
+        rect: ComicLayoutEngine.PanelRectF,
+        monochrome: Boolean,
+        style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT
+    ) {
+        val rf = RectF(rect.left, rect.top, rect.right, rect.bottom)
+        val radius = min(rect.width, rect.height) * 0.22f
+        val midColor = if (monochrome) Color.argb(228, 242, 242, 244) else Color.argb(226, 255, 246, 250)
+        val edgeColor = if (monochrome) Color.argb(40, 242, 242, 244) else Color.argb(38, 234, 224, 245)
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.FILL
+            shader = if (rect.height > rect.width) {
+                LinearGradient(rect.left, rect.top, rect.left, rect.bottom, intArrayOf(edgeColor, midColor, midColor, edgeColor), floatArrayOf(0f, 0.18f, 0.82f, 1f), Shader.TileMode.CLAMP)
+            } else {
+                LinearGradient(rect.left, rect.top, rect.right, rect.top, intArrayOf(edgeColor, midColor, midColor, edgeColor), floatArrayOf(0f, 0.14f, 0.86f, 1f), Shader.TileMode.CLAMP)
+            }
+        }
+        canvas.drawRoundRect(rf, radius, radius, fillPaint)
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (monochrome) Color.argb(110, 40, 40, 48) else Color.argb(120, Color.red(style.sfxAccent), Color.green(style.sfxAccent), Color.blue(style.sfxAccent))
+            strokeWidth = 2.6f
+            strokeCap = Paint.Cap.ROUND
+        }
+        canvas.drawLine(rect.left + rect.width * 0.06f, rect.top + rect.height * 0.22f, rect.left + rect.width * 0.06f, rect.bottom - rect.height * 0.22f, barPaint)
+    }
+
+    /**
+     * 情感装饰（红晕斜线 / 水滴 / 心跳线），增强顶通氛围气泡表现力。
+     */
+    private fun drawEmotionDecorationsIfNeeded(
+        canvas: Canvas,
+        text: String,
+        rect: ComicLayoutEngine.PanelRectF,
+        monochrome: Boolean,
+        style: ComicPageRenderStyle
+    ) {
+        val hasHeartbeat = text.contains("扑通") || text.contains("心跳") || text.contains("♡") || text.contains("❤")
+        val hasDrop = text.contains("呜") || text.contains("泪") || text.contains("汗") || text.contains("喘") || text.contains("哈啊")
+        val hasBlush = text.contains("…") || text.contains("别看") || text.contains("唔")
+        if (!hasHeartbeat && !hasDrop && !hasBlush) return
+        val accent = if (monochrome) style.ink else 0xFFE86A8D.toInt()
+        if (hasBlush) {
+            val blushPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(110, Color.red(accent), Color.green(accent), Color.blue(accent))
+                strokeWidth = 2.2f
+                strokeCap = Paint.Cap.ROUND
+            }
+            val bx = rect.right - rect.width * 0.16f
+            val by = rect.top + rect.height * 0.14f
+            for (i in 0..2) {
+                val ox = bx + i * 7f
+                canvas.drawLine(ox, by, ox - 4f, by + 9f, blushPaint)
+            }
+        }
+        if (hasDrop) {
+            val dropPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (monochrome) Color.argb(130, 80, 80, 90) else Color.argb(155, 130, 195, 235)
+                this.style = Paint.Style.FILL
+            }
+            val dx = rect.left + rect.width * 0.12f
+            val dy = rect.top + rect.height * 0.16f
+            val p = Path().apply {
+                moveTo(dx, dy - 7f)
+                quadTo(dx + 6f, dy + 2f, dx, dy + 6f)
+                quadTo(dx - 6f, dy + 2f, dx, dy - 7f)
+                close()
+            }
+            canvas.drawPath(p, dropPaint)
+        }
+        if (hasHeartbeat) {
+            val pulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(145, Color.red(accent), Color.green(accent), Color.blue(accent))
+                this.style = Paint.Style.STROKE
+                strokeWidth = 2.2f
+                strokeJoin = Paint.Join.ROUND
+                strokeCap = Paint.Cap.ROUND
+            }
+            val px = rect.left + rect.width * 0.16f
+            val py = rect.bottom - rect.height * 0.12f
+            val pw = (rect.width * 0.28f).coerceIn(28f, 68f)
+            val pulse = Path().apply {
+                moveTo(px, py)
+                lineTo(px + pw * 0.28f, py)
+                lineTo(px + pw * 0.40f, py - 9f)
+                lineTo(px + pw * 0.54f, py + 7f)
+                lineTo(px + pw * 0.68f, py - 4f)
+                lineTo(px + pw * 0.80f, py)
+                lineTo(px + pw, py)
+            }
+            canvas.drawPath(pulse, pulsePaint)
+        }
     }
 
     /**

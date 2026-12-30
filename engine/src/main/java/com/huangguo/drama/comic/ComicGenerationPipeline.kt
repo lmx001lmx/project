@@ -20,7 +20,10 @@ import com.huangguo.drama.data.withMediaBudgetReservation
 import com.huangguo.drama.data.remote.BudgetExceededException
 import com.huangguo.drama.data.remote.ImageGenerationFailureGate
 import com.huangguo.drama.data.remote.isDeterministicImageRejection
+import com.huangguo.drama.data.remote.CloudImagePanelContext
 import com.huangguo.drama.data.remote.ComfyUiPanelContext
+import com.huangguo.drama.data.remote.isNaturalLanguageCloudModel
+import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
 import com.huangguo.drama.data.remote.AdapterException
 import com.huangguo.drama.data.remote.ModelSubmission
 import kotlinx.coroutines.CancellationException
@@ -121,6 +124,15 @@ private class ComicImageRoute(val config: ImageModelConfig) : AbstractCoroutineC
 
 private class ComicDirectorNegativeElement(val extraNegative: String) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ComicDirectorNegativeElement>
+}
+
+private val BASE_WARDROBE_CLAUSE_REGEX = Regex(
+    """^(?:当前造型|服装|衣装|着装|衣着|服饰|穿着|outfit|wardrobe|wearing|costume)\b|身穿|穿着|套着|西装|衬衫|外套|大衣|礼服|长裙|短裙|连衣裙|风衣|马甲|领带|牛仔裤|西裤|suit|blazer|shirt|jacket|coat|dress|skirt|hoodie|sweater""",
+    RegexOption.IGNORE_CASE
+)
+
+private class ComicCloudSafetyElement(val tier: WebtoonCloudSafetyTier) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ComicCloudSafetyElement>
 }
 
 private fun Float.finiteOrDefault(default: Float): Float = if (isFinite()) this else default
@@ -483,6 +495,9 @@ class ComicGenerationPipeline(
             val (tensionGuidance, relationshipBlock, voiceBlock) = budgetRepository?.let { repo ->
                 runCatching { repo.readComicScriptDirectorContext(projectId, effectiveChars) }.getOrNull()
             } ?: Triple("", "", "")
+            val safetyTierForScript = runCatching {
+                ComicBibleStore(comicStore.rootFilesDir).loadBible(projectId)?.cloudSafetyTier
+            }.getOrNull()
             val parts = mutableListOf<ComicChapter>()
             for ((index, text) in chunks.withIndex()) {
                 currentCoroutineContext().ensureActive()
@@ -498,7 +513,9 @@ class ComicGenerationPipeline(
                     enableToptoonRules = withToptoon,
                     tensionArcGuidance = if (withToptoon) tensionGuidance else "",
                     relationshipContext = if (withToptoon) relationshipBlock else "",
-                    characterVoiceContext = if (withToptoon) voiceBlock else ""
+                    characterVoiceContext = if (withToptoon) voiceBlock else "",
+                    cloudSafetyTier = if (withToptoon) safetyTierForScript else null,
+                    episodeNumber = parentChapterNumber ?: chapterNumber
                 )
                 val messages = if (llmBackend == null || llmProfile == null || (llmProfile.requiresApiKey && apiKey.isBlank())) {
                     emptyList()
@@ -1339,9 +1356,10 @@ class ComicGenerationPipeline(
             val semaphore = Semaphore(concurrency.coerceAtLeast(1))
             val progressLock = Mutex()
             var completed = 0
-            // With a zero reference budget the previous drawing cannot be sent, so there is no dependency.
+            // With a zero reference budget or all-broken smart triggers, panels can render in parallel.
             val sequential = bible?.usePreviousPanel == true && !inspectExistingOnly &&
-                pipelineReferenceLimit(bible, config) > 0
+                pipelineReferenceLimit(bible, config) > 0 &&
+                hasAnySmartPreviousPanelDependency(chapter)
             suspend fun render(source: ComicPanel) {
                 semaphore.withPermit {
                     currentCoroutineContext().ensureActive()
@@ -1523,9 +1541,18 @@ class ComicGenerationPipeline(
             regionEditOverride: ComicRegionEditElement? = null
         ): ComicPanel {
             val activeRegionEdit = regionEditOverride ?: regionEdit
+            val suppressCompositeInMain = panel.compositeLayout != null &&
+                panel.compositeLayout != com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE &&
+                panel.secondaryImagePath.isBlank()
             val baseInput = visual.annotate(applyAppearanceAnchors(panel, anchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors))
             val directorOverlay = budgetRepository?.let { repo ->
-                runCatching { repo.readDirectorOverlayForComicPanel(chapter, baseInput) }.getOrNull()
+                runCatching {
+                    repo.readDirectorOverlayForComicPanel(
+                        chapter = chapter,
+                        panel = baseInput,
+                        suppressCompositeDirective = suppressCompositeInMain
+                    )
+                }.getOrNull()
             }
             val input = if (directorOverlay != null && directorOverlay.first.isNotBlank()) {
                 baseInput.copy(
@@ -1540,7 +1567,9 @@ class ComicGenerationPipeline(
                 comicRequestDigest(projectId, chapter.id, panel.id, chapter.createdAtMs.toString(),
                     original.revision.toString(), original.imagePath.takeIf { File(it).isFile }?.let {
                         ComicPublishManifest.sha256Hex(File(it))
-                    }, chapter.artStyle.name, chapter.artStyle.compilePanelPrompt(input), input.aspect.name,
+                    }, chapter.artStyle.name,
+                    chapter.artStyle.compilePanelPrompt(input, suppressCompositeDirective = suppressCompositeInMain),
+                    input.aspect.name,
                     listOf(chapter.artStyle.effectiveNegativePrompt(input), extraDirectorNegative)
                         .filter { it.isNotBlank() }.joinToString(", "),
                     input.drawnStyle?.loraName.orEmpty(),
@@ -1609,13 +1638,12 @@ class ComicGenerationPipeline(
                         }, verifyTarget = { comicStore.verifyPanel(task, original) }) {
                         suspend fun invoke() = invokePanelGenerator(input, chapter.artStyle, refs, bindings, target, panel.seed,
                             activeRegionEdit, onGenerated = { preserve(it) })
-                        val routeCtx: kotlin.coroutines.CoroutineContext = when {
-                            config != null && extraDirectorNegative.isNotBlank() ->
-                                ComicImageRoute(config) + ComicDirectorNegativeElement(extraDirectorNegative)
-                            config != null -> ComicImageRoute(config)
-                            extraDirectorNegative.isNotBlank() -> ComicDirectorNegativeElement(extraDirectorNegative)
-                            else -> kotlin.coroutines.EmptyCoroutineContext
-                        }
+                        val safetyTier = visual.bible?.cloudSafetyTier
+                        val routeCtx: kotlin.coroutines.CoroutineContext = listOfNotNull(
+                            config?.let { ComicImageRoute(it) },
+                            extraDirectorNegative.takeIf { it.isNotBlank() }?.let { ComicDirectorNegativeElement(it) },
+                            safetyTier?.let { ComicCloudSafetyElement(it) }
+                        ).fold(kotlin.coroutines.EmptyCoroutineContext as kotlin.coroutines.CoroutineContext) { acc, el -> acc + el }
                         try {
                             if (routeCtx === kotlin.coroutines.EmptyCoroutineContext) invoke() else withContext(routeCtx) { invoke() }
                         } catch (error: Exception) {
@@ -1642,7 +1670,29 @@ class ComicGenerationPipeline(
             }
             error("无效的生图重试次数")
         }
-        val firstBase = draw(initial, redraw = repairAttempt || original.imagePath.isNotBlank())
+        val firstBaseRaw = draw(initial, redraw = repairAttempt || original.imagePath.isNotBlank())
+        val firstBase = if (firstBaseRaw.status == ComicPanelStatus.READY && visual.bible?.harmonizeSameSceneTone == true) {
+            val sceneRefPanel = comicStore.current(task).panels
+                .sortedBy { it.panelIndex }
+                .firstOrNull {
+                    it.panelIndex < firstBaseRaw.panelIndex &&
+                        it.hasReadableImage() &&
+                        ComicToneHarmonizer.canHarmonizePair(it, firstBaseRaw)
+                }
+            if (sceneRefPanel != null) {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        ComicToneHarmonizer.harmonizeFileToReference(
+                            targetFile = File(firstBaseRaw.imagePath),
+                            referenceFile = File(sceneRefPanel.imagePath)
+                        )
+                    }
+                }
+            }
+            firstBaseRaw
+        } else {
+            firstBaseRaw
+        }
         val first = if (
             firstBase.status == ComicPanelStatus.READY &&
             firstBase.compositeLayout != null &&
@@ -2326,6 +2376,14 @@ class ComicGenerationPipeline(
         val basePrompt = filteredPanel.visualPrompt.trim()
         val baseLower = basePrompt.lowercase(Locale.ROOT)
 
+        val suppressedByDirector = filteredPanel.director?.suppressedCharacterNames(filteredPanel.characterNames).orEmpty()
+        fun stripBaseWardrobeClauses(anchor: String): String {
+            return anchor.split(Regex("[，,；;]"))
+                .map { it.trim() }
+                .filter { part ->
+                    part.isNotEmpty() && !BASE_WARDROBE_CLAUSE_REGEX.containsMatchIn(part)
+                }.joinToString("，")
+        }
         val matchedEntries = mutableListOf<String>()
         val seenNames = HashSet<String>()
         for (rawName in filteredPanel.characterNames) {
@@ -2333,13 +2391,18 @@ class ComicGenerationPipeline(
             if (cleanName.isEmpty()) continue
             val lowerName = cleanName.lowercase(Locale.ROOT)
             if (!seenNames.add(lowerName)) continue
-            val baseAnchor = (characterAppearanceAnchors[rawName]?.trim()
+            val suppressWardrobe = filteredPanel.director?.suppressesBaseWardrobeFor(cleanName) == true ||
+                suppressedByDirector.any { it.equals(cleanName, ignoreCase = true) }
+            val baseAnchorRaw = (characterAppearanceAnchors[rawName]?.trim()
                 ?: characterAppearanceAnchors[cleanName]?.trim()
                 ?: normalizedAnchors[lowerName])
                 ?.takeIf { it.isNotEmpty() }
-            // A locked bible entry overrides stale base wardrobe/outfit descriptions.
+            val baseAnchor = baseAnchorRaw?.let { if (suppressWardrobe) stripBaseWardrobeClauses(it) else it }
+                ?.takeIf { it.isNotEmpty() }
+            // A locked bible entry overrides stale base wardrobe/outfit descriptions;
+            // when wardrobeState suppresses base wardrobe, omit outfit so cloud models don't reclothe.
             val bibleAnchor = bibleCharsByName[lowerName]?.takeIf { it.locked }
-                ?.buildConsistencyAnchor()?.takeIf { it.isNotEmpty() }
+                ?.buildConsistencyAnchor(includeWardrobe = !suppressWardrobe)?.takeIf { it.isNotEmpty() }
             val combinedAnchor = bibleAnchor ?: baseAnchor ?: continue
             if (!baseLower.contains(combinedAnchor.lowercase(Locale.ROOT))) {
                 matchedEntries += "$cleanName ($combinedAnchor)"
@@ -3007,9 +3070,28 @@ class ComicGenerationPipeline(
                     }
                     // 从未编号的底稿按最终槽位生成一次指令，包含 ComfyUI 本地参考图。
                     val promptPanel = order?.annotated(resolvedRefs) ?: panel
+                    val suppressComposite = promptPanel.compositeLayout != null &&
+                        promptPanel.compositeLayout != com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE &&
+                        promptPanel.secondaryImagePath.isBlank()
+                    val safetyTier = currentCoroutineContext()[ComicCloudSafetyElement]?.tier
+                    val cloudContext = if (effective.providerType == ImageProviderType.OPENAI_COMPAT) {
+                        CloudImagePanelContext(
+                            wardrobeState = promptPanel.director?.wardrobeState.orEmpty(),
+                            characterWardrobeStates = promptPanel.director?.characterWardrobeStates.orEmpty(),
+                            bindings = order?.bindings.orEmpty(),
+                            cloudSafetyTier = safetyTier,
+                            compactPromptForNl = isNaturalLanguageCloudModel(effective.modelName)
+                        )
+                    } else null
+                    val mergedCtx: kotlin.coroutines.CoroutineContext = when {
+                        comfyContext != null && cloudContext != null -> comfyContext + cloudContext
+                        comfyContext != null -> comfyContext
+                        cloudContext != null -> cloudContext
+                        else -> kotlin.coroutines.EmptyCoroutineContext
+                    }
                     suspend fun runGen() = stagingService.generateKeyframe(
                         config = effective,
-                        prompt = artStyle.compilePanelPrompt(promptPanel),
+                        prompt = artStyle.compilePanelPrompt(promptPanel, suppressCompositeDirective = suppressComposite),
                         shotLabel = "漫画格 #${panel.panelIndex + 1}",
                         outputName = temp.name,
                         referenceImageUrls = resolvedRefs,
@@ -3017,7 +3099,7 @@ class ComicGenerationPipeline(
                         seed = seed,
                         negativePrompt = negative
                     )
-                    if (comfyContext != null) withContext(comfyContext) { runGen() } else runGen()
+                    if (mergedCtx !== kotlin.coroutines.EmptyCoroutineContext) withContext(mergedCtx) { runGen() } else runGen()
                 }
                 check(generated.usedRemote && generated.localFile == temp) { "本地占位图不可作为漫画成品" }
                 moveFileAtomically(temp, outputFile)

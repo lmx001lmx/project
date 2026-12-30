@@ -71,13 +71,15 @@ data class ComicCharacterBibleEntry(
         outfits.forEach { it.referenceImagePath.trim().takeIf { p -> p.isNotEmpty() }?.let(::add) }
     }.distinct()
 
-    fun buildConsistencyAnchor(): String = buildList {
+    fun buildConsistencyAnchor(includeWardrobe: Boolean = true): String = buildList {
         hairSpec.trim().takeIf { it.isNotEmpty() }?.let { add("发型：$it") }
         eyeSpec.trim().takeIf { it.isNotEmpty() }?.let { add("瞳色：$it") }
         bodyAndFeatures.trim().takeIf { it.isNotEmpty() }?.let { add("特征：$it") }
-        activeOutfit()?.let { outfit ->
-            val desc = outfit.wardrobePrompt.trim().ifBlank { outfit.name.trim() }
-            if (desc.isNotEmpty()) add("当前造型[$desc]")
+        if (includeWardrobe) {
+            activeOutfit()?.let { outfit ->
+                val desc = outfit.wardrobePrompt.trim().ifBlank { outfit.name.trim() }
+                if (desc.isNotEmpty()) add("当前造型[$desc]")
+            }
         }
         if (expressionTags.isNotEmpty()) {
             add("常见神态：${expressionTags.take(3).joinToString("、")}")
@@ -124,7 +126,9 @@ data class ComicBibleState(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val usePreviousPanel: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val compareVisionReferences: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val useCrossChapterReference: Boolean = false,
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val maxReferenceImages: Int = DEFAULT_MAX_REFERENCE_IMAGES
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val maxReferenceImages: Int = DEFAULT_MAX_REFERENCE_IMAGES,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val harmonizeSameSceneTone: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val cloudSafetyTier: com.huangguo.drama.domain.model.WebtoonCloudSafetyTier? = null
 ) {
     companion object {
         const val DEFAULT_MAX_REFERENCE_IMAGES: Int = 4

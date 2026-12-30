@@ -866,11 +866,34 @@ internal suspend fun DramaRepository.enrichWebtoonPanelsFromShotSettings(
  */
 internal suspend fun DramaRepository.readDirectorOverlayForComicPanel(
     chapter: ComicChapter,
-    panel: com.huangguo.drama.comic.ComicPanel
+    panel: com.huangguo.drama.comic.ComicPanel,
+    suppressCompositeDirective: Boolean = false
 ): Pair<String, String>? = withContext(Dispatchers.IO) {
-    val shotId = chapter.shotLinks[panel.id] ?: return@withContext null
-    val shot = dao.getShot(shotId)?.toDomain() ?: return@withContext null
-    val settings = runCatching { readShotImageSettings(shot) }.getOrNull() ?: return@withContext null
+    val shotId = chapter.shotLinks[panel.id]
+    val shot = shotId?.let { dao.getShot(it)?.toDomain() }
+    val settings = shot?.let { runCatching { readShotImageSettings(it) }.getOrNull() }
+    // 漫画直出路径（无 shotLinks）不再静默丢弃 panel.director，统一向云端和 ComfyUI 透传 16+ 项顶通导演字段。
+    if (shot == null || settings == null) {
+        val dir = panel.director
+        val directPos = dir?.toCloudPromptDirectives(
+            characterNames = panel.characterNames,
+            actionBeat = panel.actionBeat,
+            eyeLine = panel.eyeLine,
+            compositeLayout = panel.compositeLayout,
+            insetFocusPrompt = panel.insetFocusPrompt,
+            suppressCompositeDirective = suppressCompositeDirective
+        ) ?: buildList {
+            if (panel.actionBeat.promptDirective.isNotBlank()) add(panel.actionBeat.promptDirective)
+            if (panel.eyeLine.promptDirective.isNotBlank()) add(panel.eyeLine.promptDirective)
+            if (!suppressCompositeDirective && panel.compositeLayout != null && panel.compositeLayout != WebtoonCompositeLayout.NONE) {
+                val focus = panel.insetFocusPrompt.trim().takeIf { it.isNotEmpty() }?.let { "（副格聚焦：$it）" }.orEmpty()
+                add("${panel.compositeLayout.promptDirective}$focus")
+            }
+        }
+        val directNeg = dir?.toAntiReclothingNegative(panel.characterNames).orEmpty()
+        if (directPos.isEmpty() && directNeg.isBlank()) return@withContext null
+        return@withContext directPos.joinToString("；") to directNeg
+    }
     val sceneAnchor = if (shot.sceneId.isNotBlank() && continuityV2Store.hasSnapshot(chapter.projectId)) {
         runCatching {
             continuityV2Store.loadSnapshot(chapter.projectId)
@@ -882,7 +905,7 @@ internal suspend fun DramaRepository.readDirectorOverlayForComicPanel(
         if (settings.povMode.promptDirective.isNotBlank()) add(settings.povMode.promptDirective)
         if (settings.panelRhythm.promptDirective.isNotBlank()) add(settings.panelRhythm.promptDirective)
         val effLayout = panel.compositeLayout ?: settings.compositeLayout
-        if (effLayout.promptDirective.isNotBlank()) {
+        if (!suppressCompositeDirective && effLayout.promptDirective.isNotBlank()) {
             val focus = settings.insetFocusPrompt.trim().takeIf { it.isNotEmpty() }?.let { "（副格聚焦：$it）" }.orEmpty()
             add("${effLayout.promptDirective}$focus")
         }

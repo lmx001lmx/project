@@ -38,6 +38,60 @@ private fun panelBreaksPreviousByWardrobe(previous: ComicPanel, current: ComicPa
     }
 }
 
+private val DETAIL_INSERT_CAMERA_REGEX = Regex(
+    """局部特写|大特写|极近特写|手部特写|指尖特写|眼神特写|唇部特写|锁骨特写|道具特写|空镜特写|detail\s*insert|extreme\s*close|macro\s*crop""",
+    RegexOption.IGNORE_CASE
+)
+private val WIDE_SHOT_CAMERA_REGEX = Regex(
+    """全景|大远景|远景|建立镜头|广角俯拍|wide\s*shot|establishing|long\s*shot""",
+    RegexOption.IGNORE_CASE
+)
+private val REVERSE_ANGLE_CAMERA_REGEX = Regex(
+    """反打|另一侧|机位反转|180度|背影|背后视角|reverse\s*shot|reverse\s*angle""",
+    RegexOption.IGNORE_CASE
+)
+
+/**
+ * 智能判断相邻两格是否适合携带「上一格成图」作为视觉参考：
+ * 仅在同场景、连续动作/情绪递进时携带；换场、大景别跳跃（全景↔局部特写）、机位反打、
+ * 褪衣状态推进或明暗调性剧烈切换时自动断开，防止云端模型过度复刻上一格构图或拖慢整话并发。
+ */
+fun shouldCarryPreviousPanelReference(previous: ComicPanel, current: ComicPanel): Boolean {
+    val sameScene = previous.sceneName.isBlank() || current.sceneName.isBlank() ||
+        previous.sceneName.trim().equals(current.sceneName.trim(), ignoreCase = true)
+    if (!sameScene) return false
+    val outfitOrTimeBreak = PREVIOUS_REF_BREAKER_REGEX.containsMatchIn(
+        "${current.visualPrompt} ${current.cameraAngle}"
+    ) || panelBreaksPreviousByWardrobe(previous, current)
+    if (outfitOrTimeBreak) return false
+    if (current.director?.shotAngle?.trim()?.uppercase() == "DETAIL_INSERT") return false
+    val prevCam = previous.cameraAngle
+    val curCam = current.cameraAngle
+    if (DETAIL_INSERT_CAMERA_REGEX.containsMatchIn(curCam) ||
+        (DETAIL_INSERT_CAMERA_REGEX.containsMatchIn(prevCam) && WIDE_SHOT_CAMERA_REGEX.containsMatchIn(curCam)) ||
+        (WIDE_SHOT_CAMERA_REGEX.containsMatchIn(prevCam) && DETAIL_INSERT_CAMERA_REGEX.containsMatchIn(curCam))
+    ) return false
+    if (REVERSE_ANGLE_CAMERA_REGEX.containsMatchIn("$curCam ${current.visualPrompt}")) return false
+    val prevLight = previous.lightingKey
+    val curLight = current.lightingKey
+    if ((prevLight == ComicLightingKey.HIGH_KEY && curLight == ComicLightingKey.LOW_KEY_SILHOUETTE) ||
+        (prevLight == ComicLightingKey.LOW_KEY_SILHOUETTE && curLight == ComicLightingKey.HIGH_KEY)
+    ) return false
+    if (current.compositeLayout != null &&
+        current.compositeLayout != com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE &&
+        current.compositeLayout != previous.compositeLayout
+    ) return false
+    return true
+}
+
+/**
+ * 判断本话是否存在真正需要串行依赖上一格成图的相邻格；全部断开时可安全并行出图。
+ */
+fun hasAnySmartPreviousPanelDependency(chapter: ComicChapter): Boolean {
+    val ordered = chapter.panels.sortedBy { it.panelIndex }
+    return ordered.zipWithNext().any { (prev, cur) -> shouldCarryPreviousPanelReference(prev, cur) }
+}
+
 @Serializable
 data class ComicProp(
     val name: String,
@@ -341,12 +395,7 @@ fun ComicBibleState?.referencesFor(
     if (usePreviousPanel) {
         val previous = chapter.panels.singleOrNull { it.panelIndex == panel.panelIndex - 1 }
         if (previous != null && !previous.needsRedraw && previous.hasReadableImage()) {
-            val sameScene = previous.sceneName.isBlank() || panel.sceneName.isBlank() ||
-                previous.sceneName.trim().equals(panel.sceneName.trim(), ignoreCase = true)
-            val outfitOrTimeBreak = PREVIOUS_REF_BREAKER_REGEX.containsMatchIn(
-                "${panel.visualPrompt} ${panel.cameraAngle}"
-            ) || panelBreaksPreviousByWardrobe(previous, panel)
-            if (sameScene && !outfitOrTimeBreak) {
+            if (shouldCarryPreviousPanelReference(previous, panel)) {
                 bindings += ComicImageBinding(previous.imagePath.trim(), "上一格衔接，延续光影、色温和背景布局，按当前分镜改变动作和镜头", ComicReferenceKind.PREVIOUS)
                 addedPreviousPanel = true
             }

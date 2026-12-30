@@ -333,6 +333,67 @@ enum class WebtoonEyeLine(
 }
 
 /**
+ * 面向商业云端自然语言生图模型（gpt-image / agnes-image）的成人向安全视觉转译分级。
+ * 在剧本阶段引导 LLM 把高张力桥段转译为遮挡借位、光影剪影与局部反应特写，兼顾过审稳定性与顶通韩漫美感。
+ */
+@Serializable
+enum class WebtoonCloudSafetyTier(
+    val label: String,
+    val shortBadge: String,
+    val promptGuidance: String
+) {
+    ROMANTIC_TENSION(
+        label = "暧昧拉扯",
+        shortBadge = "暧昧拉扯",
+        promptGuidance = "安全视觉转译档位【暧昧拉扯】：克制留白、视线锁死、指尖轻触与微红呼吸感；严禁露骨肢体描写，用距离压迫、低语与领口微松制造情绪张力。"
+    ),
+    CLASSIC_IMPLIED(
+        label = "顶通含蓄借位",
+        shortBadge = "含蓄借位",
+        promptGuidance = "安全视觉转译档位【顶通经典含蓄借位】：将高张力亲密动作转译为电影感含蓄镜头——善用前景虚化肩背、垂落发丝、被单/衣褶遮挡、逆光轮廓与局部特写（湿润瞳孔、轻咬唇瓣、紧攥床单的指节、锁骨微汗），严禁直接描写露骨部位或直白性动作，确保商业云端模型稳定过审。"
+    ),
+    SILHOUETTE_MIST(
+        label = "高张力剪影水雾",
+        shortBadge = "剪影水雾",
+        promptGuidance = "安全视觉转译档位【高张力剪影水雾】：亲密峰值桥段改用暗室强逆光剪影、百叶窗光条、浴室水雾/柔焦光晕、床帷遮挡与凌乱衣料局部构图呈现极致氛围感，重点刻画情绪表情与光影对比，绝不直白描写敏感裸露细节。"
+    );
+
+    /**
+     * 轻量级云端直出文本脱敏转译（不破坏普通剧情词，仅在显式启用安全转译时把直白露骨词替换为韩漫借位视觉语）。
+     */
+    fun sanitizeCloudVisualPrompt(raw: String): String {
+        if (raw.isBlank()) return raw
+        var out = raw
+        val replacements = listOf(
+            Regex("全裸|赤裸|赤身裸体|光着身子|一丝不挂") to "肩颈微露、被单与柔光遮掩",
+            Regex("胸部|乳房|酥胸|双峰|乳沟") to "锁骨与微敞领口曲线",
+            Regex("下体|私处|隐私部位|性器") to "前景被单与暗影遮挡",
+            Regex("性交|做爱|交合|抽插|欢好") to "暗室逆光下紧拥交叠的剪影与急促呼吸"
+        )
+        for ((regex, replacement) in replacements) {
+            out = regex.replace(out, replacement)
+        }
+        return out
+    }
+}
+
+/**
+ * 跨话亲密度曲线护栏：避免相邻两话升温过快或无故退回生分敬语。
+ */
+object WebtoonIntimacyCurve {
+    fun guidanceForEpisode(episodeNumber: Int, relationshipStage: String = ""): String {
+        val ep = episodeNumber.coerceAtLeast(1)
+        val stageNote = relationshipStage.trim().takeIf { it.isNotEmpty() }?.let { "；当前关系阶段：$it" }.orEmpty()
+        val tempo = when {
+            ep <= 1 -> "第 $ep 话以建立压迫感、眼神试探与第一次越界临界点为主，保留付费卡点悬念"
+            ep <= 3 -> "第 $ep 话推进暧昧推拉与轻微肢体越界（搭腕/壁咚/呼吸贴近），亲密度单调微升勿一步到位"
+            else -> "第 $ep 话延续既有亲密度基线，允许情绪峰值与更深层互动，但禁止无剧情原因退回初见疏离感"
+        }
+        return "【跨话亲密度曲线】$tempo$stageNote。"
+    }
+}
+
+/**
  * 顶通系韩漫剧本与分镜跨模块共享规则（供 `engine/LlmScriptGenerator` 与 `core/comic/ComicScriptAdapter` 共用单一真源）。
  */
 /**
@@ -366,14 +427,195 @@ data class ComicDirectorSnapshot(
             microExpression.isNotBlank() || detailInsertFocus.isNotBlank() ||
             triadLayering.isNotBlank() || povMode.isNotBlank() ||
             bubbleStyle.isNotBlank() || innerMonologue.isNotBlank() || sfxText.isNotBlank()
+
+    fun effectiveWardrobeStateFor(characterName: String): String {
+        val clean = characterName.trim()
+        if (clean.isNotEmpty()) {
+            characterWardrobeStates.entries.firstOrNull {
+                it.key.trim().equals(clean, ignoreCase = true)
+            }?.value?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        return wardrobeState.trim().uppercase()
+    }
+
+    fun suppressesBaseWardrobeFor(characterName: String): Boolean =
+        effectiveWardrobeStateFor(characterName) in ToptoonScriptRules.WARDROBE_SUPPRESSES_BASE
+
+    fun anyWardrobeSuppressesBase(): Boolean =
+        wardrobeState.trim().uppercase() in ToptoonScriptRules.WARDROBE_SUPPRESSES_BASE ||
+            characterWardrobeStates.values.any { it.trim().uppercase() in ToptoonScriptRules.WARDROBE_SUPPRESSES_BASE }
+
+    fun suppressedCharacterNames(candidateNames: List<String> = emptyList()): Set<String> {
+        val names = buildSet {
+            addAll(candidateNames.map { it.trim() }.filter { it.isNotEmpty() })
+            addAll(characterWardrobeStates.keys.map { it.trim() }.filter { it.isNotEmpty() })
+        }
+        return names.filterTo(linkedSetOf()) { suppressesBaseWardrobeFor(it) }
+    }
+
+    /**
+     * 将 `panel.director` 与 V2 字段转译为简洁的云端自然语言导演指令列表（供云端模型直出路径消费，彻底消除断层）。
+     */
+    fun toCloudPromptDirectives(
+        characterNames: List<String> = emptyList(),
+        actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE,
+        eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
+        compositeLayout: WebtoonCompositeLayout? = null,
+        insetFocusPrompt: String = "",
+        suppressCompositeDirective: Boolean = false
+    ): List<String> = buildList {
+        when (shotAngle.trim().uppercase()) {
+            "LOW_ANGLE" -> add("low-angle upward shot for height and presence")
+            "HIGH_ANGLE" -> add("high-angle downward framing emphasizing vulnerability and collarbone line")
+            "POV" -> add("first-person POV close-up looking directly at viewer")
+            "DETAIL_INSERT" -> add("shallow-DOF detail insert close-up on hands, collar, lips, or gaze")
+        }
+        when (povMode.trim().uppercase()) {
+            "FIRST_PERSON_SUBJECTIVE" -> add("first-person subjective eye contact framing")
+            "OVER_SHOULDER_INTIMATE" -> add("intimate over-the-shoulder framing with blurred foreground shoulder")
+            "THIRD_PERSON_OBSERVER" -> add("cinematic doorway observer depth framing")
+        }
+        when (panelRhythm.trim().uppercase()) {
+            "COMPACT_BEAT" -> add("compact vertical webtoon panel framing with clean upper headroom")
+            "LONG_EMOTION" -> add("tall atmospheric webtoon emotion panel with generous breathing space")
+            "FULL_BLEED_HERO" -> add("full-bleed hero webtoon panel with dramatic depth and impact")
+        }
+        if (!suppressCompositeDirective && compositeLayout != null && compositeLayout != WebtoonCompositeLayout.NONE) {
+            val focus = insetFocusPrompt.trim().takeIf { it.isNotEmpty() }?.let { " (inset focus: $it)" }.orEmpty()
+            add("${compositeLayout.promptDirective}$focus")
+        }
+        when (twoShotStaging.trim().uppercase()) {
+            "OVER_DOMINANT" -> add("two-shot dominant leaning over partner below, clean limb separation")
+            "WALL_PIN" -> add("two-shot close wall-pin confrontation with clear posture separation")
+            "BACK_HUG" -> add("two-shot embrace from behind near ear, clear arm placement")
+            "FACE_TO_FACE_CLOSE" -> add("two-shot face-to-face intense proximity, distinct facial features")
+        }
+        if (characterNames.size >= 2) {
+            when (spatialAnchor.trim().uppercase()) {
+                "DOMINANT_TOP_RECEPTIVE_BOTTOM" -> add("dominant subject positioned upper leaning down, partner lower looking up")
+                "DOMINANT_LEFT_RECEPTIVE_RIGHT" -> add("dominant subject on left facing right, partner on right facing left")
+                "DOMINANT_RIGHT_RECEPTIVE_LEFT" -> add("dominant subject on right facing left, partner on left facing right")
+                "DOMINANT_BACK_RECEPTIVE_FRONT" -> add("dominant subject behind embracing, partner in front")
+            }
+            when (heightContrast.trim().uppercase()) {
+                "TALL_DOMINANT_PETITE_RECEPTIVE" -> add("pronounced height contrast with taller broader-shouldered partner")
+                "MODERATE_CONTRAST" -> add("natural one-head height contrast")
+                "EQUAL_EYE_LEVEL" -> add("balanced eye-level stature confrontation")
+            }
+        }
+        when (microExpression.trim().uppercase()) {
+            "RESTRAINED_BLUSH" -> add("restrained rosy blush, softly parted lips, glossy gaze")
+            "WATERY_UNFOCUSED" -> add("watery slightly unfocused eyes, flushed cheeks, warm breath")
+            "BITING_LIP_TENSE" -> add("gently biting lower lip, furrowed brows, trembling eyelashes")
+            "SWEAT_FLUSHED_BREATH" -> add("flushed skin, delicate sweat sheen along temples and collarbone")
+            "AFTERGLOW_SOFT" -> add("soft half-lidded eyes, lingering blush, tousled hair, calm afterglow")
+        }
+        when (detailInsertFocus.trim().uppercase()) {
+            "HANDS_WRIST_GRIP" -> add("faceless close-up focused on hands and wrist grip, crisp knuckles")
+            "NECK_COLLARBONE" -> add("faceless macro crop on neck curve, collarbone, and earlobe rim light")
+            "WAIST_FABRIC_DRAPE" -> add("faceless close-up on waist silhouette, creased fabric, undone collar drape")
+            "SHOES_FLOOR_PROPS" -> add("faceless atmospheric insert shot on floor props and rumpled sheets")
+        }
+        when (triadLayering.trim().uppercase()) {
+            "FOREGROUND_INTIMATE_BG_OBLIVIOUS" -> add("three-character depth framing: sharp foreground leads, blurred oblivious background figure")
+            "DOORWAY_EAVESDROP" -> add("doorway shadow foreground observer watching leads inside")
+            "UNDER_TABLE_COVERT" -> add("calm upper posture contrasted with covert contact under table shadow")
+        }
+        if (actionBeat.promptDirective.isNotBlank()) add(actionBeat.promptDirective)
+        if (eyeLine.promptDirective.isNotBlank()) add(eyeLine.promptDirective)
+        if (characterWardrobeStates.isNotEmpty()) {
+            characterWardrobeStates.forEach { (cname, rawState) ->
+                val stPhrase = wardrobeStateCloudPhrase(rawState)
+                if (stPhrase.isNotEmpty()) add("$cname wardrobe state: $stPhrase")
+            }
+        } else {
+            val stPhrase = wardrobeStateCloudPhrase(wardrobeState)
+            if (stPhrase.isNotEmpty()) add("wardrobe state: $stPhrase")
+        }
+        when (lightingPreset.trim().uppercase()) {
+            "TOPTOON_SOFT_GLOW" -> add("modern Korean webtoon soft diffused glow, translucent luminous skin, delicate dark brown lineart")
+            "DARK_ROOM_RIM" -> add("dim room cool ambient light with warm amber rim light along hair and shoulders, soft subsurface glow")
+            "CURTAIN_BACKLIGHT" -> add("sheer curtain warm diagonal backlight, soft bokeh and glowing dust motes")
+            "FLUSHED_CLOSEUP" -> add("shallow-DOF warm flushed close-up lighting, glossy eye highlights and soft rim sheen")
+        }
+    }
+
+    /**
+     * 不对称双人着装不发射全局防穿回负向词，仅当全部目标角色进入褪衣阶时才输出。
+     */
+    fun toAntiReclothingNegative(characterNames: List<String> = emptyList()): String {
+        val active = characterNames.map { it.trim() }.filter { it.isNotEmpty() }
+        val states = if (active.isNotEmpty()) {
+            active.map { effectiveWardrobeStateFor(it) }
+        } else if (characterWardrobeStates.isNotEmpty()) {
+            characterWardrobeStates.values.map { it.trim().uppercase() }
+        } else {
+            listOf(wardrobeState.trim().uppercase())
+        }
+        if (states.isEmpty() || states.any { it !in ToptoonScriptRules.WARDROBE_SUPPRESSES_BASE }) return ""
+        return when {
+            states.all { it == "FULLY_UNDRESSED_DRAPED" } -> "fully clothed, outer jacket, buttoned shirt, formal suit"
+            states.all { it == "INNERWEAR_HALF_OFF" || it == "FULLY_UNDRESSED_DRAPED" } -> "full suit, buttoned dress shirt, heavy coat"
+            else -> "outer jacket, blazer, overcoat"
+        }
+    }
+
+    private fun wardrobeStateCloudPhrase(raw: String): String = when (raw.trim().uppercase()) {
+        "SLIGHTLY_LOOSE" -> "slightly loosened collar or tie, relaxed neat folds"
+        "DISHEVELED_FLUSHED" -> "disheveled clothing, rumpled collar, tousled hair, light flush"
+        "HEAVY_TENSION" -> "heavily creased clothing, damp tousled hair, warm flushed skin"
+        "OUTERWEAR_REMOVED" -> "outer jacket removed (replace base outer coat), light inner shirt or loungewear only"
+        "INNERWEAR_HALF_OFF" -> "outerwear removed and strap or collar slipped off shoulder, tasteful drape and rim lighting"
+        "FULLY_UNDRESSED_DRAPED" -> "outer clothing removed, tastefully draped in bedsheets or soft silhouette shadow lighting"
+        else -> ""
+    }
 }
 
 object ToptoonScriptRules {
+    val WARDROBE_SUPPRESSES_BASE: Set<String> = setOf(
+        "OUTERWEAR_REMOVED",
+        "INNERWEAR_HALF_OFF",
+        "FULLY_UNDRESSED_DRAPED"
+    )
+    val COMMERCIAL_LONG_CHAPTER_RANGE: IntRange = 55..80
+    const val COMMERCIAL_CHUNK_MAX_PANELS: Int = 24
+
+    const val HOOK_ENDING_GUIDANCE =
+        "章末付费卡点（hookEnding）：商业条漫话末最后 2 格优先落于强悬念、越界临界点、被撞破瞬间或极具张力的半句对白（Cliffhanger）；忠实小说改编模式下须忠于原文落点，不得虚构原文不存在的反转。"
+
+    const val LONG_CHAPTER_SPARSE_JSON_GUIDANCE =
+        "【长话精简输出稳定性】单话格数 ≥ 24 时，每格仅输出非默认/非空的导演字段（省略值为 NONE、AUTO、DEFAULT、1.0 或空字符串的键），防止后半段 JSON 截断或退化为千篇一律的标准格。"
+
     const val PACING_AND_DUAL_SPEAKER_RULES =
         "条漫节奏配额：日常过渡/赶路/说明段落精炼压缩为 1～2 格快切（忌连续 6 格以上平视标准日常铺垫）；暧昧拉扯、亲密互动、眼神交锋与情绪爆发名场面主动放慢节奏，升温前预留 1～2 格零台词静音/拉长留白格蓄力，拆分视线、呼吸、指尖、衣领与反应特写等慢镜头微动作，单话商业节奏支持 55～80 格（高潮与慢镜头戏勿强行压缩），话末最后 2 格留出情绪大格（LONG_EMOTION/FULL_BLEED_HERO）与强钩子。\n" +
         "双人交叠与称呼递进：单格若出现双人贴近打断、抢话或交替低语，将主对白写入 bubbles（标注 speaker），另一人的打断或气音短句可用 WHISPER 或追加气泡表达；严格追踪人物亲密度与称呼演变（如敬称滑向亲昵称呼/直呼其名），同一场戏升温后不得无故退回生分敬语。\n" +
         "旁白与内心独白分层、视角锚点与分角色着装：客观叙述写 NARRATION 气泡，角色心理活动/心声请写入 `inner_monologue`（或 THOUGHT 气泡，不要混在客观旁白里）；需要明确主观凝视或过肩视角时填 `pov_mode`；若同镜两位角色着装状态不对称（如一方西装整洁、另一方已褪去外套或半褪内搭），请用 `character_wardrobe_states` 对象按角色名分别标注；同场戏内衣物褪卸必须单调递进不得无故穿回（除非原文明确描写穿回衣物）。\n" +
         "感官拟声词与统一 snake_case 导演字段：心跳、喘息、衣料摩擦、门锁声等感官拟声词请写入 `sfx_text`（如“扑通|哈啊…”）或 SFX 气泡，并严格按下方【JSON Schema】的 snake_case 字段名直出所需导演字段（所有枚举值均使用大写英文常量，留空可省略）。"
+
+    /**
+     * 双轨剧本系统（工作室 LlmScriptGenerator 与漫画直出 ComicScriptAdapter）共用的顶通提示词装配器。
+     */
+    fun buildSharedWebtoonPromptBlock(
+        enableToptoonRules: Boolean,
+        cloudSafetyTier: WebtoonCloudSafetyTier? = null,
+        tensionArcGuidance: String = "",
+        relationshipContext: String = "",
+        characterVoiceContext: String = "",
+        episodeNumber: Int = 1,
+        sparseJsonForLongChapter: Boolean = false,
+        includeCliffhangerGuidance: Boolean = enableToptoonRules
+    ): String = buildList {
+        if (enableToptoonRules) add(PACING_AND_DUAL_SPEAKER_RULES)
+        if (includeCliffhangerGuidance) add(HOOK_ENDING_GUIDANCE)
+        if (cloudSafetyTier != null) add(cloudSafetyTier.promptGuidance)
+        if (enableToptoonRules && (episodeNumber > 1 || relationshipContext.isNotBlank())) {
+            add(WebtoonIntimacyCurve.guidanceForEpisode(episodeNumber))
+        }
+        if (sparseJsonForLongChapter) add(LONG_CHAPTER_SPARSE_JSON_GUIDANCE)
+        tensionArcGuidance.trim().takeIf { it.isNotEmpty() }?.let { add("【场次张力阶梯编排】$it") }
+        relationshipContext.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        characterVoiceContext.trim().takeIf { it.isNotEmpty() }?.let(::add)
+    }.joinToString("\n")
 
     const val COMIC_DIRECTOR_SCHEMA_HINT =
         """                      "shot_angle": "EYE_LEVEL|HIGH_ANGLE|LOW_ANGLE|POV|DETAIL_INSERT（可选，机位视角）",

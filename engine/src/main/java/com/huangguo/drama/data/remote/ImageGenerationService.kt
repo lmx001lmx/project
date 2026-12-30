@@ -18,9 +18,14 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import com.huangguo.drama.comic.ComicImageBinding
 import com.huangguo.drama.comic.ComicPublishManifest
+import com.huangguo.drama.comic.ComicReferenceKind
 import com.huangguo.drama.comic.numberedInstructions
 import com.huangguo.drama.comic.ComicRegionEditMode
 import com.huangguo.drama.comic.ComicRegionMaskCompositor
+import com.huangguo.drama.domain.model.ToptoonScriptRules
+import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageHostConfig
@@ -72,6 +77,101 @@ data class GeneratedKeyframeResult(
 )
 
 typealias ImageGenerationResult = GeneratedKeyframeResult
+
+/**
+ * 面向云端自然语言模型（gpt-image-2.6-sunburst / agnes-image-2.5-flash 等 OPENAI_COMPAT）的上下文元数据：
+ * 传递着装褪卸状态与角色参考图绑定，使半褪/全褪镜头在云端同样自动裁切纯头部肖像，阻断全身穿衣定妆照压过提示词。
+ */
+class CloudImagePanelContext(
+    val wardrobeState: String = "",
+    val characterWardrobeStates: Map<String, String> = emptyMap(),
+    val bindings: List<ComicImageBinding> = emptyList(),
+    val cloudSafetyTier: WebtoonCloudSafetyTier? = null,
+    val compactPromptForNl: Boolean = true
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<CloudImagePanelContext>
+}
+
+private val NL_CLOUD_MODEL_REGEX = Regex(
+    """gpt-image|agnes-image|\bagnes\b|imagen|gemini.*image|nano-banana|dall-e-3""",
+    RegexOption.IGNORE_CASE
+)
+
+/** 判断是否为依赖自然语言理解的商业云端生图模型（如 gpt-image-2.6-sunburst / agnes-image-2.5-flash）。 */
+fun isNaturalLanguageCloudModel(modelName: String): Boolean =
+    NL_CLOUD_MODEL_REGEX.containsMatchIn(modelName.trim())
+
+private val NL_SAFE_ARTIFACT_NEGATIVES = Regex(
+    """^(?:no\s+)?(?:text|watermark|watermarks|logo|logos|signature|signatures|caption|captions|speech\s*bubbles?|gibberish|garbled\s*text|subtitles?|文字|水印|字幕|气泡|签名|标语)$""",
+    RegexOption.IGNORE_CASE
+)
+
+private val NL_POLLUTING_NEGATIVE_REGEX = Regex(
+    """穿回|衣服|衣物|西装|衬衫|外套|大衣|礼服|内衣|内搭|长裤|裙子|裸|露|胸|乳|臀|胯|腿|肤|敏感|畸变|多余|手指|多指|串脸|换脸|肢体|suit|shirt|jacket|blazer|overcoat|coat|clothes|clothed|clothing|dress|undress|bra|underwear|panties|nude|naked|nsfw|nipple|breast|genital|extra\s+limb|extra\s+finger|deform|malformed|face\s+swap""",
+    RegexOption.IGNORE_CASE
+)
+
+/**
+ * 为云端自然语言模型净化负向提示词：
+ * - 非自然语言/未命中模型（如 Seedream / Flux-edit）保持原样，避免影响既有行为。
+ * - gpt-image / agnes-image 等模型剔除衣物/身体/防穿回/长串畸变词，防止正向末尾 ". Avoid: ..." 引发注意力污染或云端风控，
+ *   仅保留最多 4 个简短纯净的无文字/无水印画质护栏词。
+ */
+internal fun sanitizeNegativeForNaturalLanguageCloud(modelName: String, negativePrompt: String): String {
+    val trimmed = negativePrompt.trim()
+    if (trimmed.isEmpty()) return ""
+    if (!isNaturalLanguageCloudModel(modelName)) return trimmed
+    val kept = linkedSetOf<String>()
+    trimmed.split(Regex("[,，;；\n]+"))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .forEach { token ->
+            if (kept.size >= 4) return@forEach
+            if (NL_POLLUTING_NEGATIVE_REGEX.containsMatchIn(token)) return@forEach
+            if (NL_SAFE_ARTIFACT_NEGATIVES.matches(token)) kept += token
+        }
+    return kept.joinToString(", ")
+}
+
+/**
+ * 为云端自然语言模型精简超长提示词（保留主体画面、导演构图、光影、角色锚点与无文字约束，裁剪过长重复设定段）。
+ */
+internal fun compactPromptForNaturalLanguageCloud(
+    prompt: String,
+    modelName: String,
+    maxChars: Int = 1200,
+    safetyTier: WebtoonCloudSafetyTier? = null
+): String {
+    val safeBase = safetyTier?.sanitizeCloudVisualPrompt(prompt) ?: prompt
+    val normalized = safeBase.replace(Regex("""\s{2,}"""), " ").trim()
+    if (!isNaturalLanguageCloudModel(modelName) || normalized.length <= maxChars) return normalized
+    val segments = normalized.split(Regex("""[。；;]\s*"""))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+    val condensed = mutableListOf<String>()
+    var length = 0
+    val budget = maxChars.coerceAtLeast(320)
+    for (seg in segments) {
+        val clipped = when {
+            seg.startsWith("全书美术与时代设定锚点") || seg.startsWith("【Story Bible】") -> seg.take(180)
+            seg.startsWith("连续性约束") || seg.startsWith("【跨镜连续性") -> seg.take(200)
+            else -> seg
+        }
+        if (length + clipped.length + 2 > budget && condensed.isNotEmpty()) {
+            // Always preserve mandatory no-text tail if present.
+            if (clipped.contains("no text", ignoreCase = true) || clipped.contains("无文字")) {
+                condensed += "no text, no speech bubbles, no watermark"
+            }
+            continue
+        }
+        condensed += clipped
+        length += clipped.length + 2
+    }
+    return condensed.joinToString("。").ifBlank { normalized.take(budget) }
+}
+
+private val HEAD_ONLY_WARDROBE_STATES = setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")
 
 fun comicImageSize(ratio: String): String? = when (ratio.trim()) {
     "4:3" -> "1024x768"
@@ -629,15 +729,33 @@ class ImageGenerationService(
         val cappedRemoteRefs = remoteRefUrls.take(effectiveConfig.effectiveReferenceLimit())
         return withRedactedErrors(effectiveConfig.apiKey) {
             when (effectiveConfig.providerType) {
-                ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
-                    config = effectiveConfig,
-                    prompt = if (comicStaging && negativePrompt.isNotBlank()) {
-                        "$prompt. Avoid: ${negativePrompt.trim()}"
-                    } else prompt,
-                    outputFile = outputFile,
-                    referenceImageUrls = referenceImageUrls,
-                    seed = seed
-                )
+                ImageProviderType.OPENAI_COMPAT -> {
+                    val cloudCtx = coroutineContext[CloudImagePanelContext]
+                    val compacted = if (cloudCtx?.compactPromptForNl != false && comicStaging) {
+                        compactPromptForNaturalLanguageCloud(
+                            prompt = prompt,
+                            modelName = effectiveConfig.modelName,
+                            safetyTier = cloudCtx?.cloudSafetyTier
+                        )
+                    } else if (cloudCtx?.cloudSafetyTier != null) {
+                        cloudCtx.cloudSafetyTier.sanitizeCloudVisualPrompt(prompt)
+                    } else {
+                        prompt
+                    }
+                    val safeNeg = sanitizeNegativeForNaturalLanguageCloud(effectiveConfig.modelName, negativePrompt)
+                    val cloudPrompt = if (comicStaging && safeNeg.isNotBlank()) {
+                        "$compacted. Avoid: $safeNeg"
+                    } else {
+                        compacted
+                    }
+                    generateViaOpenAiCompat(
+                        config = effectiveConfig,
+                        prompt = cloudPrompt,
+                        outputFile = outputFile,
+                        referenceImageUrls = referenceImageUrls,
+                        seed = seed
+                    )
+                }
                 ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
                     config = effectiveConfig,
                     prompt = prompt,
@@ -725,7 +843,7 @@ class ImageGenerationService(
             append("Regional inpaint edit on the original frame: ")
             append(cleanInstruction)
             append(". Strictly keep unmasked areas consistent in linework, colors, lighting and character identity.")
-            val cleanNegative = negativePrompt.trim()
+            val cleanNegative = sanitizeNegativeForNaturalLanguageCloud(effectiveConfig.modelName, negativePrompt)
             if (cleanNegative.isNotEmpty()) append(" Avoid: $cleanNegative")
         }
         var maskNativeFallbackReason = ""
@@ -1241,9 +1359,34 @@ class ImageGenerationService(
         }
     }
 
+    private fun resolveCloudHeadOnlyCropPaths(
+        cloudCtx: CloudImagePanelContext?,
+        comfyCtx: ComfyUiPanelContext?
+    ): Set<String> {
+        val globalState = (cloudCtx?.wardrobeState ?: comfyCtx?.wardrobeState).orEmpty().trim().uppercase()
+        val charStates = cloudCtx?.characterWardrobeStates.orEmpty()
+        val bindings = cloudCtx?.bindings.orEmpty().ifEmpty { comfyCtx?.bindings.orEmpty() }
+        val globalCrop = globalState in HEAD_ONLY_WARDROBE_STATES
+        val anyPerCharCrop = charStates.values.any { it.trim().uppercase() in HEAD_ONLY_WARDROBE_STATES }
+        if (!globalCrop && !anyPerCharCrop) return emptySet()
+        return bindings.filter { binding ->
+            if (binding.kind != ComicReferenceKind.CHARACTER) return@filter false
+            val matchedState = charStates.entries.firstOrNull { (k, _) ->
+                val clean = k.trim()
+                clean.isNotEmpty() && (
+                    binding.subject.equals(clean, ignoreCase = true) ||
+                        binding.purpose.contains(clean, ignoreCase = true)
+                    )
+            }?.value?.trim()?.uppercase()
+            val effective = matchedState ?: globalState
+            effective in HEAD_ONLY_WARDROBE_STATES
+        }.mapTo(linkedSetOf()) { it.path.trim() }
+    }
+
     private suspend fun uploadImageEdit(
         config: ImageModelConfig, prompt: String, outputFile: File, paths: List<String>,
-        budget: PaidRetryBudget, mask: File? = null, seed: Long? = null
+        budget: PaidRetryBudget, mask: File? = null, seed: Long? = null,
+        cropHeadOnlyPaths: Set<String> = emptySet()
     ): GeneratedKeyframeResult = withContext(Dispatchers.IO) {
         val downloads = mutableListOf<File>()
         try {
@@ -1255,11 +1398,16 @@ class ImageGenerationService(
             if (seed != null && !config.usesLocalAssetUpload()) form.addFormDataPart("seed", seed.toString())
             val field = if (paths.size > 1) "image[]" else "image"
             paths.forEachIndexed { index, path ->
-                val file = if (isValidHttpUrl(path)) {
+                val rawFile = if (isValidHttpUrl(path)) {
                     downloadComfyTempReference(path, ".openai_ref_").also { downloads += it }
                 } else File(path.removePrefix("file://"))
-                if (!file.isFile || file.length() == 0L) {
+                if (!rawFile.isFile || rawFile.length() == 0L) {
                     throw AdapterException(0, "第 ${index + 1} 张参考图文件不存在或为空，无法直传 /images/edits")
+                }
+                val file = if (path.trim() in cropHeadOnlyPaths && rawFile.isFile && rawFile.length() > 0L) {
+                    cropCharacterHeadPortrait(rawFile)?.also { downloads += it } ?: rawFile
+                } else {
+                    rawFile
                 }
                 if (file.length() > IMAGE_LIMIT) throw AdapterException(0, "第 ${index + 1} 张参考图超过 32 MB 上限")
                 val ext = com.huangguo.drama.comic.ComicExporter.imageExtension(file)
@@ -1281,7 +1429,11 @@ class ImageGenerationService(
     ): GeneratedKeyframeResult {
         val refs = referenceImageUrls.map(String::trim).filter(String::isNotEmpty).distinct().take(config.effectiveReferenceLimit())
         if (refs.isNotEmpty() && config.usesLocalAssetUpload()) {
-            return uploadImageEdit(config, prompt, outputFile, refs, budget)
+            val cropPaths = resolveCloudHeadOnlyCropPaths(
+                cloudCtx = coroutineContext[CloudImagePanelContext],
+                comfyCtx = coroutineContext[ComfyUiPanelContext]
+            )
+            return uploadImageEdit(config, prompt, outputFile, refs, budget, cropHeadOnlyPaths = cropPaths)
         }
         require(refs.all(::isValidHttpUrl)) { "参考图尚未上传，请检查图床或启用直传；未改为纯文生图" }
         val json = buildJsonObject {

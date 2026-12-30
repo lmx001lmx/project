@@ -74,6 +74,25 @@ data class ComicLocalStyleMetrics(
 }
 
 @Serializable
+enum class ComicDefectCategory(val label: String) {
+    /** 模型自主和谐导致已褪卸/半褪角色“穿回完整衣物”。 */
+    RECLOTHED_REGRESSION("穿回衣服/自主和谐"),
+    /** 双人贴近时的肢体穿模、多余手臂或多指粘连。 */
+    LIMB_CLIPPING_OR_EXTRA_DIGITS("肢体穿模/多指"),
+    /** 云端模型偶发把对白、拟声词或乱码文字画进无字底图。 */
+    BAKED_TEXT_ARTIFACT("底图误绘文字/乱码")
+}
+
+@Serializable
+enum class ComicRepairAction(val label: String) {
+    NONE("无需修复"),
+    REDRAW_HEAD_ONLY_REF("切头部参考重绘防穿回"),
+    INPAINT_HANDS_OR_BODY("局部重绘修手/修肢体"),
+    REDRAW_STRICT_NO_TEXT("强化无文字约束重绘"),
+    STANDARD_REDRAW("优化提示词重绘")
+}
+
+@Serializable
 data class ComicPanelQualityReport(
     val panelId: String,
     val panelIndex: Int,
@@ -86,7 +105,9 @@ data class ComicPanelQualityReport(
     val usedVisionBackend: Boolean = false,
     val localMetrics: ComicLocalStyleMetrics? = null,
     // Retain the source prompt when a rejected repair becomes the only available drawing.
-    val originalVisualPrompt: String? = null
+    val originalVisualPrompt: String? = null,
+    val defectCategories: List<ComicDefectCategory> = emptyList(),
+    val recommendedRepairAction: ComicRepairAction = ComicRepairAction.NONE
 )
 
 @Serializable
@@ -372,7 +393,20 @@ class ComicQualityGate(
                 append(cleanedAnchors.joinToString("、"))
             }
             append("；预期画面描述：$visual。")
-            append("重点核查：严禁出现乱码文字/AI手绘气泡/多余肢体/水印，确保角色外貌与服饰一致、画风统一且构图干净。")
+            val dir = panel.director
+            if (dir != null && dir.anyWardrobeSuppressesBase()) {
+                val expectedStates = buildList {
+                    if (dir.characterWardrobeStates.isNotEmpty()) {
+                        dir.characterWardrobeStates.forEach { (name, st) ->
+                            if (dir.suppressesBaseWardrobeFor(name)) add("${name}=$st")
+                        }
+                    } else if (dir.wardrobeState.isNotBlank()) {
+                        add(dir.wardrobeState)
+                    }
+                }.joinToString("、")
+                append("；【专项穿回检查】目标着装已处于褪卸/半褪阶段（$expectedStates），若成图因自主和谐把角色画回完整西装/衬衫/厚外套，必须直接判为不合格并在问题中标注「穿回衣服」。")
+            }
+            append("重点核查顶通 3 大高频废图：①模型自主和谐导致的「穿回衣服」；②双人贴近时的「肢体穿模/融合/多指畸变」；③底图中误绘的「对白/乱码文字/AI手绘气泡/水印」。同时确保角色外貌一致、画风统一且构图干净。")
         }
     }
 
@@ -410,6 +444,8 @@ class ComicQualityGate(
             )
         }
 
+        val defectCategories = classifyDefectCategories(panel, summary, cleanedIssues)
+        val recommendedAction = resolveRepairAction(passed, defectCategories)
         return ComicPanelQualityReport(
             panelId = panel.id,
             panelIndex = panel.panelIndex,
@@ -418,8 +454,44 @@ class ComicQualityGate(
             summary = summary,
             issues = cleanedIssues,
             suggestedPromptFix = suggestedFix, usedVisionBackend = true,
-            status = if (passed) ComicQualityStatus.VISION_PASSED else ComicQualityStatus.VISION_FAILED
+            status = if (passed) ComicQualityStatus.VISION_PASSED else ComicQualityStatus.VISION_FAILED,
+            defectCategories = defectCategories,
+            recommendedRepairAction = recommendedAction
         )
+    }
+
+    private fun classifyDefectCategories(
+        panel: ComicPanel,
+        summary: String,
+        issues: List<String>
+    ): List<ComicDefectCategory> {
+        val corpus = (issues + summary).joinToString(" ").lowercase(Locale.ROOT)
+        if (corpus.isBlank()) return emptyList()
+        return buildList {
+            val expectsUndress = panel.director?.anyWardrobeSuppressesBase() == true
+            if (containsAny(corpus, RECLOTHED_KEYWORDS) ||
+                (expectsUndress && containsAny(corpus, listOf("西装", "衬衫", "外套", "suit", "jacket", "clothed")))
+            ) {
+                add(ComicDefectCategory.RECLOTHED_REGRESSION)
+            }
+            if (containsAny(corpus, ANATOMY_KEYWORDS) || containsAny(corpus, CLIPPING_KEYWORDS)) {
+                add(ComicDefectCategory.LIMB_CLIPPING_OR_EXTRA_DIGITS)
+            }
+            if (containsAny(corpus, TEXT_OR_WATERMARK_KEYWORDS)) {
+                add(ComicDefectCategory.BAKED_TEXT_ARTIFACT)
+            }
+        }
+    }
+
+    private fun resolveRepairAction(
+        passed: Boolean,
+        defects: List<ComicDefectCategory>
+    ): ComicRepairAction = when {
+        passed -> ComicRepairAction.NONE
+        ComicDefectCategory.RECLOTHED_REGRESSION in defects -> ComicRepairAction.REDRAW_HEAD_ONLY_REF
+        ComicDefectCategory.LIMB_CLIPPING_OR_EXTRA_DIGITS in defects -> ComicRepairAction.INPAINT_HANDS_OR_BODY
+        ComicDefectCategory.BAKED_TEXT_ARTIFACT in defects -> ComicRepairAction.REDRAW_STRICT_NO_TEXT
+        else -> ComicRepairAction.STANDARD_REDRAW
     }
 
     private fun buildSuggestedPromptFix(
@@ -431,6 +503,10 @@ class ComicQualityGate(
     ): String {
         val corpus = (issues + summary).joinToString(" ").lowercase(Locale.ROOT)
         val suggestions = mutableListOf<String>()
+
+        if (containsAny(corpus, RECLOTHED_KEYWORDS)) {
+            suggestions += "检测到自主和谐「穿回衣服」：建议切换为纯头部肖像参考图、清空基础服饰锚点后重绘，并在剧本层启用云端含蓄借位/剪影水雾视觉转译。"
+        }
 
         if (containsAny(corpus, TEXT_OR_WATERMARK_KEYWORDS)) {
             suggestions += "加强无文字/无水印约束：在提示词末尾强调 \"${ComicArtStyle.MANDATORY_NO_TEXT_CONSTRAINT}, no gibberish text, no hand-drawn speech bubbles, no logos or signatures\"，并在负向提示词中提高 text, speech bubble, watermark 权重。"
@@ -612,6 +688,15 @@ class ComicQualityGate(
         private val ANATOMY_KEYWORDS = listOf(
             "肢体", "手指", "手部", "多手", "多指", "畸变", "扭曲", "解剖", "比例",
             "limb", "finger", "hand", "anatomy", "deform", "malformed", "extra"
+        )
+
+        private val RECLOTHED_KEYWORDS = listOf(
+            "穿回", "穿衣", "自动穿", "画回衣服", "和谐", "多穿", "完整西装", "完整外衣",
+            "reclothed", "clothed again", "fully clothed", "put clothes back", "censored outfit"
+        )
+
+        private val CLIPPING_KEYWORDS = listOf(
+            "穿模", "融合", "粘连", "重叠畸形", "clipping", "fused limb", "merged body", "overlapping error"
         )
 
         private val STYLE_MISMATCH_KEYWORDS = listOf(

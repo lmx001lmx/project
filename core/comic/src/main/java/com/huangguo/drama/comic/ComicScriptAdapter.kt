@@ -7,6 +7,7 @@ import com.huangguo.drama.domain.model.ComicDirectorSnapshot
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ToptoonScriptRules
 import com.huangguo.drama.domain.model.WebtoonActionBeat
+import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
 import com.huangguo.drama.domain.model.WebtoonCompositeLayout
 import com.huangguo.drama.domain.model.WebtoonEyeLine
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
@@ -143,6 +144,40 @@ object ComicScriptAdapter {
         }.safePrefix(480)
     }
 
+    val COMMERCIAL_TARGET_PANEL_RANGE: IntRange = ToptoonScriptRules.COMMERCIAL_LONG_CHAPTER_RANGE
+
+    /**
+     * 为商业长话（55–80 格）按 `COMMERCIAL_CHUNK_MAX_PANELS`（24 格/批）自动规划分批正文与配额，
+     * 防止单次 JSON 输出 20+ 导演字段时触发截断或后半段退化为千篇一律的标准格。
+     */
+    fun planCommercialLongChapterChunks(
+        chapterText: String,
+        requestedTotalPanels: Int?
+    ): List<Pair<String, Int>> {
+        val clean = chapterText.trim()
+        if (clean.isEmpty()) return emptyList()
+        val total = (requestedTotalPanels ?: COMMERCIAL_TARGET_PANEL_RANGE.first)
+            .coerceIn(MIN_TARGET_PANELS, MAX_LLM_PANELS)
+        if (total <= ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS) {
+            return listOf(clean to total)
+        }
+        val desiredChunks = (total + ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS - 1) / ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS
+        val baseChunks = splitLongChapterText(clean, maxChunkChars = (clean.length / desiredChunks).coerceAtLeast(400))
+        val effectiveChunks = if (baseChunks.size >= desiredChunks) baseChunks else {
+            val sliceLen = (clean.length + desiredChunks - 1) / desiredChunks
+            (0 until desiredChunks).mapNotNull { idx ->
+                val start = idx * sliceLen
+                if (start >= clean.length) null
+                else clean.substring(start, (start + sliceLen).coerceAtMost(clean.length)).trim().takeIf(String::isNotEmpty)
+            }
+        }
+        if (effectiveChunks.isEmpty()) return listOf(clean to total)
+        return effectiveChunks.mapIndexed { idx, part ->
+            val share = total / effectiveChunks.size + if (idx < total % effectiveChunks.size) 1 else 0
+            part to share.coerceAtLeast(1)
+        }
+    }
+
     fun buildComicScriptMessages(
         chapterTitle: String,
         chapterText: String,
@@ -158,7 +193,9 @@ object ComicScriptAdapter {
         enableToptoonRules: Boolean = (format == ComicFormat.WEBTOON_STRIP),
         tensionArcGuidance: String = "",
         relationshipContext: String = "",
-        characterVoiceContext: String = ""
+        characterVoiceContext: String = "",
+        cloudSafetyTier: WebtoonCloudSafetyTier? = null,
+        episodeNumber: Int = 1
     ): List<AgentLlmMessage> {
         val clampedTarget = targetPanelCount?.takeIf { it > 0 }?.coerceIn(if (chunkAllocation) 1 else MIN_TARGET_PANELS, MAX_LLM_PANELS)
         val minPanels = clampedTarget ?: targetPanelCountRange.first.coerceAtLeast(MIN_TARGET_PANELS)
@@ -193,17 +230,18 @@ object ComicScriptAdapter {
                     appendLine("6. 每格按独立文生图设计：visual_prompt 明写本格主体、可见动作或状态、画面位置和前后景；camera_angle 写景别和视点。不能用编号、同上或承接上一格代替画面。")
                     appendLine("7. 同场景相邻格保持人物外貌、站位和光源连续，但改变视觉焦点和取景。原文有人物动作或反应时不要只画环境；空镜定场后若仍需空镜，切到原文已有的局部细节，不重复全景，不虚构人物或事件。")
                 }
-                if (enableToptoonRules) {
-                    appendLine(ToptoonScriptRules.PACING_AND_DUAL_SPEAKER_RULES)
-                }
-                if (tensionArcGuidance.isNotBlank()) {
-                    appendLine("【场次张力阶梯编排】${tensionArcGuidance.trim()}")
-                }
-                if (relationshipContext.isNotBlank()) {
-                    appendLine(relationshipContext.trim())
-                }
-                if (characterVoiceContext.isNotBlank()) {
-                    appendLine(characterVoiceContext.trim())
+                val sharedBlock = ToptoonScriptRules.buildSharedWebtoonPromptBlock(
+                    enableToptoonRules = enableToptoonRules,
+                    cloudSafetyTier = cloudSafetyTier,
+                    tensionArcGuidance = tensionArcGuidance,
+                    relationshipContext = relationshipContext,
+                    characterVoiceContext = characterVoiceContext,
+                    episodeNumber = episodeNumber,
+                    sparseJsonForLongChapter = (clampedTarget ?: maxPanels) >= ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS,
+                    includeCliffhangerGuidance = enableToptoonRules && !chunkAllocation
+                )
+                if (sharedBlock.isNotBlank()) {
+                    appendLine(sharedBlock)
                 }
             }
             appendLine()

@@ -183,7 +183,9 @@ object PromptCompiler {
         compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
         insetFocusPrompt: String = "",
         sceneSpatialAnchor: SceneSpatialAnchor? = null,
-        sceneAnchorOverride: String = ""
+        sceneAnchorOverride: String = "",
+        suppressCompositePromptDirective: Boolean = false,
+        compactForCloudNl: Boolean = false
     ): CompiledShotPrompt {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val prompt = compileChineseDirectorPrompt(
@@ -216,7 +218,9 @@ object PromptCompiler {
             compositeLayout = compositeLayout,
             insetFocusPrompt = insetFocusPrompt,
             sceneSpatialAnchor = sceneSpatialAnchor,
-            sceneAnchorOverride = sceneAnchorOverride
+            sceneAnchorOverride = sceneAnchorOverride,
+            suppressCompositePromptDirective = suppressCompositePromptDirective,
+            compactForCloudNl = compactForCloudNl
         )
         val charNegatives = collectCharacterNegativeAnchors(activeCharacters, characterProfiles)
         val primaryForNeg = activeCharacters.filter { it.roleTier != CharacterRoleTier.MINOR }
@@ -531,7 +535,8 @@ object PromptCompiler {
         insetFocusPrompt: String = "",
         sceneSpatialAnchor: SceneSpatialAnchor? = null,
         sceneAnchorOverride: String = "",
-        includeInlineNegativeClause: Boolean = true
+        includeInlineNegativeClause: Boolean = true,
+        suppressCompositePromptDirective: Boolean = false
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val primaryCharacters = activeCharacters.filter { it.roleTier != CharacterRoleTier.MINOR }
@@ -547,7 +552,7 @@ object PromptCompiler {
             if (cameraAngle.promptDirective.isNotBlank()) add(cameraAngle.promptDirective)
             if (povMode.promptDirective.isNotBlank()) add(povMode.promptDirective)
             if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
-            if (compositeLayout.promptDirective.isNotBlank()) {
+            if (!suppressCompositePromptDirective && compositeLayout.promptDirective.isNotBlank()) {
                 val insetExtra = insetFocusPrompt.trim().takeIf { it.isNotEmpty() }?.let { "（小插格/副格聚焦：$it）" }.orEmpty()
                 add("${compositeLayout.promptDirective}$insetExtra")
             }
@@ -792,7 +797,9 @@ object PromptCompiler {
         compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
         insetFocusPrompt: String = "",
         sceneSpatialAnchor: SceneSpatialAnchor? = null,
-        sceneAnchorOverride: String = ""
+        sceneAnchorOverride: String = "",
+        suppressCompositePromptDirective: Boolean = false,
+        compactForCloudNl: Boolean = false
     ): String {
         val sections = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
@@ -938,7 +945,7 @@ object PromptCompiler {
             if (cameraAngle.promptDirective.isNotBlank()) add(cameraAngle.promptDirective)
             if (povMode.promptDirective.isNotBlank()) add(povMode.promptDirective)
             if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
-            if (compositeLayout.promptDirective.isNotBlank()) {
+            if (!suppressCompositePromptDirective && compositeLayout.promptDirective.isNotBlank()) {
                 val insetExtra = insetFocusPrompt.trim().takeIf { it.isNotEmpty() }?.let { "（小插格/副格聚焦：$it）" }.orEmpty()
                 add("${compositeLayout.promptDirective}$insetExtra")
             }
@@ -965,7 +972,9 @@ object PromptCompiler {
             sections += "【世界观考据锁】$worldLock"
         }
 
-        val storyBibleAnchor = sanitizeStoryBibleNotes(project.storyBibleNotes)
+        val storyBibleAnchor = sanitizeStoryBibleNotes(project.storyBibleNotes).let {
+            if (compactForCloudNl) it.take(180) else it
+        }
         if (storyBibleAnchor.isNotEmpty()) {
             sections += "【全书美术与时代设定锚点（Story Bible）】$storyBibleAnchor"
         }
