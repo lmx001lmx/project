@@ -1,6 +1,8 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.comic.ComicBookPublishConfig
 import com.huangguo.drama.comic.ComicBookStore
+import com.huangguo.drama.comic.fallbackImageCallCostCny
 import com.huangguo.drama.comic.ComicBubbleAnchor
 import com.huangguo.drama.comic.ComicBubblePlacementZone
 import com.huangguo.drama.comic.ComicBubbleType
@@ -44,6 +46,7 @@ import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.WebtoonActionBeat
 import com.huangguo.drama.domain.model.WebtoonEyeLine
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -420,5 +423,28 @@ class WebtoonDualModelAuditFixesTest {
         assertTrue(proof.flatMap { it.issues }.any { it.kind == "MONOLOGUE_IN_NARRATION" })
         assertTrue(ComicTonePostProcess(warmGlowStrength = 0.25f).hasEffect())
         assertFalse(ComicTonePostProcess(contrast = 1.0f).hasEffect())
+    }
+
+    @Test
+    fun publishConfigMaxSliceBytesAndFallbackPricing_areBackwardCompatible() {
+        val compatJson = Json { ignoreUnknownKeys = true }
+        val legacy = compatJson.decodeFromString(ComicBookPublishConfig.serializer(), """{"exportWidthPx":800}""")
+        assertEquals(0L, legacy.maxSliceBytes)
+        val defaultEncoded = compatJson.encodeToString(ComicBookPublishConfig())
+        assertFalse("默认值不应写出 maxSliceBytes: $defaultEncoded", defaultEncoded.contains("maxSliceBytes"))
+        val limitedEncoded = compatJson.encodeToString(ComicBookPublishConfig(maxSliceBytes = 2_000_000L))
+        assertEquals(
+            2_000_000L,
+            compatJson.decodeFromString(ComicBookPublishConfig.serializer(), limitedEncoded).maxSliceBytes
+        )
+
+        val sunburstKeyed = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT, modelName = "gpt-image-2.6-sunburst", apiKey = "k")
+        val flashKeyed = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT, modelName = "agnes-image-2.5-flash", apiKey = "k")
+        val blankKeyOpenAi = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT, modelName = "gpt-image-2.6-sunburst", apiKey = "")
+        val wanxKeyed = ImageModelConfig(providerType = ImageProviderType.DASHSCOPE_WANX_IMG, modelName = "wanx", apiKey = "k")
+        assertEquals(0.24, fallbackImageCallCostCny(sunburstKeyed), 0.001)
+        assertEquals(0.06, fallbackImageCallCostCny(flashKeyed), 0.001)
+        assertEquals(0.15, fallbackImageCallCostCny(blankKeyOpenAi), 0.001)
+        assertEquals(0.12, fallbackImageCallCostCny(wanxKeyed), 0.001)
     }
 }

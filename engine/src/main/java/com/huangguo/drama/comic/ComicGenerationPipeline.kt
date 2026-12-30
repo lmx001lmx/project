@@ -23,6 +23,7 @@ import com.huangguo.drama.data.remote.isDeterministicImageRejection
 import com.huangguo.drama.data.remote.CloudImagePanelContext
 import com.huangguo.drama.data.remote.ComfyUiPanelContext
 import com.huangguo.drama.data.remote.isNaturalLanguageCloudModel
+import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
 import com.huangguo.drama.data.remote.AdapterException
 import com.huangguo.drama.data.remote.ModelSubmission
@@ -240,6 +241,17 @@ private class ComicRegionEditElement(
 typealias ComicBudgetCheck = suspend (projectId: String, amountCny: Double, stage: String) -> Unit
 typealias ComicCostRecorder = suspend (ActualCostLedgerEntry) -> Unit
 
+internal fun fallbackImageCallCostCny(config: ImageModelConfig): Double {
+    if (config.providerType == ImageProviderType.COMFYUI) {
+        return config.comfyUi.sanitizedCostPerCallCny()
+    }
+    return if (config.apiKey.isNotBlank()) {
+        ProductionCostEstimator.imagePricePerCallCny(config)
+    } else {
+        ProductionCostEstimator.imagePricePerCallCny(config.providerType)
+    }
+}
+
 data class ComicRenderOptions(
     val includeCoverPage: Boolean = false,
     val authorWatermark: String = "",
@@ -248,13 +260,15 @@ data class ComicRenderOptions(
     val compressionQuality: Int = 100,
     val exportWidthPx: Int? = null,
     val panelTransitions: Map<Int, SceneTransitionType> = emptyMap(),
-    val forceSrgb: Boolean = false
+    val forceSrgb: Boolean = false,
+    val maxSliceBytes: Long = 0L
 ) {
     internal fun cacheKey(): String {
         val base = "v3|$includeCoverPage|$maxStripHeightPx|${compressionFormat.name}|$compressionQuality|$exportWidthPx|$authorWatermark"
-        val key = if (panelTransitions.isEmpty() && !forceSrgb) base else {
+        val key = if (panelTransitions.isEmpty() && !forceSrgb && maxSliceBytes <= 0L) base else {
             val trans = panelTransitions.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value.name}" }
-            "$base|srgb=$forceSrgb|tr=$trans"
+            val bytesSuffix = if (maxSliceBytes > 0L) "|maxBytes=$maxSliceBytes" else ""
+            "$base|srgb=$forceSrgb|tr=$trans$bytesSuffix"
         }
         return UUID.nameUUIDFromBytes(key.toByteArray(Charsets.UTF_8)).toString()
     }
@@ -1018,11 +1032,7 @@ class ComicGenerationPipeline(
                                 val target = File(dir, "cand_${candRequestDigest}_$id.png")
                                 val effectiveCandConfig = effectiveCandConfigGlobal
                                 val amount = if (effectiveCandConfig == null) 0.15 else budgetRepository?.estimateImageCallCostCny(effectiveCandConfig)
-                                    ?: when (effectiveCandConfig.providerType) {
-                                        ImageProviderType.COMFYUI -> effectiveCandConfig.comfyUi.sanitizedCostPerCallCny()
-                                        ImageProviderType.DASHSCOPE_WANX_IMG -> 0.12
-                                        else -> 0.15
-                                    }
+                                    ?: fallbackImageCallCostCny(effectiveCandConfig)
                                 val generated = remoteCall(
                                     projectId, chapterId, "IMAGE", effectiveCandConfig?.modelName ?: "comic",
                                     amount, panelId, index + 1, effectiveCandConfig, action = "COMIC_CANDIDATE",
@@ -1684,11 +1694,7 @@ class ComicGenerationPipeline(
                 try {
                     activeRegionEdit?.report = null
                     val amount = if (effectiveConfig == null) 0.15 else budgetRepository?.estimateImageCallCostCny(effectiveConfig)
-                        ?: when (effectiveConfig.providerType) {
-                            ImageProviderType.COMFYUI -> effectiveConfig.comfyUi.sanitizedCostPerCallCny()
-                            ImageProviderType.DASHSCOPE_WANX_IMG -> 0.12
-                            else -> 0.15
-                        }
+                        ?: fallbackImageCallCostCny(effectiveConfig)
                     suspend fun preserve(generated: File) {
                         withContext(NonCancellable + Dispatchers.IO) {
                             withComicCheckpoint("漫画重绘") {
@@ -2008,7 +2014,8 @@ class ComicGenerationPipeline(
                         maxStripHeightPx = renderOptions.maxStripHeightPx, compressionFormat = renderOptions.compressionFormat,
                         compressionQuality = renderOptions.compressionQuality, verticalText = chapter.rightToLeft,
                         panelTransitions = renderOptions.panelTransitions, forceSrgb = renderOptions.forceSrgb,
-                        panelRhythmGutterScale = rhythmGutterScales, fullBleedPanelIndices = fullBleedPanels)
+                        panelRhythmGutterScale = rhythmGutterScales, fullBleedPanelIndices = fullBleedPanels,
+                        maxSliceBytes = renderOptions.maxSliceBytes.coerceAtLeast(0L))
                     ComicFormat.MANGA_PAGE, ComicFormat.ILLUSTRATION_PAGE -> {
                         val defaultWidth = if (source.format == ComicFormat.ILLUSTRATION_PAGE) 1448 else 1440
                         val pageW = (renderOptions.exportWidthPx ?: defaultWidth).coerceIn(720, 4096)
@@ -2105,7 +2112,8 @@ class ComicGenerationPipeline(
                 maxStripHeightPx = cfg.maxStripHeightPx.coerceIn(2048, 8192),
                 compressionFormat = ComicPublishExporter.compressFormatFor(cfg.exportFormat),
                 compressionQuality = cfg.compressionQuality.coerceIn(50, 100),
-                exportWidthPx = cfg.exportWidthPx.coerceIn(minWidth, maxWidth)
+                exportWidthPx = cfg.exportWidthPx.coerceIn(minWidth, maxWidth),
+                maxSliceBytes = cfg.maxSliceBytes.coerceAtLeast(0L)
             )
         }
         for (loaded in selected) {

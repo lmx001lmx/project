@@ -37,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -87,6 +88,7 @@ private class ComicPublicationFormState(projectTitle: String, chapters: List<Com
     var customCoverPath by mutableStateOf("")
     var exportWidthPx by mutableIntStateOf(1080)
     var maxStripHeightPx by mutableIntStateOf(8192)
+    var maxSliceBytes by mutableLongStateOf(0L)
     var compressionQuality by mutableIntStateOf(95)
     var exportFormat by mutableStateOf(ComicExportFormat.PNG)
     var allowOldImages by mutableStateOf(false)
@@ -111,6 +113,7 @@ private class ComicPublicationFormState(projectTitle: String, chapters: List<Com
         customCoverPath = customCoverPath.trim(),
         exportWidthPx = exportWidthPx,
         maxStripHeightPx = maxStripHeightPx,
+        maxSliceBytes = maxSliceBytes.coerceAtLeast(0L),
         compressionQuality = compressionQuality.coerceIn(50, 100),
         exportFormat = exportFormat,
         allowOldImages = allowOldImages,
@@ -456,6 +459,7 @@ private fun ComicPublicationOptions(
                                             formState.exportWidthPx = 800
                                             formState.exportFormat = ComicExportFormat.JPEG
                                             formState.maxStripHeightPx = 8192
+                                            formState.maxSliceBytes = 2_000_000L
                                         }
                                         .padding(horizontal = 9.dp, vertical = 3.dp)
                                 ) {
@@ -526,6 +530,27 @@ private fun ComicPublicationOptions(
                                 Spacer(modifier = Modifier.weight(1f))
                                 Text(
                                     "仅影响 JPG/WebP 导出体积",
+                                    fontSize = 10.5.sp,
+                                    color = HuangguoColors.TextMuted
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("切片上限:", fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
+                                listOf(0L to "不限", 2_000_000L to "2MB", 5_000_000L to "5MB").forEach { (limitBytes, label) ->
+                                    val active = formState.maxSliceBytes == limitBytes
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
+                                            .clickable(enabled = !busy) { formState.maxSliceBytes = limitBytes }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(label, color = if (active) Color.White else HuangguoColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.weight(1f))
+                                Text(
+                                    "超限自动压质量",
                                     fontSize = 10.5.sp,
                                     color = HuangguoColors.TextMuted
                                 )

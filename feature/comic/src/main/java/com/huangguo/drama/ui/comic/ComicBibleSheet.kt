@@ -512,6 +512,12 @@ fun ComicBibleSheet(
                                 BibleReferenceField("背面", entry.backPortraitPath, onPickImageForTarget) {
                                     updateEntry(entry.copy(backPortraitPath = it))
                                 }
+                                BibleReferenceField("纯头部肖像（半褪/全褪防回穿）", entry.headshotImagePath, onPickImageForTarget) {
+                                    updateEntry(entry.copy(headshotImagePath = it))
+                                }
+                                BibleReferenceField("居家/睡衣参考（脱外套优先）", entry.loungewearPortraitPath, onPickImageForTarget) {
+                                    updateEntry(entry.copy(loungewearPortraitPath = it))
+                                }
 
                                 // 多服装态切换
                                 Text("状态 / 服装变体 · 选中无范围的造型作为默认。分格优先于章节，同级优先使用列表靠前的造型。", fontSize = 11.5.sp, color = HuangguoColors.TextMuted)

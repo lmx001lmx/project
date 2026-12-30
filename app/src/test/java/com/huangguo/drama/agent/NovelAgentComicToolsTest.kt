@@ -496,6 +496,24 @@ class NovelAgentComicToolsTest {
         assertEquals(1, firstPage["page_index"]?.jsonPrimitive?.intOrNull)
         assertTrue(firstPage["layout_template"]?.jsonPrimitive?.contentOrNull.orEmpty().isNotBlank())
         assertTrue(firstPage["panel_ids"]!!.jsonArray.isNotEmpty())
+        assertEquals("0.0", payload["warm_glow_strength"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("", payload["hook_ending"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("false", payload["has_more_panels"]?.jsonPrimitive?.contentOrNull)
+
+        val pagedResult = executor.execute(
+            toolName = NovelAgentComicTools.TOOL_GET_COMIC_CHAPTER,
+            argumentsJson = """{"chapter_number": 2, "panel_offset": 1, "panel_limit": 2}""",
+            context = context
+        )
+        assertTrue("分页读取应成功: ${pagedResult.summary}", pagedResult.ok)
+        val pagedPayload = json.parseToJsonElement(pagedResult.payloadJson).jsonObject
+        val pagedPanels = pagedPayload["panels"]!!.jsonArray
+        assertEquals(2, pagedPanels.size)
+        assertEquals(2, pagedPanels[0].jsonObject["panel_index"]?.jsonPrimitive?.intOrNull)
+        assertEquals(1, pagedPayload["panel_offset"]?.jsonPrimitive?.intOrNull)
+        assertEquals(2, pagedPayload["returned_panel_count"]?.jsonPrimitive?.intOrNull)
+        assertEquals("true", pagedPayload["has_more_panels"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(3, pagedPayload["next_panel_offset"]?.jsonPrimitive?.intOrNull)
     }
 
     // -------------------------------------------------------------------------

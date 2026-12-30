@@ -148,6 +148,17 @@ object NovelAgentComicTools {
                       "type": "integer",
                       "minimum": 1,
                       "description": "漫画话次号，从 1 开始（与 chapter_id 二选一）"
+                    },
+                    "panel_offset": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "可选，分页读取分格起始偏移（从 0 开始，默认 0）"
+                    },
+                    "panel_limit": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 120,
+                      "description": "可选，分页读取返回的最大分格数；省略则返回全部"
                     }
                   }
                 }
@@ -1010,6 +1021,15 @@ class NovelAgentComicToolExecutor(
 
         val orderedPanels = chapter.panels.sortedBy { it.panelIndex }
         val orderedPages = chapter.pages.sortedBy { it.pageIndex }
+        val panelOffset = (args.int("panel_offset") ?: 0).coerceAtLeast(0)
+        val panelLimit = args.int("panel_limit")?.coerceIn(1, 120)
+        val pagedPanels = if (panelLimit == null) {
+            orderedPanels.drop(panelOffset)
+        } else {
+            orderedPanels.drop(panelOffset).take(panelLimit)
+        }
+        val nextOffset = panelOffset + pagedPanels.size
+        val hasMorePanels = nextOffset < orderedPanels.size
         val requireVision = resolveComicVisionSlot() != null
         val readyCount = orderedPanels.count { it.isProductionReady(chapter.enableQualityGate, requireVision) }
         val failedCount = orderedPanels.count { it.status == ComicPanelStatus.FAILED }
@@ -1024,10 +1044,16 @@ class NovelAgentComicToolExecutor(
             put("art_style", chapter.artStyle.name)
             put("art_style_label", chapter.artStyle.label)
             put("panel_count", orderedPanels.size)
+            put("panel_offset", panelOffset)
+            put("returned_panel_count", pagedPanels.size)
+            put("has_more_panels", hasMorePanels)
+            if (hasMorePanels) put("next_panel_offset", nextOffset)
             put("ready_panel_count", readyCount)
             putPanelFollowUp(chapter)
             put("failed_panel_count", failedCount)
             put("page_count", orderedPages.size)
+            put("warm_glow_strength", chapter.tonePostProcess?.warmGlowStrength ?: 0f)
+            put("hook_ending", chapter.hookEnding)
             put("can_undo", comicBookStore.canUndo(projectId, chapter.id))
             put("content_version", chapter.contentVersion)
             put("continuity_notes", chapter.continuityNotes)
@@ -1061,7 +1087,7 @@ class NovelAgentComicToolExecutor(
             put(
                 "panels",
                 buildJsonArray {
-                    orderedPanels.forEach { panel ->
+                    pagedPanels.forEach { panel ->
                         add(
                             buildJsonObject {
                                 put("panel_id", panel.id)

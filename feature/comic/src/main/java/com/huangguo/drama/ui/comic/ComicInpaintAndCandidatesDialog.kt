@@ -148,6 +148,8 @@ internal fun ComicInpaintAndCandidatesDialog(
     val strokes = remember(panel.id) { mutableStateListOf<InpaintStroke>() }
     var activeStroke by remember(panel.id) { mutableStateOf<InpaintStroke?>(null) }
     var previewCandidateId by remember(panel.id) { mutableStateOf<String?>(null) }
+    var compareMode by remember(panel.id) { mutableStateOf(false) }
+    var selectedCompareCandidateId by remember(panel.id) { mutableStateOf<String?>(null) }
     var canvasWidthPx by remember(panel.id) { mutableFloatStateOf(1f) }
     var canvasHeightPx by remember(panel.id) { mutableFloatStateOf(1f) }
     @Suppress("ProduceStateDoesNotAssignValue")
@@ -520,6 +522,171 @@ internal fun ComicInpaintAndCandidatesDialog(
                                 )
                             }
                         } else {
+                            val canCompare = panel.imagePath.isNotBlank() && panel.candidates.isNotEmpty()
+                            if (canCompare) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("对比视图：", fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
+                                    listOf(false to "列表", true to "并排对比").forEach { (isCompare, label) ->
+                                        val active = compareMode == isCompare
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(if (active) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
+                                                .clickable { compareMode = isCompare }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                color = if (active) Color.White else HuangguoColors.TextPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (canCompare && compareMode) {
+                                val compareCandidate = panel.candidates.firstOrNull { it.id == selectedCompareCandidateId }
+                                    ?: panel.candidates.firstOrNull { it.imagePath != panel.imagePath }
+                                    ?: panel.candidates.first()
+                                val compareIndex = panel.candidates.indexOfFirst { it.id == compareCandidate.id }.coerceAtLeast(0)
+                                val compareIsCurrent = compareCandidate.imagePath == panel.imagePath
+                                val frameRatio = imageAspectRatio.coerceIn(0.45f, 1.8f)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(HuangguoColors.SurfaceCard)
+                                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                            .padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "当前正稿（初稿/在用）",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = HuangguoColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context)
+                                                .data(resolveComicImageModel(panel.imagePath))
+                                                .build(),
+                                            contentDescription = "当前正稿",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(frameRatio)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(HuangguoColors.InsetSurface)
+                                        )
+                                        Text(
+                                            text = comicCandidateQualityLabel(panel.qualityStatus, panel.qualityScore),
+                                            fontSize = 10.5.sp,
+                                            color = HuangguoColors.TextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (compareIsCurrent) HuangguoColors.AccentSoftBg else HuangguoColors.SurfaceCard)
+                                            .border(
+                                                width = if (compareIsCurrent) 1.5.dp else 1.dp,
+                                                color = if (compareIsCurrent) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "候选 #${compareIndex + 1}${if (compareIsCurrent) " · 在用" else ""}",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = HuangguoColors.MangoGold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context)
+                                                .data(resolveComicImageModel(compareCandidate.imagePath))
+                                                .build(),
+                                            contentDescription = "候选图 #${compareIndex + 1}，点击放大",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(frameRatio)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(HuangguoColors.InsetSurface)
+                                                .clickable { previewCandidateId = compareCandidate.id }
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                append(comicCandidateQualityLabel(compareCandidate.qualityStatus, compareCandidate.qualityScore))
+                                                compareCandidate.seed?.let { append(" · Seed $it") }
+                                            },
+                                            fontSize = 10.5.sp,
+                                            color = HuangguoColors.TextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (!compareIsCurrent) {
+                                            OutlinedButton(
+                                                onClick = { onSelectCandidate(panel.id, compareCandidate.id) },
+                                                enabled = !closeLocked,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(999.dp),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            ) {
+                                                Text("选用此候选", fontSize = 11.sp, color = HuangguoColors.MangoGold, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                                LazyRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(panel.candidates) { cand ->
+                                        val idx = panel.candidates.indexOfFirst { it.id == cand.id }.coerceAtLeast(0)
+                                        val selected = cand.id == compareCandidate.id
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .border(
+                                                    width = if (selected) 2.dp else 1.dp,
+                                                    color = if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable { selectedCompareCandidateId = cand.id }
+                                                .padding(2.dp)
+                                        ) {
+                                            AsyncImage(
+                                                model = ImageRequest.Builder(context)
+                                                    .data(resolveComicImageModel(cand.imagePath))
+                                                    .build(),
+                                                contentDescription = "切换对比候选 #${idx + 1}",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(52.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(HuangguoColors.InsetSurface)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
                             panel.candidates.forEachIndexed { idx, cand ->
                                 val isCurrent = cand.imagePath == panel.imagePath
                                 Row(
@@ -586,6 +753,7 @@ internal fun ComicInpaintAndCandidatesDialog(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }

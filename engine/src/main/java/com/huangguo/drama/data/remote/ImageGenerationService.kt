@@ -941,12 +941,20 @@ class ImageGenerationService(
             localMask != null &&
             maskRatio != null &&
             maskRatio > 0f
+        val cleanNegative = sanitizeNegativeForNaturalLanguageCloud(effectiveConfig.modelName, negativePrompt)
+        val editPrefix = "Regional inpaint edit on the original frame: "
+        val editKeepSuffix = ". Strictly keep unmasked areas consistent in linework, colors, lighting and character identity."
+        val negativeSuffix = if (cleanNegative.isNotEmpty()) " Avoid: $cleanNegative" else ""
+        val compactedInstruction = if (isNaturalLanguageCloudModel(effectiveConfig.modelName)) {
+            val budgetChars = (resolveCloudPromptBudget(effectiveConfig.modelName) -
+                editPrefix.length - editKeepSuffix.length - negativeSuffix.length).coerceAtLeast(240)
+            compactPromptForNaturalLanguageCloud(cleanInstruction, effectiveConfig.modelName, maxChars = budgetChars)
+        } else cleanInstruction
         val combinedPrompt = buildString {
-            append("Regional inpaint edit on the original frame: ")
-            append(cleanInstruction)
-            append(". Strictly keep unmasked areas consistent in linework, colors, lighting and character identity.")
-            val cleanNegative = sanitizeNegativeForNaturalLanguageCloud(effectiveConfig.modelName, negativePrompt)
-            if (cleanNegative.isNotEmpty()) append(" Avoid: $cleanNegative")
+            append(editPrefix)
+            append(compactedInstruction)
+            append(editKeepSuffix)
+            append(negativeSuffix)
         }
         var maskNativeFallbackReason = ""
         if (maskNativeCapable) {

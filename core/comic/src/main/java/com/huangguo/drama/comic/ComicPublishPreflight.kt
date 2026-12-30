@@ -6,6 +6,8 @@ import com.huangguo.drama.data.PORTABLE_ARCHIVE_LIMIT_BYTES
 import kotlin.math.abs
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.media.StorageSpaceGuard
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -623,6 +625,7 @@ data class ComicPreflightFinding(
     val message: String
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ComicBookPublishConfig(
     val seriesTitle: String = "",
@@ -640,7 +643,8 @@ data class ComicBookPublishConfig(
     val exportPdf: Boolean = true,
     val exportCbz: Boolean = true,
     val includeCoverAndToc: Boolean = true,
-    val orderedChapterIds: List<String> = emptyList()
+    val orderedChapterIds: List<String> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val maxSliceBytes: Long = 0L
 )
 
 object ComicPublishPreflightChecker {
@@ -1176,7 +1180,8 @@ object ComicPublishExporter {
                         maxStripHeightPx = config.maxStripHeightPx.coerceIn(1280, 16384),
                         compressionFormat = fmt,
                         compressionQuality = config.compressionQuality,
-                        authorWatermark = config.authorName
+                        authorWatermark = config.authorName,
+                        maxSliceBytes = config.maxSliceBytes.coerceAtLeast(0L)
                     )
                 } else {
                     val mangaWidth = config.exportWidthPx.coerceIn(720, 4096)
@@ -1276,7 +1281,8 @@ object ComicPublishExporter {
                         maxStripHeightPx = config.maxStripHeightPx.coerceIn(1280, 16384),
                         compressionFormat = fmt,
                         compressionQuality = config.compressionQuality,
-                        authorWatermark = config.authorName
+                        authorWatermark = config.authorName,
+                        maxSliceBytes = config.maxSliceBytes.coerceAtLeast(0L)
                     )
                 } else {
                     val mangaWidth = config.exportWidthPx.coerceIn(720, 4096)
@@ -1349,7 +1355,8 @@ object ComicPublishExporter {
                         maxStripHeightPx = config.maxStripHeightPx.coerceIn(1280, 16384),
                         compressionFormat = fmt,
                         compressionQuality = config.compressionQuality,
-                        authorWatermark = config.authorName
+                        authorWatermark = config.authorName,
+                        maxSliceBytes = config.maxSliceBytes.coerceAtLeast(0L)
                     )
                 } else {
                     pageRenderer.renderMangaPages(

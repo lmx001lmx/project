@@ -1103,13 +1103,13 @@ internal object ComicToneProcessor {
             }
             bitmap.setPixels(row, 0, w, 0, y, w, 1)
         }
-        if (warmGlow > 0.001f && mode == ComicToneMode.NONE) {
-            applySpatialWarmBloom(bitmap, warmGlow)
+        if (warmGlow > 0.001f && mode != ComicToneMode.MONO_HIGH_CONTRAST) {
+            applySpatialWarmBloom(bitmap, warmGlow, warmTint = mode != ComicToneMode.SOFT_GRAYSCALE)
         }
     }
 
-    /** 降采样可分离水平+垂直盒式模糊高光溢色（真实空间柔光 Bloom），避免仅逐像素提亮发白。 */
-    private fun applySpatialWarmBloom(bitmap: Bitmap, strength: Float) {
+    /** 降采样可分离水平+垂直盒式模糊高光溢色（真实空间柔光 Bloom），避免仅逐像素提亮发白；软灰阶模式自动转为中性柔光。 */
+    private fun applySpatialWarmBloom(bitmap: Bitmap, strength: Float, warmTint: Boolean = true) {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 8 || h < 8) return
@@ -1166,9 +1166,12 @@ internal object ComicToneProcessor {
                     val r = ((px ushr 16) and 0xFF) / 255f
                     val g = ((px ushr 8) and 0xFF) / 255f
                     val b = (px and 0xFF) / 255f
-                    val nr = ((r + bVal * 0.48f * (1f - r * 0.3f)) * 255f).roundToInt().coerceIn(0, 255)
-                    val ng = ((g + bVal * 0.30f * (1f - g * 0.3f)) * 255f).roundToInt().coerceIn(0, 255)
-                    val nb = ((b + bVal * 0.16f * (1f - b * 0.3f)) * 255f).roundToInt().coerceIn(0, 255)
+                    val rGain = if (warmTint) 0.48f else 0.32f
+                    val gGain = if (warmTint) 0.30f else 0.32f
+                    val bGain = if (warmTint) 0.16f else 0.32f
+                    val nr = ((r + bVal * rGain * (1f - r * 0.3f)) * 255f).roundToInt().coerceIn(0, 255)
+                    val ng = ((g + bVal * gGain * (1f - g * 0.3f)) * 255f).roundToInt().coerceIn(0, 255)
+                    val nb = ((b + bVal * bGain * (1f - b * 0.3f)) * 255f).roundToInt().coerceIn(0, 255)
                     row[x] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
                 }
                 bitmap.setPixels(row, 0, w, 0, y, w, 1)
@@ -1398,7 +1401,8 @@ class ComicPageRenderer {
         panelTransitions: Map<Int, SceneTransitionType> = emptyMap(),
         forceSrgb: Boolean = false,
         panelRhythmGutterScale: Map<Int, Float> = emptyMap(),
-        fullBleedPanelIndices: Set<Int> = emptySet()
+        fullBleedPanelIndices: Set<Int> = emptySet(),
+        maxSliceBytes: Long = 0L
     ): List<File> {
         if (!outputDir.exists()) outputDir.mkdirs()
         val orderedPanels = chapter.panels.sortedBy { it.panelIndex }
@@ -1689,7 +1693,7 @@ class ComicPageRenderer {
                 }
 
                 val outFile = File(outputDir, String.format(Locale.ROOT, "strip_%0${maxOf(2, chunks.size.toString().length)}d.%s", chunkIdx + 1, ext))
-                writeBitmapAtomically(stripBitmap, outFile, compressionFormat, compressionQuality)
+                writeBitmapWithinByteLimit(stripBitmap, outFile, compressionFormat, compressionQuality, maxSliceBytes)
                 outputFiles += outFile
             } finally {
                 if (!stripBitmap.isRecycled) stripBitmap.recycle()
@@ -3010,6 +3014,14 @@ class ComicPageRenderer {
             }
             val fm = fillPaint.fontMetrics
             val vOffset = -(fm.ascent + fm.descent) * 0.5f
+            if (!monochrome && gradientEndColor != null) {
+                val topY = min(rect.centerY - archHeight, rect.centerY + archHeight * 0.35f) - textSize * 0.5f
+                val bottomY = max(rect.centerY - archHeight, rect.centerY + archHeight * 0.35f) + textSize * 0.5f
+                fillPaint.shader = LinearGradient(
+                    rect.centerX, topY, rect.centerX, bottomY.coerceAtLeast(topY + 1f),
+                    fillColor, gradientEndColor, Shader.TileMode.CLAMP
+                )
+            }
             canvas.save()
             canvas.clipRect(rect.left, rect.top, rect.right, rect.bottom)
             canvas.rotate(style.sfxRotationDegrees * 0.45f, rect.centerX, rect.centerY)
@@ -3030,6 +3042,12 @@ class ComicPageRenderer {
                 val fit = rotatedFit(totalW, totalH)
                 val fm = fillPaint.fontMetrics
                 val baselineY = -(fm.ascent + fm.descent) * 0.5f
+                if (!monochrome && gradientEndColor != null) {
+                    fillPaint.shader = LinearGradient(
+                        0f, baselineY + fm.ascent, 0f, (baselineY + fm.descent).coerceAtLeast(baselineY + fm.ascent + 1f),
+                        fillColor, gradientEndColor, Shader.TileMode.CLAMP
+                    )
+                }
                 canvas.save()
                 canvas.clipRect(rect.left, rect.top, rect.right, rect.bottom)
                 canvas.translate(rect.centerX, rect.centerY)
@@ -4112,6 +4130,39 @@ class ComicPageRenderer {
                 "图片编码写入失败 (${format.name}): ${outputFile.name}"
             }
         }
+    }
+
+    /**
+     * 若指定了单切片体积上限 [maxBytes] 且为有损格式（JPEG/WebP），逐级下调压缩质量直至满足体积上限或到达保底质量。
+     * 绝不丢弃任何切片，无损 PNG 或未超限时零额外编码开销。
+     */
+    private fun writeBitmapWithinByteLimit(
+        bitmap: Bitmap,
+        outputFile: File,
+        format: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG,
+        initialQuality: Int = 100,
+        maxBytes: Long = 0L
+    ) {
+        val safeInitial = initialQuality.coerceIn(1, 100)
+        val isLossy = format != Bitmap.CompressFormat.PNG &&
+            !(android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
+                format == Bitmap.CompressFormat.WEBP_LOSSLESS)
+        if (maxBytes <= 0L || !isLossy) {
+            writeBitmapAtomically(bitmap, outputFile, format, safeInitial)
+            if (maxBytes > 0L && outputFile.length() > maxBytes) {
+                System.err.println("[ComicPageRenderer] 无损切片 ${outputFile.name} 体积 ${outputFile.length()}B 超出上限 ${maxBytes}B，建议切换 JPG/WebP 导出")
+            }
+            return
+        }
+        val qualitySteps = buildList {
+            add(safeInitial)
+            listOf(82, 72, 62, 52).forEach { q -> if (q < safeInitial) add(q) }
+        }
+        for (q in qualitySteps) {
+            writeBitmapAtomically(bitmap, outputFile, format, q)
+            if (outputFile.length() <= maxBytes) return
+        }
+        System.err.println("[ComicPageRenderer] 切片 ${outputFile.name} 降至 ${qualitySteps.last()}% 后仍为 ${outputFile.length()}B（上限 ${maxBytes}B）")
     }
 }
 
