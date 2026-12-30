@@ -665,7 +665,7 @@ class SingleShotAiRewriter(
                     add("- 机位角度：${context.cameraAngle.label}（${context.cameraAngle.promptDirective}）")
                 }
                 if (context.lightingPreset != WebtoonLightingPreset.AUTO) {
-                    add("- 光影预设：${context.lightingPreset.label}（${context.lightingPreset.promptDirective}）")
+                    add("- 光影预设：${context.lightingPreset.label}（${context.lightingPreset.positiveDirective}）")
                 }
                 val arcHint = context.tensionArcGuidance.trim()
                 if (arcHint.isNotEmpty()) {
@@ -754,8 +754,8 @@ class SingleShotAiRewriter(
                 dialogue = if (dialogueRaw != null) dialogueRaw.trim() else fallbackShot.dialogue,
                 rationale = rationaleRaw?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_RATIONALE,
                 narration = narrationRaw?.trim() ?: fallbackShot.narration,
-                innerMonologue = monologueRaw?.trim() ?: fallbackContext?.innerMonologue.orEmpty(),
-                sfxText = sfxRaw?.trim() ?: fallbackContext?.sfxText.orEmpty(),
+                innerMonologue = monologueRaw?.trim().orEmpty(),
+                sfxText = sfxRaw?.trim().orEmpty(),
                 extraBubbles = extraBubbles,
                 microExpression = obj.firstEnumOrDefault(
                     fallbackContext?.microExpression ?: WebtoonMicroExpression.NONE,
