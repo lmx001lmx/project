@@ -497,7 +497,7 @@ class NovelAgentComicToolsTest {
         assertTrue(firstPage["layout_template"]?.jsonPrimitive?.contentOrNull.orEmpty().isNotBlank())
         assertTrue(firstPage["panel_ids"]!!.jsonArray.isNotEmpty())
         assertEquals("0.0", payload["warm_glow_strength"]?.jsonPrimitive?.contentOrNull)
-        assertEquals("", payload["hook_ending"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("沉默笼罩小巷。", payload["hook_ending"]?.jsonPrimitive?.contentOrNull)
         assertEquals("false", payload["has_more_panels"]?.jsonPrimitive?.contentOrNull)
 
         val pagedResult = executor.execute(
