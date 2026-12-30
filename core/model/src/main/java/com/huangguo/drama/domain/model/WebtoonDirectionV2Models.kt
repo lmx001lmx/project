@@ -599,6 +599,7 @@ object ToptoonScriptRules {
         enableToptoonRules: Boolean,
         cloudSafetyTier: WebtoonCloudSafetyTier? = null,
         tensionArcGuidance: String = "",
+        tensionArcLabel: String = "",
         relationshipContext: String = "",
         characterVoiceContext: String = "",
         episodeNumber: Int = 1,
@@ -612,7 +613,10 @@ object ToptoonScriptRules {
             add(WebtoonIntimacyCurve.guidanceForEpisode(episodeNumber))
         }
         if (sparseJsonForLongChapter) add(LONG_CHAPTER_SPARSE_JSON_GUIDANCE)
-        tensionArcGuidance.trim().takeIf { it.isNotEmpty() }?.let { add("【场次张力阶梯编排】$it") }
+        tensionArcGuidance.trim().takeIf { it.isNotEmpty() }?.let {
+            val suffix = tensionArcLabel.trim().takeIf { l -> l.isNotEmpty() }?.let { l -> "（$l）" }.orEmpty()
+            add("【场次张力阶梯编排$suffix】$it")
+        }
         relationshipContext.trim().takeIf { it.isNotEmpty() }?.let(::add)
         characterVoiceContext.trim().takeIf { it.isNotEmpty() }?.let(::add)
     }.joinToString("\n")
