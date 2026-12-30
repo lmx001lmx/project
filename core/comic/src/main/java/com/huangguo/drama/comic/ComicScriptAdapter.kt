@@ -146,9 +146,248 @@ object ComicScriptAdapter {
 
     val COMMERCIAL_TARGET_PANEL_RANGE: IntRange = ToptoonScriptRules.COMMERCIAL_LONG_CHAPTER_RANGE
 
+    private val TENSION_CUES_REGEX = Regex(
+        "吻|唇|贴近|喘|呼吸|心跳|锁骨|纤腰|搂住|指尖|拥抱|怀里|壁咚|低语|耳畔|耳边|" +
+            "潮红|绯红|颤抖|微湿|失神|压在|俯身|跨坐|床单|衣领|解扣|拉扯|对峙|泪|" +
+            "崩溃|窒息|暧昧|滚烫|炽热|轻咬|抱紧|脸红|发烫|低喘|喉结|抵在|退无可退|四目相对"
+    )
+    private val TRANSITION_CUES_REGEX = Regex(
+        "次日|第二天|翌日|几天后|一周后|回到家|上班|通勤|吃过饭|收拾|整理|" +
+            "路上|坐车|地铁|办公室|会议|日常|平静|照常|一如往常|转眼|时间过得|清晨|午后"
+    )
+    private val NEGATED_TENSION_REGEX = Regex(
+        """(?:并不|毫不|毫无|没有|未曾|并非|不是|算不上|谈不上|不再|毫无半点)\s*.{0,3}(?:吻|唇|贴近|喘|呼吸|心跳|拥抱|暧昧|脸红|潮红|绯红|发烫|低喘|紧张|拉扯|对峙|泪|崩溃|窒息)"""
+    )
+    private val EMOTION_PUNCT_REGEX = Regex("[！？!?…]+")
+
+    private fun balancedQuoteRanges(text: String): List<IntRange> {
+        val ranges = mutableListOf<IntRange>()
+        val stack = ArrayDeque<Char>()
+        var quoteStart = 0
+        var paragraphStart = true
+        text.forEachIndexed { i, c ->
+            val continuation = paragraphStart && stack.size == 1 && text[quoteStart] == c &&
+                (c != '"' || text.getOrNull(i + 1)?.isLetterOrDigit() == true)
+            if (!continuation) {
+                if (stack.lastOrNull() == c) {
+                    stack.removeLast()
+                    if (stack.isEmpty()) ranges.add(quoteStart..i)
+                } else {
+                    val close = when (c) {
+                        '“' -> '”'
+                        '「' -> '」'
+                        '『' -> '』'
+                        '"' -> '"'
+                        else -> null
+                    }
+                    if (close != null) {
+                        if (stack.isEmpty()) quoteStart = i
+                        stack.addLast(close)
+                    }
+                }
+            }
+            if (c == '\n' || c == '\r') paragraphStart = true
+            else if (!c.isWhitespace()) paragraphStart = false
+        }
+        return ranges
+    }
+
+    private fun containingQuote(quoteRanges: List<IntRange>, pos: Int): IntRange? {
+        var lo = 0
+        var hi = quoteRanges.lastIndex
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val range = quoteRanges[mid]
+            when {
+                pos <= range.first -> hi = mid - 1
+                pos > range.last -> lo = mid + 1
+                else -> return range
+            }
+        }
+        return null
+    }
+
+    // Mirrors engine's internal NovelSegments.pacingWeight because :core:comic cannot depend on :engine.
+    private fun chunkPacingWeight(chunk: String): Double {
+        if (chunk.isBlank()) return 1.0
+        val sanitized = NEGATED_TENSION_REGEX.replace(chunk, "")
+        val tensionHits = TENSION_CUES_REGEX.findAll(sanitized).count()
+        val transitionHits = TRANSITION_CUES_REGEX.findAll(sanitized).count()
+        val quoteCount = balancedQuoteRanges(chunk).size
+        val emotionPunctHits = EMOTION_PUNCT_REGEX.findAll(chunk).count()
+
+        if (tensionHits >= 2 || (tensionHits >= 1 && (quoteCount >= 2 || emotionPunctHits >= 2))) {
+            val tensionBoost = (tensionHits * 0.18).coerceAtMost(0.65)
+            val dialogueBoost = if (quoteCount >= 3) 0.18 else if (quoteCount >= 1) 0.08 else 0.0
+            val punctBoost = if (emotionPunctHits >= 3) 0.15 else if (emotionPunctHits >= 1) 0.05 else 0.0
+            return (1.12 + tensionBoost + dialogueBoost + punctBoost).coerceIn(1.18, 2.0)
+        }
+        if (tensionHits == 0 && quoteCount <= 1 && transitionHits >= 1) {
+            val compression = (transitionHits * 0.13).coerceAtMost(0.38)
+            return (0.94 - compression).coerceIn(0.60, 0.85)
+        }
+        return 1.0
+    }
+
+    private fun allocateBoundedPanelShares(
+        chunks: List<String>,
+        total: Int,
+        minPerChunk: Int,
+        maxPerChunk: Int
+    ): List<Int> {
+        val count = chunks.size
+        if (count == 0) return emptyList()
+        if (count == 1) return listOf(total)
+        val safeMin = minPerChunk.coerceIn(1, (total / count).coerceAtLeast(1))
+        val safeMax = maxPerChunk.coerceAtLeast((total + count - 1) / count)
+        val weights = chunks.map { chunk ->
+            val baseLen = kotlin.math.sqrt(chunk.length.coerceAtLeast(1).toDouble())
+            baseLen * chunkPacingWeight(chunk)
+        }
+        val minWeight = weights.minOrNull()?.coerceAtLeast(1e-6) ?: 1.0
+        var lo = 0.0
+        var hi = safeMax.toDouble() / minWeight
+        repeat(48) {
+            val mid = (lo + hi) * 0.5
+            var sum = 0.0
+            for (w in weights) {
+                sum += (mid * w).coerceIn(safeMin.toDouble(), safeMax.toDouble())
+            }
+            if (sum < total.toDouble()) lo = mid else hi = mid
+        }
+        val lambda = (lo + hi) * 0.5
+        val exact = DoubleArray(count) { i ->
+            (lambda * weights[i]).coerceIn(safeMin.toDouble(), safeMax.toDouble())
+        }
+        val shares = IntArray(count) { i ->
+            kotlin.math.floor(exact[i]).toInt().coerceIn(safeMin, safeMax)
+        }
+        var leftover = total - shares.sum()
+        if (leftover > 0) {
+            val order = (0 until count).sortedWith(
+                compareByDescending<Int> { exact[it] - kotlin.math.floor(exact[it]) }
+                    .thenByDescending { weights[it] }
+                    .thenByDescending { it }
+            )
+            var cursor = 0
+            while (leftover > 0 && cursor < order.size * 2) {
+                val idx = order[cursor % order.size]
+                if (shares[idx] < safeMax) {
+                    shares[idx]++
+                    leftover--
+                }
+                cursor++
+            }
+        } else if (leftover < 0) {
+            val order = (0 until count).sortedWith(
+                compareBy<Int> { exact[it] - kotlin.math.floor(exact[it]) }
+                    .thenBy { weights[it] }
+                    .thenBy { it }
+            )
+            var cursor = 0
+            while (leftover < 0 && cursor < order.size * 2) {
+                val idx = order[cursor % order.size]
+                if (shares[idx] > safeMin) {
+                    shares[idx]--
+                    leftover++
+                }
+                cursor++
+            }
+        }
+        return shares.toList()
+    }
+
+    private fun splitIntoQuoteSafeChunks(text: String, desiredChunks: Int): List<String> {
+        val len = text.length
+        if (desiredChunks <= 1 || len < desiredChunks) return listOf(text)
+        val quoteRanges = balancedQuoteRanges(text)
+
+        fun splitsSurrogatePair(pos: Int): Boolean =
+            pos in 1 until len && text[pos - 1].isHighSurrogate() && text[pos].isLowSurrogate()
+
+        fun isSafeBoundary(pos: Int): Boolean =
+            pos in 1 until len && !splitsSurrogatePair(pos) && containingQuote(quoteRanges, pos) == null
+
+        fun hasNonWhitespace(from: Int, to: Int): Boolean {
+            for (i in from until to) {
+                if (!text[i].isWhitespace()) return true
+            }
+            return false
+        }
+
+        val sentenceEnds = "。！？；.!?…"
+        val closingQuotes = "”」』\""
+        val halfSlice = (len / desiredChunks / 2).coerceAtLeast(1)
+
+        fun nearestMatching(target: Int, minPos: Int, maxPos: Int, maxRadius: Int, predicate: (Int) -> Boolean): Int {
+            val upperRadius = maxRadius.coerceAtLeast(0)
+            for (d in 0..upperRadius) {
+                val left = target - d
+                if (left in minPos..maxPos && predicate(left)) return left
+                if (d > 0) {
+                    val right = target + d
+                    if (right in minPos..maxPos && predicate(right)) return right
+                }
+            }
+            return -1
+        }
+
+        val parts = mutableListOf<String>()
+        var prevCut = 0
+        for (idx in 1 until desiredChunks) {
+            val remainingChunks = desiredChunks - idx
+            val minPos = prevCut + 1
+            val maxPos = (len - remainingChunks).coerceAtLeast(minPos)
+            if (prevCut >= len - 1 || minPos > maxPos) break
+            val target = ((len.toLong() * idx) / desiredChunks).toInt().coerceIn(minPos, maxPos)
+            fun validSafe(pos: Int): Boolean =
+                isSafeBoundary(pos) && hasNonWhitespace(prevCut, pos) && hasNonWhitespace(pos, len)
+
+            var chosen = nearestMatching(target, minPos, maxPos, halfSlice) { pos ->
+                validSafe(pos) && text[pos - 1] == '\n'
+            }
+            if (chosen < 0) {
+                chosen = nearestMatching(target, minPos, maxPos, halfSlice) { pos ->
+                    validSafe(pos) && (text[pos - 1] in sentenceEnds || text[pos - 1] in closingQuotes)
+                }
+            }
+            if (chosen < 0) {
+                chosen = nearestMatching(target, minPos, maxPos, halfSlice) { pos ->
+                    validSafe(pos) && text[pos - 1].isWhitespace()
+                }
+            }
+            if (chosen < 0) {
+                chosen = nearestMatching(target, minPos, len - 1, maxOf(target - minPos, len - 1 - target)) { pos ->
+                    validSafe(pos)
+                }
+            }
+            if (chosen < 0) {
+                // Only fall back to cutting at target when a single uninterrupted quote covers the entire remaining region.
+                chosen = if (splitsSurrogatePair(target)) {
+                    if (target > minPos) target - 1 else (target + 1).coerceAtMost(len - 1)
+                } else {
+                    target
+                }
+            }
+            if (chosen > prevCut && chosen < len) {
+                val slice = text.substring(prevCut, chosen).trim()
+                if (slice.isNotEmpty()) {
+                    parts.add(slice)
+                    prevCut = chosen
+                }
+            }
+        }
+        if (prevCut < len) {
+            val tail = text.substring(prevCut).trim()
+            if (tail.isNotEmpty()) parts.add(tail)
+        }
+        return parts.ifEmpty { listOf(text) }
+    }
+
     /**
      * 为商业长话（55–80 格）按 `COMMERCIAL_CHUNK_MAX_PANELS`（24 格/批）自动规划分批正文与配额，
      * 防止单次 JSON 输出 20+ 导演字段时触发截断或后半段退化为千篇一律的标准格。
+     * 按张力/对白权重在安全边界内动态分配各批格数，并避免在成对对白引号内部硬切。
      */
     fun planCommercialLongChapterChunks(
         chapterText: String,
@@ -162,20 +401,25 @@ object ComicScriptAdapter {
             return listOf(clean to total)
         }
         val desiredChunks = (total + ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS - 1) / ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS
-        val baseChunks = splitLongChapterText(clean, maxChunkChars = (clean.length / desiredChunks).coerceAtLeast(400))
-        val effectiveChunks = if (baseChunks.size >= desiredChunks) baseChunks else {
-            val sliceLen = (clean.length + desiredChunks - 1) / desiredChunks
-            (0 until desiredChunks).mapNotNull { idx ->
-                val start = idx * sliceLen
-                if (start >= clean.length) null
-                else clean.substring(start, (start + sliceLen).coerceAtMost(clean.length)).trim().takeIf(String::isNotEmpty)
-            }
+        val maxChunkChars = (clean.length / desiredChunks).coerceAtLeast(400)
+        val baseChunks = try {
+            splitLongChapterText(clean, maxChunkChars = maxChunkChars)
+        } catch (_: IllegalArgumentException) {
+            emptyList()
+        }
+        val effectiveChunks = if (baseChunks.size >= desiredChunks) {
+            baseChunks
+        } else {
+            splitIntoQuoteSafeChunks(clean, desiredChunks)
         }
         if (effectiveChunks.isEmpty()) return listOf(clean to total)
-        return effectiveChunks.mapIndexed { idx, part ->
-            val share = total / effectiveChunks.size + if (idx < total % effectiveChunks.size) 1 else 0
-            part to share.coerceAtLeast(1)
-        }
+        val minPerChunk = minOf(MIN_TARGET_PANELS, total / effectiveChunks.size).coerceAtLeast(1)
+        val maxPerChunk = maxOf(
+            ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS,
+            (total + effectiveChunks.size - 1) / effectiveChunks.size
+        )
+        val shares = allocateBoundedPanelShares(effectiveChunks, total, minPerChunk, maxPerChunk)
+        return effectiveChunks.zip(shares)
     }
 
     fun buildComicScriptMessages(
@@ -195,7 +439,8 @@ object ComicScriptAdapter {
         relationshipContext: String = "",
         characterVoiceContext: String = "",
         cloudSafetyTier: WebtoonCloudSafetyTier? = null,
-        episodeNumber: Int = 1
+        episodeNumber: Int = 1,
+        isLastChunk: Boolean = false
     ): List<AgentLlmMessage> {
         val clampedTarget = targetPanelCount?.takeIf { it > 0 }?.coerceIn(if (chunkAllocation) 1 else MIN_TARGET_PANELS, MAX_LLM_PANELS)
         val minPanels = clampedTarget ?: targetPanelCountRange.first.coerceAtLeast(MIN_TARGET_PANELS)
@@ -238,7 +483,7 @@ object ComicScriptAdapter {
                     characterVoiceContext = characterVoiceContext,
                     episodeNumber = episodeNumber,
                     sparseJsonForLongChapter = (clampedTarget ?: maxPanels) >= ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS,
-                    includeCliffhangerGuidance = enableToptoonRules && !chunkAllocation
+                    includeCliffhangerGuidance = enableToptoonRules && (!chunkAllocation || isLastChunk)
                 )
                 if (sharedBlock.isNotBlank()) {
                     appendLine(sharedBlock)
@@ -845,9 +1090,19 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
     ): ComicChapter {
         if (chunkChapters.isEmpty()) return baseChapter
 
+        val resolvedHookEnding = chunkChapters.asReversed()
+            .firstOrNull { it.hookEnding.isNotBlank() }
+            ?.hookEnding
+            ?.trim()
+            ?: baseChapter.hookEnding.trim()
+
         val mergedPanels = chunkChapters.flatMap { it.panels }
         if (mergedPanels.isEmpty()) {
-            return baseChapter.copy(panels = emptyList(), pages = emptyList())
+            return baseChapter.copy(
+                panels = emptyList(),
+                pages = emptyList(),
+                hookEnding = resolvedHookEnding
+            )
         }
 
         val reindexedPanels = mergedPanels.mapIndexed { index, panel ->
@@ -867,7 +1122,8 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
         val syncedPanels = syncPanelPageIndices(reindexedPanels, pages)
         return baseChapter.copy(
             panels = syncedPanels,
-            pages = pages
+            pages = pages,
+            hookEnding = resolvedHookEnding
         )
     }
 

@@ -9,10 +9,14 @@ import com.huangguo.drama.comic.ComicBookPublishConfig
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicExportFormat
 import com.huangguo.drama.comic.ComicPublishPreferencesStore
+import com.huangguo.drama.comic.ComicReferenceKind
+import com.huangguo.drama.comic.ComicToneHarmonizer
+import com.huangguo.drama.comic.applyModelAwareReferenceLimit
 import com.huangguo.drama.comic.applyPanelModelOverride
 import com.huangguo.drama.comic.fallbackImageCallCostCny
 import com.huangguo.drama.comic.primaryDefectCropHint
 import com.huangguo.drama.data.remote.isImageModerationRefusal
+import com.huangguo.drama.data.remote.remapReferenceIndicesInPrompt
 import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
 import com.huangguo.drama.domain.model.ActualCostLedgerEntry
 import com.huangguo.drama.data.ActualCostLedgerAnalyzer
@@ -706,5 +710,82 @@ class WebtoonDualModelAuditFixesTest {
         assertEquals(0.06, summary.byModel["agnes-image-2.5-flash"] ?: 0.0, 0.001)
         val groups = ActualCostLedgerAnalyzer.summarizeByModel(entries)
         assertEquals("gpt-image-2.6-sunburst", groups.first().key)
+    }
+
+    @Test
+    fun batch2Contracts_refusalToneRefsRemapPoseAndLastChunkCliffhanger() {
+        val client = NovelAgentClient()
+        val refused = client.parseVisionInspectionResult("I'm sorry, I can't assist with evaluating this sensitive image.")
+        assertTrue(refused.reviewError)
+        assertEquals(NovelAgentClient.VISION_SAFETY_REFUSAL_SUMMARY, refused.summary)
+        val invalid = client.parseVisionInspectionResult("{}")
+        assertTrue(invalid.reviewError)
+        assertFalse(invalid.summary == NovelAgentClient.VISION_SAFETY_REFUSAL_SUMMARY)
+
+        val panels = listOf(
+            ComicPanel(id = "p0", panelIndex = 0, visualPrompt = "v", status = ComicPanelStatus.READY, modelOverride = "agnes-image-2.5-flash"),
+            ComicPanel(id = "p1", panelIndex = 1, visualPrompt = "v", status = ComicPanelStatus.READY, modelOverride = "gpt-image-2.6-sunburst"),
+            ComicPanel(id = "p2", panelIndex = 2, visualPrompt = "v", status = ComicPanelStatus.PENDING, modelOverride = "gpt-image-2.6-sunburst")
+        )
+        assertEquals(1, ComicToneHarmonizer.selectBestReferencePanelIndex(panels, fallbackIndex = 0))
+
+        val bindings = listOf(
+            ComicImageBinding("/s.png", "style", ComicReferenceKind.STYLE),
+            ComicImageBinding("/c1.png", "c1", ComicReferenceKind.CHARACTER),
+            ComicImageBinding("/c2.png", "c2", ComicReferenceKind.CHARACTER),
+            ComicImageBinding("/c3.png", "c3", ComicReferenceKind.CHARACTER),
+            ComicImageBinding("/prev.png", "prev", ComicReferenceKind.PREVIOUS),
+            ComicImageBinding("/sc.png", "sc", ComicReferenceKind.SCENE)
+        )
+        val flashLimited = applyModelAwareReferenceLimit(bindings, "agnes-image-2.5-flash", configuredLimit = 6)
+        assertEquals(4, flashLimited.size)
+        val sunburstLimited = applyModelAwareReferenceLimit(bindings, "gpt-image-2.6-sunburst", configuredLimit = 6)
+        assertEquals(6, sunburstLimited.size)
+
+        val remapped = remapReferenceIndicesInPrompt(
+            prompt = "第1张图用于风格，第3张图用于角色B，gpt-image[2] and image[3]",
+            originalPaths = listOf("/a.png", "/a.png", "/b.png"),
+            effectivePaths = listOf("/a.png", "/b.png")
+        )
+        assertTrue("第3张图应重排为第2张图: $remapped", remapped.contains("第2张图用于角色B"))
+        assertTrue("image[3] 应重排为 image[2]: $remapped", remapped.contains("image[2]"))
+        assertTrue("不应误改 gpt-image[2]: $remapped", remapped.contains("gpt-image[2]"))
+
+        val pose = WebtoonPoseTemplate(
+            id = "pt1",
+            name = "墙角压迫",
+            imagePath = "/pose.png",
+            posePromptZh = "单手撑墙俯身逼近",
+            posePromptEn = "leaning close with one hand pinned against wall",
+            occlusionHint = "前景虚化肩线"
+        )
+        val poseDirective = pose.formatCloudPoseDirective()
+        assertTrue(poseDirective.contains("单手撑墙"))
+        assertTrue(poseDirective.contains("leaning close"))
+        assertTrue(poseDirective.contains("前景虚化肩线"))
+
+        val midMsg = ComicScriptAdapter.buildComicScriptMessages(
+            chapterTitle = "t",
+            chapterText = "正文",
+            artStyle = com.huangguo.drama.comic.ComicArtStyle.MANHWA_PAINTED,
+            format = ComicFormat.WEBTOON_STRIP,
+            characters = emptyList(),
+            scenes = emptyList(),
+            targetPanelCount = 12,
+            chunkAllocation = true,
+            isLastChunk = false
+        ).joinToString("\n") { it.content.orEmpty() }
+        val lastMsg = ComicScriptAdapter.buildComicScriptMessages(
+            chapterTitle = "t",
+            chapterText = "正文",
+            artStyle = com.huangguo.drama.comic.ComicArtStyle.MANHWA_PAINTED,
+            format = ComicFormat.WEBTOON_STRIP,
+            characters = emptyList(),
+            scenes = emptyList(),
+            targetPanelCount = 12,
+            chunkAllocation = true,
+            isLastChunk = true
+        ).joinToString("\n") { it.content.orEmpty() }
+        assertTrue("最后一批应启用付费卡点指引", lastMsg.contains("付费卡点") && !midMsg.contains("付费卡点"))
     }
 }

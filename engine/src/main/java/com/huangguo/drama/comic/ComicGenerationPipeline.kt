@@ -547,7 +547,8 @@ class ComicGenerationPipeline(
                 fun scriptMessages(
                     target: Int? = count,
                     legacyFraming: Boolean = false,
-                    withToptoon: Boolean = (format == ComicFormat.WEBTOON_STRIP)
+                    withToptoon: Boolean = (format == ComicFormat.WEBTOON_STRIP),
+                    lastChunk: Boolean = (index == chunks.lastIndex)
                 ) = ComicScriptAdapter.buildComicScriptMessages(
                     chapterTitle, text, artStyle, format, effectiveChars, scenes, targetPanelCount = target,
                     chunkAllocation = true, previousChapterContext = chunkContinuity, legacyFraming = legacyFraming,
@@ -556,7 +557,8 @@ class ComicGenerationPipeline(
                     relationshipContext = if (withToptoon) relationshipBlock else "",
                     characterVoiceContext = if (withToptoon) voiceBlock else "",
                     cloudSafetyTier = if (withToptoon) safetyTierForScript else null,
-                    episodeNumber = parentChapterNumber ?: chapterNumber
+                    episodeNumber = parentChapterNumber ?: chapterNumber,
+                    isLastChunk = lastChunk
                 )
                 val messages = if (llmBackend == null || llmProfile == null || (llmProfile.requiresApiKey && apiKey.isBlank())) {
                     emptyList()
@@ -565,9 +567,11 @@ class ComicGenerationPipeline(
                 val promptDigest = comicRequestDigest(*messages.map { it.content }.toTypedArray())
                 val cachedPart = savedParts[index]
                 if (cachedPart != null && messages.isNotEmpty() && listOf(count, legacyCounts[index]).distinct().any { target ->
-                    fun matches(legacy: Boolean, withToptoon: Boolean) = cachedPart.promptDigest == comicRequestDigest(
-                        *scriptMessages(target, legacy, withToptoon).map { it.content }.toTypedArray())
+                    fun matches(legacy: Boolean, withToptoon: Boolean, lastChunk: Boolean = (index == chunks.lastIndex)) =
+                        cachedPart.promptDigest == comicRequestDigest(
+                            *scriptMessages(target, legacy, withToptoon, lastChunk).map { it.content }.toTypedArray())
                     matches(false, format == ComicFormat.WEBTOON_STRIP) ||
+                        matches(false, format == ComicFormat.WEBTOON_STRIP, lastChunk = false) ||
                         matches(false, false) ||
                         (format != ComicFormat.ILLUSTRATION_PAGE && (matches(true, false) || matches(true, format == ComicFormat.WEBTOON_STRIP)))
                 }) {
@@ -2846,7 +2850,8 @@ class ComicGenerationPipeline(
         ): Double = chunks.indices.sumOf { i ->
             val messages = ComicScriptAdapter.buildComicScriptMessages(
                 title, chunks[i], meta.artStyle, meta.format, characters, scenes,
-                targetPanelCount = targets[i], chunkAllocation = true, previousChapterContext = previous
+                targetPanelCount = targets[i], chunkAllocation = true, previousChapterContext = previous,
+                isLastChunk = (i == chunks.lastIndex)
             )
             estimateModelRequestCny(messages.sumOf { it.content.orEmpty().length } + 448)
         }

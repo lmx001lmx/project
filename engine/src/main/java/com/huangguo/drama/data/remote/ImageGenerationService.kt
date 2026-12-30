@@ -283,6 +283,49 @@ internal fun compactPromptForNaturalLanguageCloud(
     return selected.joinToString(". ").ifBlank { normalized.take(budget) }
 }
 
+private val REF_INDEX_TOKEN_REGEX = Regex(
+    """(第\s*)(\d+)(\s*张图)|((?<![A-Za-z0-9_-])image\s*\[)(\d+)(\])""",
+    RegexOption.IGNORE_CASE
+)
+
+/**
+ * 当参考图去重、剔除空项或前置原图导致槽位下标偏移时，单遍重映射提示词中的 `第N张图` 与 `image[N]` 编号。
+ * 已被移除且不在 [effectivePaths] 中的槽位保持原文不动，避免误指向其他图片。
+ */
+internal fun remapReferenceIndicesInPrompt(
+    prompt: String,
+    originalPaths: List<String>,
+    effectivePaths: List<String>
+): String {
+    if (prompt.isBlank() || originalPaths.isEmpty() || effectivePaths.isEmpty()) return prompt
+    val cleanEffective = effectivePaths.map { it.trim() }.filter { it.isNotEmpty() }
+    if (cleanEffective.isEmpty()) return prompt
+    val effectiveIndexByPath = linkedMapOf<String, Int>()
+    cleanEffective.forEachIndexed { idx, path ->
+        effectiveIndexByPath.putIfAbsent(path, idx + 1)
+    }
+    val indexMap = mutableMapOf<Int, Int>()
+    originalPaths.forEachIndexed { idx, raw ->
+        val path = raw.trim()
+        if (path.isNotEmpty()) {
+            val newSlot = effectiveIndexByPath[path]
+            if (newSlot != null) indexMap[idx + 1] = newSlot
+        }
+    }
+    if (indexMap.isEmpty() || indexMap.all { (oldIdx, newIdx) -> oldIdx == newIdx }) return prompt
+    return REF_INDEX_TOKEN_REGEX.replace(prompt) { match ->
+        if (match.groups[1] != null) {
+            val oldIdx = match.groupValues[2].toIntOrNull() ?: return@replace match.value
+            val newIdx = indexMap[oldIdx] ?: return@replace match.value
+            if (newIdx == oldIdx) match.value else "${match.groupValues[1]}$newIdx${match.groupValues[3]}"
+        } else {
+            val oldIdx = match.groupValues[5].toIntOrNull() ?: return@replace match.value
+            val newIdx = indexMap[oldIdx] ?: return@replace match.value
+            if (newIdx == oldIdx) match.value else "${match.groupValues[4]}$newIdx${match.groupValues[6]}"
+        }
+    }
+}
+
 private val HEAD_ONLY_WARDROBE_STATES = setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")
 
 fun comicImageSize(ratio: String): String? = when (ratio.trim()) {
@@ -1567,11 +1610,19 @@ class ImageGenerationService(
         budget: PaidRetryBudget, mask: File? = null, seed: Long? = null,
         cropHeadOnlyPaths: Set<String> = emptySet()
     ): GeneratedKeyframeResult = withContext(Dispatchers.IO) {
+        val isNlModel = isNaturalLanguageCloudModel(config.modelName)
+        val trimmedPaths = paths.map(String::trim)
+        val effectivePaths = if (isNlModel) trimmedPaths.filter(String::isNotEmpty).distinct() else paths
+        val effectivePrompt = if (isNlModel && effectivePaths != trimmedPaths) {
+            remapReferenceIndicesInPrompt(prompt, trimmedPaths, effectivePaths)
+        } else {
+            prompt
+        }
         val downloads = mutableListOf<File>()
         try {
             val form = MultipartBody.Builder().setType(MultipartBody.FORM)
                 .addFormDataPart("model", config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel })
-                .addFormDataPart("prompt", prompt)
+                .addFormDataPart("prompt", effectivePrompt)
                 .addFormDataPart("size", config.size.ifBlank { DEFAULT_IMAGE_SIZE })
                 .addFormDataPart("n", "1")
             config.quality.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("quality", it) }
@@ -1583,8 +1634,8 @@ class ImageGenerationService(
             }
             val omitSeed = config.usesLocalAssetUpload() || config.gptImageGeneration() != null
             if (seed != null && !omitSeed) form.addFormDataPart("seed", seed.toString())
-            val field = if (paths.size > 1) "image[]" else "image"
-            paths.forEachIndexed { index, path ->
+            val field = if (effectivePaths.size > 1) "image[]" else "image"
+            effectivePaths.forEachIndexed { index, path ->
                 val rawFile = if (isValidHttpUrl(path)) {
                     downloadComfyTempReference(path, ".openai_ref_").also { downloads += it }
                 } else File(path.removePrefix("file://"))
@@ -1602,7 +1653,7 @@ class ImageGenerationService(
                 form.addFormDataPart(field, "ref_${index + 1}.$ext", file.asRequestBody(imageUploadMime(file).toMediaType()))
             }
             if (mask != null) form.addFormDataPart("mask", "mask.png", mask.asRequestBody("image/png".toMediaType()))
-            submitImage(config, "edits", form.build(), outputFile, budget, paths.size,
+            submitImage(config, "edits", form.build(), outputFile, budget, effectivePaths.size,
                 seed.takeUnless { omitSeed }, nativeMask = mask != null)
         } finally {
             downloads.forEach { it.delete() }
@@ -1614,18 +1665,25 @@ class ImageGenerationService(
         referenceImageUrls: List<String> = emptyList(), seed: Long? = null,
         budget: PaidRetryBudget = PaidRetryBudget(config.effectiveMaxRetries())
     ): GeneratedKeyframeResult {
-        val refs = referenceImageUrls.map(String::trim).filter(String::isNotEmpty).distinct().take(config.effectiveReferenceLimit())
+        val isNlModel = isNaturalLanguageCloudModel(config.modelName)
+        val trimmedOriginal = referenceImageUrls.map(String::trim)
+        val refs = trimmedOriginal.filter(String::isNotEmpty).distinct().take(config.effectiveReferenceLimit())
+        val effectivePrompt = if (isNlModel && refs != trimmedOriginal) {
+            remapReferenceIndicesInPrompt(prompt, trimmedOriginal, refs)
+        } else {
+            prompt
+        }
         if (refs.isNotEmpty() && config.usesLocalAssetUpload()) {
             val cropPaths = resolveCloudHeadOnlyCropPaths(
                 cloudCtx = coroutineContext[CloudImagePanelContext],
                 comfyCtx = coroutineContext[ComfyUiPanelContext]
             )
-            return uploadImageEdit(config, prompt, outputFile, refs, budget, cropHeadOnlyPaths = cropPaths)
+            return uploadImageEdit(config, effectivePrompt, outputFile, refs, budget, cropHeadOnlyPaths = cropPaths)
         }
         require(refs.all(::isValidHttpUrl)) { "参考图尚未上传，请检查图床或启用直传；未改为纯文生图" }
         val json = buildJsonObject {
             put("model", config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel })
-            put("prompt", prompt)
+            put("prompt", effectivePrompt)
             put("size", config.size.ifBlank { DEFAULT_IMAGE_SIZE })
             put("n", 1)
             config.quality.trim().takeIf { it.isNotEmpty() }?.let { put("quality", it) }
@@ -1635,7 +1693,8 @@ class ImageGenerationService(
                 val images = buildJsonArray { refs.forEach { add(it) } }
                 if (config.useImageArray && refs.size > 1) put("image", images) else {
                     put("image", refs.first())
-                    if (!config.useImageArray) put("image_urls", images)
+                    // 自然语言云端模型单图仅发 image 字段，避免冗余 image_urls；非 NL 旧模型保留以兼容既有契约测试。
+                    if (!config.useImageArray && (refs.size > 1 || !isNlModel)) put("image_urls", images)
                 }
             }
         }.toString()

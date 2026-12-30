@@ -917,11 +917,8 @@ internal suspend fun DramaRepository.readDirectorOverlayForComicPanel(
         if (settings.triadLayering.promptDirective.isNotBlank()) add(settings.triadLayering.promptDirective)
         if (settings.actionBeat.promptDirective.isNotBlank()) add(settings.actionBeat.promptDirective)
         if (settings.eyeLine.promptDirective.isNotBlank()) add(settings.eyeLine.promptDirective)
-        if (settings.wardrobeState.promptDirective.isNotBlank()) {
-            val lockTag = if (settings.wardrobeState.suppressesBaseWardrobe) "（已清空基础服饰锚点，严禁画回原衣物）" else ""
-            add("${settings.wardrobeState.promptDirective}$lockTag")
-        }
         if (settings.characterWardrobeStates.isNotEmpty()) {
+            // 不对称双人着装仅按角色单独输出，避免全局着装指令与逐角色覆写自相矛盾。
             val charNames = dao.getCharacters(chapter.projectId).associate { it.id to it.name }
             settings.characterWardrobeStates.forEach { (cid, st) ->
                 if (st.promptDirective.isNotBlank()) {
@@ -930,6 +927,9 @@ internal suspend fun DramaRepository.readDirectorOverlayForComicPanel(
                     add("${cname}：${st.promptDirective}$lockTag")
                 }
             }
+        } else if (settings.wardrobeState.promptDirective.isNotBlank()) {
+            val lockTag = if (settings.wardrobeState.suppressesBaseWardrobe) "（已清空基础服饰锚点，严禁画回原衣物）" else ""
+            add("${settings.wardrobeState.promptDirective}$lockTag")
         }
         if (settings.lightingPreset.positiveDirective.isNotBlank()) add(settings.lightingPreset.positiveDirective)
         sceneAnchor?.formatPromptHint()?.takeIf { it.isNotBlank() }?.let(this::add)

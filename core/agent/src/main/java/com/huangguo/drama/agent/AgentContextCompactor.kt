@@ -49,6 +49,7 @@ object AgentContextCompactor {
     private const val SECTION_APPROVALS = "## 3. 关键审批决定"
     private const val SECTION_FAILURES = "## 4. 失败教训"
     private const val SECTION_TOOLS = "## 5. 已执行工具概览"
+    private const val SECTION_CONSTRAINTS = "## 6. 制作约束与锁定状态"
 
     private val lenientJson = Json {
         ignoreUnknownKeys = true
@@ -95,6 +96,55 @@ object AgentContextCompactor {
         "HTTP 429",
         "HTTP 500",
         "context_length_exceeded"
+    )
+
+    private val appearanceKeywords = listOf(
+        "发型",
+        "瞳色",
+        "身份锁定",
+        "面容锁定",
+        "锁脸",
+        "appearance",
+        "face_lock",
+        "identity_lock"
+    )
+
+    private val appearanceJsonKeys = setOf(
+        "appearance",
+        "appearance_anchor",
+        "appearance_lock",
+        "locked_appearance",
+        "face_lock",
+        "identity_lock",
+        "hair",
+        "hairstyle",
+        "hair_style",
+        "eye_color"
+    )
+
+    private val pendingOrFailedPanelStatuses = setOf(
+        "failed",
+        "pending",
+        "needs_redraw",
+        "error"
+    )
+
+    private val completedPanelStatuses = setOf(
+        "ready",
+        "succeeded",
+        "done",
+        "completed",
+        "ok"
+    )
+
+    private val clauseSplitRegex = Regex("""[。！？；;\n]+""")
+    private val modelOverrideRegex = Regex(
+        """model_override["']?\s*[:=]\s*["']?([A-Za-z0-9._/-]+)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val wardrobeStateRegex = Regex(
+        """wardrobe_state["']?\s*[:=]\s*["']?([A-Za-z0-9_.\u4e00-\u9fa5/-]+)""",
+        RegexOption.IGNORE_CASE
     )
 
     /**
@@ -343,6 +393,10 @@ object AgentContextCompactor {
         val approvalDecisions = LinkedHashSet<String>()
         val failureLessons = LinkedHashSet<String>()
         val toolOverview = LinkedHashSet<String>()
+        val appearanceAnchors = LinkedHashSet<String>()
+        val pendingOrFailedPanels = LinkedHashSet<String>()
+        val modelOverrides = LinkedHashSet<String>()
+        val wardrobeStates = LinkedHashSet<String>()
 
         var resolvedProjectTitle = projectTitle
 
@@ -358,12 +412,22 @@ object AgentContextCompactor {
                     artifactPaths = artifactPaths,
                     approvalDecisions = approvalDecisions,
                     failureLessons = failureLessons,
-                    toolOverview = toolOverview
+                    toolOverview = toolOverview,
+                    appearanceAnchors = appearanceAnchors,
+                    pendingOrFailedPanels = pendingOrFailedPanels,
+                    modelOverrides = modelOverrides,
+                    wardrobeStates = wardrobeStates
                 )
                 continue
             }
 
             collectMessagePaths(msg, artifactPaths)
+            extractProductionConstraintsFromText(
+                text = msg.content,
+                appearanceAnchors = appearanceAnchors,
+                modelOverrides = modelOverrides,
+                wardrobeStates = wardrobeStates
+            )
 
             when (msg.role) {
                 AgentMessageRole.USER -> {
@@ -396,7 +460,11 @@ object AgentContextCompactor {
                             artifactPaths = artifactPaths,
                             approvalDecisions = approvalDecisions,
                             failureLessons = failureLessons,
-                            toolOverview = toolOverview
+                            toolOverview = toolOverview,
+                            appearanceAnchors = appearanceAnchors,
+                            pendingOrFailedPanels = pendingOrFailedPanels,
+                            modelOverrides = modelOverrides,
+                            wardrobeStates = wardrobeStates
                         )
                         if (resolvedProjectTitle.isBlank() && extractedTitle.isNotBlank()) {
                             resolvedProjectTitle = extractedTitle
@@ -457,6 +525,27 @@ object AgentContextCompactor {
                 appendLine(SECTION_TOOLS)
                 toolOverview.take(10).forEach { appendLine("- $it") }
             }
+
+            if (appearanceAnchors.isNotEmpty() ||
+                pendingOrFailedPanels.isNotEmpty() ||
+                modelOverrides.isNotEmpty() ||
+                wardrobeStates.isNotEmpty()
+            ) {
+                appendLine()
+                appendLine(SECTION_CONSTRAINTS)
+                if (appearanceAnchors.isNotEmpty()) {
+                    appendLine("- 外观/身份锁定：${appearanceAnchors.take(8).joinToString("；")}")
+                }
+                if (pendingOrFailedPanels.isNotEmpty()) {
+                    appendLine("- 待处理/失败分格：${pendingOrFailedPanels.take(16).joinToString("、")}")
+                }
+                if (modelOverrides.isNotEmpty()) {
+                    appendLine("- 模型覆盖(model_override)：${modelOverrides.take(8).joinToString("；")}")
+                }
+                if (wardrobeStates.isNotEmpty()) {
+                    appendLine("- 服装状态(wardrobe_state)：${wardrobeStates.take(8).joinToString("；")}")
+                }
+            }
         }.trim()
     }
 
@@ -469,7 +558,11 @@ object AgentContextCompactor {
         artifactPaths: MutableSet<String>,
         approvalDecisions: MutableSet<String>,
         failureLessons: MutableSet<String>,
-        toolOverview: MutableSet<String>
+        toolOverview: MutableSet<String>,
+        appearanceAnchors: MutableSet<String>,
+        pendingOrFailedPanels: MutableSet<String>,
+        modelOverrides: MutableSet<String>,
+        wardrobeStates: MutableSet<String>
     ) {
         var currentSection = ""
         for (rawLine in previousDigest.lineSequence()) {
@@ -512,6 +605,25 @@ object AgentContextCompactor {
                 SECTION_APPROVALS -> approvalDecisions.add(item)
                 SECTION_FAILURES -> failureLessons.add(item)
                 SECTION_TOOLS -> toolOverview.add(item)
+                SECTION_CONSTRAINTS -> when {
+                    item.startsWith("外观/身份锁定：") -> {
+                        item.removePrefix("外观/身份锁定：").split("；").map { it.trim() }
+                            .filter { it.isNotEmpty() }.forEach { appearanceAnchors.add(it) }
+                    }
+                    item.startsWith("待处理/失败分格：") -> {
+                        item.removePrefix("待处理/失败分格：").split("、").map { it.trim() }
+                            .filter { it.isNotEmpty() }.forEach { pendingOrFailedPanels.add(it) }
+                    }
+                    item.startsWith("模型覆盖(model_override)：") -> {
+                        item.removePrefix("模型覆盖(model_override)：").split("；").map { it.trim() }
+                            .filter { it.isNotEmpty() }.forEach { modelOverrides.add(it) }
+                    }
+                    item.startsWith("服装状态(wardrobe_state)：") -> {
+                        item.removePrefix("服装状态(wardrobe_state)：").split("；").map { it.trim() }
+                            .filter { it.isNotEmpty() }.forEach { wardrobeStates.add(it) }
+                    }
+                    else -> appearanceAnchors.add(item)
+                }
             }
         }
     }
@@ -537,7 +649,11 @@ object AgentContextCompactor {
         artifactPaths: MutableSet<String>,
         approvalDecisions: MutableSet<String>,
         failureLessons: MutableSet<String>,
-        toolOverview: MutableSet<String>
+        toolOverview: MutableSet<String>,
+        appearanceAnchors: MutableSet<String>,
+        pendingOrFailedPanels: MutableSet<String>,
+        modelOverrides: MutableSet<String>,
+        wardrobeStates: MutableSet<String>
     ): String {
         var foundProjectTitle = ""
         val label = invocation.displayTitle.ifBlank { invocation.toolName }
@@ -548,6 +664,12 @@ object AgentContextCompactor {
         } else {
             toolOverview.add("$label(${invocation.status.name})")
         }
+        extractProductionConstraintsFromText(
+            text = invocation.summary,
+            appearanceAnchors = appearanceAnchors,
+            modelOverrides = modelOverrides,
+            wardrobeStates = wardrobeStates
+        )
 
         if (invocation.status == ToolCallStatus.WAITING_APPROVAL || isApprovalMessage(cleanSummary)) {
             approvalDecisions.add("$label：${truncateInline(cleanSummary.ifBlank { "触发审批门控" }, 140)}")
@@ -555,8 +677,9 @@ object AgentContextCompactor {
 
         val payloadObj = parseJsonObjectOrNull(invocation.payloadJson)
         val argsObj = parseJsonObjectOrNull(invocation.argumentsJson)
+        val invocationFailed = invocation.status == ToolCallStatus.FAILED
 
-        if (invocation.status == ToolCallStatus.FAILED) {
+        if (invocationFailed) {
             val errorDetail = extractErrorDetail(payloadObj).ifBlank { cleanSummary }.ifBlank { "执行失败" }
             failureLessons.add("$label 失败：${truncateInline(errorDetail, 140)}")
         }
@@ -584,10 +707,40 @@ object AgentContextCompactor {
             extractCharacterNames(payloadObj, characterInfos)
             extractChapterInfo(payloadObj, chapterInfos)
             extractJsonPaths(payloadObj, artifactPaths)
+            extractProductionConstraintsFromJson(
+                element = payloadObj,
+                appearanceAnchors = appearanceAnchors,
+                pendingOrFailedPanels = pendingOrFailedPanels,
+                modelOverrides = modelOverrides,
+                wardrobeStates = wardrobeStates,
+                parentFailed = invocationFailed
+            )
+        } else if (invocation.payloadJson.isNotBlank()) {
+            extractProductionConstraintsFromText(
+                text = invocation.payloadJson,
+                appearanceAnchors = appearanceAnchors,
+                modelOverrides = modelOverrides,
+                wardrobeStates = wardrobeStates
+            )
         }
 
         if (argsObj != null) {
             extractChapterInfo(argsObj, chapterInfos)
+            extractProductionConstraintsFromJson(
+                element = argsObj,
+                appearanceAnchors = appearanceAnchors,
+                pendingOrFailedPanels = pendingOrFailedPanels,
+                modelOverrides = modelOverrides,
+                wardrobeStates = wardrobeStates,
+                parentFailed = invocationFailed
+            )
+        } else if (invocation.argumentsJson.isNotBlank()) {
+            extractProductionConstraintsFromText(
+                text = invocation.argumentsJson,
+                appearanceAnchors = appearanceAnchors,
+                modelOverrides = modelOverrides,
+                wardrobeStates = wardrobeStates
+            )
         }
 
         return foundProjectTitle
@@ -663,6 +816,200 @@ object AgentContextCompactor {
         if (chapterCount.isNotBlank()) {
             out.add("共 $chapterCount 章")
         }
+    }
+
+    private fun extractProductionConstraintsFromJson(
+        element: JsonElement,
+        appearanceAnchors: MutableSet<String>,
+        pendingOrFailedPanels: MutableSet<String>,
+        modelOverrides: MutableSet<String>,
+        wardrobeStates: MutableSet<String>,
+        scopeHint: String = "",
+        inPanelsArray: Boolean = false,
+        parentFailed: Boolean = false,
+        depth: Int = 0
+    ) {
+        if (depth > 4) return
+        when (element) {
+            is JsonObject -> {
+                val panelId = element.stringField("panel_id").ifBlank {
+                    if (inPanelsArray) element.stringField("id") else ""
+                }
+                val charName = element.stringField("character_name").ifBlank {
+                    element.stringField("name")
+                }
+                val localScope = panelId.ifBlank { charName }.ifBlank { scopeHint }
+
+                val rawStatus = element.stringField("status").lowercase()
+                val needsRedraw = element.stringField("needs_redraw").equals("true", ignoreCase = true)
+                if (panelId.isNotBlank()) {
+                    val safePanelId = sanitizeListToken(panelId, "、")
+                    when {
+                        rawStatus in pendingOrFailedPanelStatuses ->
+                            pendingOrFailedPanels.add("$safePanelId(${rawStatus.uppercase()})")
+                        needsRedraw ->
+                            pendingOrFailedPanels.add("$safePanelId(NEEDS_REDRAW)")
+                        parentFailed && rawStatus !in completedPanelStatuses ->
+                            pendingOrFailedPanels.add("$safePanelId(FAILED)")
+                    }
+                }
+                if (rawStatus in pendingOrFailedPanelStatuses || (parentFailed && rawStatus !in completedPanelStatuses)) {
+                    val tag = if (rawStatus in pendingOrFailedPanelStatuses) rawStatus.uppercase() else "FAILED"
+                    when (val idsElem = element["panel_ids"]) {
+                        is JsonArray -> idsElem.forEach { elem ->
+                            val id = (elem as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                            if (id.isNotEmpty()) {
+                                pendingOrFailedPanels.add("${sanitizeListToken(id, "、")}($tag)")
+                            }
+                        }
+                        is JsonPrimitive -> {
+                            val id = idsElem.contentOrNull?.trim().orEmpty()
+                            if (id.isNotEmpty()) {
+                                pendingOrFailedPanels.add("${sanitizeListToken(id, "、")}($tag)")
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+
+                for (key in listOf("failed_panel_ids", "pending_panel_ids", "redraw_panel_ids")) {
+                    val tag = when (key) {
+                        "failed_panel_ids" -> "FAILED"
+                        "pending_panel_ids" -> "PENDING"
+                        else -> "NEEDS_REDRAW"
+                    }
+                    when (val idsElem = element[key]) {
+                        is JsonArray -> idsElem.forEach { elem ->
+                            val id = (elem as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                            if (id.isNotEmpty()) {
+                                pendingOrFailedPanels.add("${sanitizeListToken(id, "、")}($tag)")
+                            }
+                        }
+                        is JsonPrimitive -> {
+                            val id = idsElem.contentOrNull?.trim().orEmpty()
+                            if (id.isNotEmpty()) {
+                                pendingOrFailedPanels.add("${sanitizeListToken(id, "、")}($tag)")
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+
+                val modelOverride = element.stringField("model_override")
+                if (modelOverride.isNotBlank()) {
+                    val clean = sanitizeConstraintValue(modelOverride, 80)
+                    val entry = if (localScope.isNotBlank()) "$localScope:model_override=$clean" else "model_override=$clean"
+                    modelOverrides.add(entry)
+                }
+
+                val wardrobeState = element.stringField("wardrobe_state")
+                if (wardrobeState.isNotBlank()) {
+                    val clean = sanitizeConstraintValue(wardrobeState, 80)
+                    val entry = if (localScope.isNotBlank()) "$localScope:wardrobe_state=$clean" else "wardrobe_state=$clean"
+                    wardrobeStates.add(entry)
+                }
+
+                for ((key, value) in element) {
+                    val lowerKey = key.lowercase()
+                    if (lowerKey in appearanceJsonKeys && value is JsonPrimitive) {
+                        val rawVal = value.contentOrNull?.trim().orEmpty()
+                        if (rawVal.isNotEmpty()) {
+                            val cleanVal = sanitizeConstraintValue(rawVal, 100)
+                            val prefix = when {
+                                localScope.isNotBlank() && lowerKey in setOf("appearance", "appearance_anchor") -> "$localScope："
+                                localScope.isNotBlank() -> "$localScope[$key]："
+                                else -> "$key："
+                            }
+                            appearanceAnchors.add(prefix + cleanVal)
+                        }
+                    } else if (value is JsonObject || value is JsonArray) {
+                        extractProductionConstraintsFromJson(
+                            element = value,
+                            appearanceAnchors = appearanceAnchors,
+                            pendingOrFailedPanels = pendingOrFailedPanels,
+                            modelOverrides = modelOverrides,
+                            wardrobeStates = wardrobeStates,
+                            scopeHint = localScope,
+                            inPanelsArray = lowerKey == "panels" || lowerKey.endsWith("_panels"),
+                            parentFailed = false,
+                            depth = depth + 1
+                        )
+                    }
+                }
+            }
+            is JsonArray -> {
+                for (item in element) {
+                    if (item is JsonObject || item is JsonArray) {
+                        extractProductionConstraintsFromJson(
+                            element = item,
+                            appearanceAnchors = appearanceAnchors,
+                            pendingOrFailedPanels = pendingOrFailedPanels,
+                            modelOverrides = modelOverrides,
+                            wardrobeStates = wardrobeStates,
+                            scopeHint = scopeHint,
+                            inPanelsArray = inPanelsArray,
+                            parentFailed = false,
+                            depth = depth + 1
+                        )
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun extractProductionConstraintsFromText(
+        text: String,
+        appearanceAnchors: MutableSet<String>,
+        modelOverrides: MutableSet<String>,
+        wardrobeStates: MutableSet<String>
+    ) {
+        if (text.isBlank()) return
+        val hasAppearanceKeyword = appearanceKeywords.any { text.contains(it, ignoreCase = true) }
+        if (hasAppearanceKeyword) {
+            for (rawClause in clauseSplitRegex.split(text)) {
+                val clause = normalizeSingleLine(rawClause)
+                if (clause.isEmpty()) continue
+                if (appearanceKeywords.any { clause.contains(it, ignoreCase = true) }) {
+                    appearanceAnchors.add(sanitizeConstraintValue(clause, 100))
+                }
+            }
+        }
+        var foundModelOverride = false
+        for (match in modelOverrideRegex.findAll(text)) {
+            val value = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (value.isNotEmpty()) {
+                modelOverrides.add("model_override=${sanitizeConstraintValue(value, 80)}")
+                foundModelOverride = true
+            }
+        }
+        if (!foundModelOverride && text.contains("model_override", ignoreCase = true)) {
+            clauseSplitRegex.split(text).map(::normalizeSingleLine)
+                .firstOrNull { it.contains("model_override", ignoreCase = true) }
+                ?.let { modelOverrides.add(sanitizeConstraintValue(it, 100)) }
+        }
+        var foundWardrobe = false
+        for (match in wardrobeStateRegex.findAll(text)) {
+            val value = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (value.isNotEmpty()) {
+                wardrobeStates.add("wardrobe_state=${sanitizeConstraintValue(value, 80)}")
+                foundWardrobe = true
+            }
+        }
+        if (!foundWardrobe && text.contains("wardrobe_state", ignoreCase = true)) {
+            clauseSplitRegex.split(text).map(::normalizeSingleLine)
+                .firstOrNull { it.contains("wardrobe_state", ignoreCase = true) }
+                ?.let { wardrobeStates.add(sanitizeConstraintValue(it, 100)) }
+        }
+    }
+
+    private fun sanitizeConstraintValue(value: String, maxChars: Int): String {
+        val cleaned = normalizeSingleLine(value).replace('；', '，')
+        return truncateInline(cleaned, maxChars)
+    }
+
+    private fun sanitizeListToken(value: String, delimiter: String): String {
+        return normalizeSingleLine(value).replace(delimiter, ",")
     }
 
     private fun extractJsonPaths(element: JsonElement, out: MutableSet<String>) {

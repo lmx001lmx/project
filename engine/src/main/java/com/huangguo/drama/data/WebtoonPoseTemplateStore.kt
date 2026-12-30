@@ -6,6 +6,8 @@ import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -15,6 +17,7 @@ import java.util.UUID
 /**
  * 顶通韩漫构图/姿势参考模板：支持将成图极佳的镜头一键收藏并按项目隔离复用。
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class WebtoonPoseTemplate(
     val id: String,
@@ -26,8 +29,34 @@ data class WebtoonPoseTemplate(
     val twoShotStaging: TwoShotStaging = TwoShotStaging.NONE,
     val createdAt: Long = System.currentTimeMillis(),
     val projectId: String = "",
-    val preferredPreprocessor: ComfyUiControlNetPreprocessor = ComfyUiControlNetPreprocessor.OPENPOSE
+    val preferredPreprocessor: ComfyUiControlNetPreprocessor = ComfyUiControlNetPreprocessor.OPENPOSE,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val posePromptZh: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val posePromptEn: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val occlusionHint: String = ""
 )
+
+/**
+ * 为云端自然语言生图模型（gpt-image-2.6-sunburst / agnes-image-2.5-flash 等）输出无 ControlNet/OpenPose 的姿势构图描述。
+ */
+fun WebtoonPoseTemplate.formatCloudPoseDirective(): String = buildList {
+    val zh = posePromptZh.trim()
+    val en = posePromptEn.trim()
+    val occlusion = occlusionHint.trim()
+    if (zh.isNotEmpty()) {
+        add("构图姿态：$zh")
+    } else if (en.isEmpty() && twoShotStaging != TwoShotStaging.NONE) {
+        add("构图姿态：${twoShotStaging.label}")
+    }
+    if (en.isNotEmpty()) {
+        add("pose directive: $en")
+    }
+    if (zh.isEmpty() && en.isEmpty() && cameraAngle != ShotCameraAngle.EYE_LEVEL) {
+        add("机位角度：${cameraAngle.label}")
+    }
+    if (occlusion.isNotEmpty()) {
+        add("前景遮挡/层次：$occlusion")
+    }
+}.joinToString("；")
 
 private val poseTemplateJson = Json {
     ignoreUnknownKeys = true

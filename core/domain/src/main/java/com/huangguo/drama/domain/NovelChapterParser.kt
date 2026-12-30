@@ -1872,8 +1872,55 @@ object NovelChapterParser {
         return result
     }
 
+    private fun scanBalancedDialogueQuotes(text: String): List<IntRange> {
+        val ranges = mutableListOf<IntRange>()
+        val stack = ArrayDeque<Char>()
+        var quoteStart = 0
+        text.forEachIndexed { i, c ->
+            if (stack.lastOrNull() == c) {
+                stack.removeLast()
+                if (stack.isEmpty()) ranges.add(quoteStart..i)
+            } else {
+                val close = when (c) {
+                    '“' -> '”'
+                    '「' -> '」'
+                    '『' -> '』'
+                    '"' -> '"'
+                    else -> null
+                }
+                if (close != null) {
+                    if (stack.isEmpty()) quoteStart = i
+                    stack.addLast(close)
+                }
+            }
+        }
+        return ranges
+    }
+
+    private fun containingQuoteRange(quoteRanges: List<IntRange>, pos: Int): IntRange? {
+        var lo = 0
+        var hi = quoteRanges.lastIndex
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val range = quoteRanges[mid]
+            when {
+                pos <= range.first -> hi = mid - 1
+                pos > range.last -> lo = mid + 1
+                else -> return range
+            }
+        }
+        return null
+    }
+
+    private fun isSentenceEndChar(ch: Char): Boolean =
+        ch == '。' || ch == '！' || ch == '？' || ch == '.' || ch == '!' || ch == '?' || ch == '；' || ch == ';'
+
+    private fun isClosingQuoteChar(ch: Char): Boolean =
+        ch == '”' || ch == '」' || ch == '』' || ch == '"'
+
     private fun splitOversizedParagraph(paragraph: String, targetChars: Int): List<String> {
         val parts = mutableListOf<String>()
+        val quoteRanges = scanBalancedDialogueQuotes(paragraph)
         var start = 0
         val total = paragraph.length
         while (start < total) {
@@ -1882,17 +1929,46 @@ object NovelChapterParser {
                 // Search backwards for a natural sentence boundary within the last 25% of the chunk
                 val minSearch = (start + (targetChars * 3) / 4).coerceAtLeast(start + 1)
                 var bestCut = -1
+                var bestClosingQuoteCut = -1
                 for (pos in end downTo minSearch) {
+                    if (containingQuoteRange(quoteRanges, pos) != null) continue
                     val ch = paragraph[pos - 1]
-                    if (ch == '。' || ch == '！' || ch == '？' || ch == '.' || ch == '!' || ch == '?' || ch == '；' || ch == ';') {
+                    if (isSentenceEndChar(ch)) {
                         bestCut = pos
                         break
                     }
+                    if (bestClosingQuoteCut < 0 && isClosingQuoteChar(ch)) {
+                        bestClosingQuoteCut = pos
+                    }
                 }
+                if (bestCut < 0) bestCut = bestClosingQuoteCut
                 if (bestCut > start) {
                     end = bestCut
-                } else if (end > start && Character.isSurrogatePair(paragraph[end - 1], paragraph[end])) {
-                    end++
+                } else {
+                    val spanningQuote = containingQuoteRange(quoteRanges, end)
+                    if (spanningQuote != null) {
+                        val quoteLength = spanningQuote.last + 1 - spanningQuote.first
+                        if (spanningQuote.first > start && (quoteLength <= targetChars || spanningQuote.first >= minSearch)) {
+                            end = spanningQuote.first
+                        } else {
+                            // Single uninterrupted quote exceeds targetChars (or starts right at chunk start):
+                            // prefer an inner sentence boundary before falling back to raw limit.
+                            var innerSentenceCut = -1
+                            for (pos in end downTo minSearch) {
+                                if (isSentenceEndChar(paragraph[pos - 1])) {
+                                    innerSentenceCut = pos
+                                    break
+                                }
+                            }
+                            if (innerSentenceCut > start) {
+                                end = innerSentenceCut
+                            } else if (end > start && Character.isSurrogatePair(paragraph[end - 1], paragraph[end])) {
+                                end++
+                            }
+                        }
+                    } else if (end > start && Character.isSurrogatePair(paragraph[end - 1], paragraph[end])) {
+                        end++
+                    }
                 }
             }
             val slice = paragraph.substring(start, end).trim()

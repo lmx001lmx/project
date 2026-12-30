@@ -309,6 +309,25 @@ fun List<ComicImageBinding>.applyReferenceBudget(maxImages: Int): ComicReference
     return ComicReferenceBudgetResult(kept, dropped, safeLimit)
 }
 
+/**
+ * 按模型能力收敛参考图预算：`agnes-image` / `flash` 系列使用保守上限 4 张，
+ * 并复用 [applyReferenceBudget] 的优先级（mandatory > 主画风 > 主角色 > 上一格 > 跨话锚点 > 主场景 > 道具 > 次要角色/角度）裁剪。
+ */
+fun applyModelAwareReferenceLimit(
+    bindings: List<ComicImageBinding>,
+    modelName: String,
+    configuredLimit: Int
+): List<ComicImageBinding> {
+    val safeConfigured = configuredLimit.coerceAtLeast(0)
+    val lower = modelName.trim().lowercase()
+    val effectiveLimit = if (lower.contains("agnes-image") || lower.contains("flash")) {
+        minOf(safeConfigured, 4)
+    } else {
+        safeConfigured
+    }
+    return bindings.applyReferenceBudget(effectiveLimit).bindings
+}
+
 /** The target is always first. Prefer one angle per actor and one image per other category. */
 fun List<ComicImageBinding>.reviewReferences(target: String): List<ComicImageBinding> = asSequence()
     .filter { it.kind != ComicReferenceKind.OTHER && it.path.isNotBlank() && it.path != target }
@@ -410,12 +429,34 @@ fun ComicBibleState?.referencesFor(
     }
     var addedPreviousPanel = false
     if (usePreviousPanel) {
-        val previous = chapter.panels.singleOrNull { it.panelIndex == panel.panelIndex - 1 }
-        if (previous != null && !previous.needsRedraw && previous.hasReadableImage()) {
-            if (shouldCarryPreviousPanelReference(previous, panel)) {
-                bindings += ComicImageBinding(previous.imagePath.trim(), "上一格衔接，延续光影、色温和背景布局，按当前分镜改变动作和镜头", ComicReferenceKind.PREVIOUS)
+        val curChars = panel.characterNames.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        for (step in 1..3) {
+            val targetIndex = panel.panelIndex - step
+            if (targetIndex < 0) break
+            val matches = chapter.panels.filter { it.panelIndex == targetIndex }
+            if (matches.size > 1) break
+            val candidate = matches.singleOrNull() ?: continue
+            val sameScene = candidate.sceneName.isBlank() || panel.sceneName.isBlank() ||
+                candidate.sceneName.trim().equals(panel.sceneName.trim(), ignoreCase = true)
+            if (!sameScene) break
+            val candChars = candidate.characterNames.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+            if (candChars.isNotEmpty() && curChars.isNotEmpty() && candChars.intersect(curChars).isEmpty()) break
+            if (panelBreaksPreviousByWardrobe(candidate, panel)) break
+            if (candidate.needsRedraw || !candidate.hasReadableImage()) {
+                // 中间不可用格若含转场/换装/时间跳跃关键词，停止继续回溯，防止跨节点错绑旧锚点。
+                if (PREVIOUS_REF_BREAKER_REGEX.containsMatchIn("${candidate.visualPrompt} ${candidate.cameraAngle}")) break
+                continue
+            }
+            if (shouldCarryPreviousPanelReference(candidate, panel)) {
+                val purpose = if (step == 1) {
+                    "上一格衔接，延续光影、色温和背景布局，按当前分镜改变动作和镜头"
+                } else {
+                    "上一格衔接（回退至第${candidate.panelIndex + 1}格稳定锚点），延续光影、色温和背景布局，按当前分镜改变动作和镜头"
+                }
+                bindings += ComicImageBinding(candidate.imagePath.trim(), purpose, ComicReferenceKind.PREVIOUS)
                 addedPreviousPanel = true
             }
+            break
         }
     }
     if (useCrossChapterReference && previousChapter != null) {

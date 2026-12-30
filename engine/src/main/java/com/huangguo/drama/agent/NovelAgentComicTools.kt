@@ -870,7 +870,8 @@ class NovelAgentComicToolExecutor(
                                     if (parseComicFormat(args.optionalStr("format")) == ComicFormat.ILLUSTRATION_PAGE)
                                         ComicArtStyle.FINE_GRAYSCALE else ComicArtStyle.MANHWA_PAINTED,
                                 format = parseComicFormat(args.optionalStr("format")) ?: ComicFormat.WEBTOON_STRIP,
-                                characters = characters, scenes = scenes, targetPanelCount = targets[index], chunkAllocation = true)
+                                characters = characters, scenes = scenes, targetPanelCount = targets[index], chunkAllocation = true,
+                                isLastChunk = (index == chunks.lastIndex))
                             val continuity = maxOf(320, args.optionalStr("previous_chapter_context").length)
                             estimateModelRequestCny(messages.sumOf { it.content.orEmpty().length } + continuity + 128)
                         }

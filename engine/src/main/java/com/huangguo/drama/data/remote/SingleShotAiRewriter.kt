@@ -10,13 +10,17 @@ import com.huangguo.drama.agent.putOpenAiGenerationOptions
 import com.huangguo.drama.agent.scriptChatProtocol
 import com.huangguo.drama.agent.scriptProviderAuthHeaders
 import com.huangguo.drama.agent.toScriptProtocolBody
+import com.huangguo.drama.data.DetailInsertFocus
 import com.huangguo.drama.data.ScriptRequestBudget
 import com.huangguo.drama.data.ShotCameraAngle
 import com.huangguo.drama.data.ShotPovMode
+import com.huangguo.drama.data.TwoShotHeightContrast
+import com.huangguo.drama.data.TwoShotSpatialAnchor
 import com.huangguo.drama.data.TwoShotStaging
 import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonBubbleStyle
 import com.huangguo.drama.data.WebtoonExtraBubble
+import com.huangguo.drama.data.WebtoonMicroExpression
 import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.domain.model.ShotScale
 import kotlinx.coroutines.currentCoroutineContext
@@ -26,6 +30,7 @@ import com.huangguo.drama.domain.model.ComicAspectRatio
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.WebtoonActionBeat
+import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
 import com.huangguo.drama.domain.model.WebtoonCompositeLayout
 import com.huangguo.drama.domain.model.WebtoonEyeLine
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
@@ -40,6 +45,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
@@ -101,7 +107,13 @@ data class ShotRewriteContext(
     val poseTemplateTag: String = "",
     val compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
     val gutterTransition: WebtoonGutterTransition = WebtoonGutterTransition.DEFAULT,
-    val tensionArcGuidance: String = ""
+    val tensionArcGuidance: String = "",
+    val microExpression: WebtoonMicroExpression = WebtoonMicroExpression.NONE,
+    val detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
+    val spatialAnchor: TwoShotSpatialAnchor = TwoShotSpatialAnchor.AUTO,
+    val heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
+    val wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
+    val povMode: ShotPovMode = ShotPovMode.NONE
 )
 
 /**
@@ -114,7 +126,18 @@ data class ShotRewriteProposal(
     val narration: String = "",
     val innerMonologue: String = "",
     val sfxText: String = "",
-    val extraBubbles: List<WebtoonExtraBubble> = emptyList()
+    val extraBubbles: List<WebtoonExtraBubble> = emptyList(),
+    val microExpression: WebtoonMicroExpression = WebtoonMicroExpression.NONE,
+    val detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
+    val spatialAnchor: TwoShotSpatialAnchor = TwoShotSpatialAnchor.AUTO,
+    val heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
+    val wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
+    val povMode: ShotPovMode = ShotPovMode.NONE,
+    val actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE,
+    val eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
+    val poseTemplateTag: String = "",
+    val compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
+    val gutterTransition: WebtoonGutterTransition = WebtoonGutterTransition.DEFAULT
 )
 
 /**
@@ -133,7 +156,16 @@ data class SlowMotionBeatItem(
     val wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
     val bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD,
     val sfxText: String = "",
-    val povMode: ShotPovMode = ShotPovMode.NONE
+    val povMode: ShotPovMode = ShotPovMode.NONE,
+    val microExpression: WebtoonMicroExpression = WebtoonMicroExpression.NONE,
+    val detailInsertFocus: DetailInsertFocus = DetailInsertFocus.NONE,
+    val spatialAnchor: TwoShotSpatialAnchor = TwoShotSpatialAnchor.AUTO,
+    val heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
+    val actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE,
+    val eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
+    val poseTemplateTag: String = "",
+    val compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
+    val gutterTransition: WebtoonGutterTransition = WebtoonGutterTransition.DEFAULT
 )
 
 data class SlowMotionExpansionProposal(
@@ -156,20 +188,39 @@ class SingleShotAiRewriter(
     fun buildRewritePrompt(
         context: ShotRewriteContext,
         preset: ShotRewritePreset,
-        customInstruction: String = ""
-    ): String = Companion.buildRewritePrompt(context, preset, customInstruction)
+        customInstruction: String = "",
+        targetModelName: String = "",
+        cloudSafetyTier: WebtoonCloudSafetyTier? = null
+    ): String = Companion.buildRewritePrompt(
+        context = context,
+        preset = preset,
+        customInstruction = customInstruction,
+        targetModelName = targetModelName,
+        cloudSafetyTier = cloudSafetyTier
+    )
 
     fun parseRewriteResponse(
         rawContent: String,
-        fallbackShot: StoryboardShot
-    ): Result<ShotRewriteProposal> = Companion.parseRewriteResponse(rawContent, fallbackShot)
+        fallbackShot: StoryboardShot,
+        fallbackContext: ShotRewriteContext? = null,
+        targetModelName: String = "",
+        cloudSafetyTier: WebtoonCloudSafetyTier? = null
+    ): Result<ShotRewriteProposal> = Companion.parseRewriteResponse(
+        rawContent = rawContent,
+        fallbackShot = fallbackShot,
+        fallbackContext = fallbackContext,
+        targetModelName = targetModelName,
+        cloudSafetyTier = cloudSafetyTier
+    )
 
     suspend fun rewriteShot(
         config: LlmModelConfig,
         context: ShotRewriteContext,
         preset: ShotRewritePreset,
         customInstruction: String = "",
-        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
+        targetModelName: String = "",
+        cloudSafetyTier: WebtoonCloudSafetyTier? = null
     ): Result<ShotRewriteProposal> {
         if (config.apiKey.isBlank() || config.baseUrl.isBlank()) {
             return Result.failure(
@@ -194,7 +245,9 @@ class SingleShotAiRewriter(
             val userPrompt = buildRewritePrompt(
                 context = context,
                 preset = preset,
-                customInstruction = customInstruction
+                customInstruction = customInstruction,
+                targetModelName = targetModelName,
+                cloudSafetyTier = cloudSafetyTier
             )
 
             val openAiBody = buildJsonObject {
@@ -295,7 +348,13 @@ class SingleShotAiRewriter(
                 )
             }
 
-            parseRewriteResponse(rawContent = content, fallbackShot = context.currentShot)
+            parseRewriteResponse(
+                rawContent = content,
+                fallbackShot = context.currentShot,
+                fallbackContext = context,
+                targetModelName = targetModelName,
+                cloudSafetyTier = cloudSafetyTier
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (be: BudgetExceededException) {
@@ -315,11 +374,21 @@ class SingleShotAiRewriter(
         context: ShotRewriteContext,
         beatCount: Int = 4,
         customInstruction: String = "",
-        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
+        targetModelName: String = "",
+        cloudSafetyTier: WebtoonCloudSafetyTier? = null
     ): Result<SlowMotionExpansionProposal> {
         val safeCount = beatCount.coerceIn(3, 5)
         if (config.apiKey.isBlank() || config.baseUrl.isBlank()) {
-            return Result.success(buildLocalSlowMotionFallback(context.currentShot, safeCount))
+            return Result.success(
+                buildLocalSlowMotionFallback(
+                    shot = context.currentShot,
+                    beatCount = safeCount,
+                    initialWardrobeState = context.wardrobeState,
+                    targetModelName = targetModelName,
+                    cloudSafetyTier = cloudSafetyTier
+                )
+            )
         }
         return try {
             val model = config.modelName.ifBlank { DEFAULT_MODEL_NAME }
@@ -334,7 +403,13 @@ class SingleShotAiRewriter(
                 ScriptChatProtocol.ANTHROPIC -> anthropicMessagesEndpoint(config.baseUrl)
                 ScriptChatProtocol.GEMINI -> geminiGenerateContentEndpoint(config.baseUrl, model)
             }
-            val userPrompt = buildSlowMotionExpandPrompt(context, safeCount, customInstruction)
+            val userPrompt = buildSlowMotionExpandPrompt(
+                context = context,
+                beatCount = safeCount,
+                customInstruction = customInstruction,
+                targetModelName = targetModelName,
+                cloudSafetyTier = cloudSafetyTier
+            )
             val openAiBody = buildJsonObject {
                 put("model", model)
                 if (profile != null) {
@@ -389,7 +464,14 @@ class SingleShotAiRewriter(
             val respJson = resp.parsedJson as? JsonObject
                 ?: return Result.failure(AdapterException(resp.code, "LLM 返回非 JSON 对象响应"))
             val content = extractScriptResponseText(respJson, protocol)
-            parseSlowMotionExpansionResponse(content, context.currentShot, safeCount)
+            parseSlowMotionExpansionResponse(
+                rawContent = content,
+                fallbackShot = context.currentShot,
+                targetBeatCount = safeCount,
+                fallbackContext = context,
+                targetModelName = targetModelName,
+                cloudSafetyTier = cloudSafetyTier
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (be: BudgetExceededException) {
@@ -438,8 +520,19 @@ class SingleShotAiRewriter(
               "dialogue": "优化后的角色台词（若原镜无台词且无需新增可留空）",
               "narration": "优化后的客观旁白（可选，无改动可省略）",
               "innerMonologue": "角色内心独白/心理活动（可选，独立于客观旁白）",
-              "sfxText": "独立感官拟声词如 扑通|哈啊…（可选，无则留空）",
+              "sfxText": "独立感官拟声词如 扑通|轻喘…（可选，无则留空）",
               "extraBubbles": [{"speaker": "另一说话人", "text": "打断/低语短句", "style": "WHISPER_FLOATING"}],
+              "microExpression": "NONE|RESTRAINED_BLUSH|WATERY_UNFOCUSED|BITING_LIP_TENSE|SWEAT_FLUSHED_BREATH|AFTERGLOW_SOFT（可选，不改可省略）",
+              "detailInsertFocus": "NONE|HANDS_WRIST_GRIP|NECK_COLLARBONE|WAIST_FABRIC_DRAPE|SHOES_FLOOR_PROPS（可选，不改可省略）",
+              "spatialAnchor": "AUTO|DOMINANT_TOP_RECEPTIVE_BOTTOM|DOMINANT_LEFT_RECEPTIVE_RIGHT|DOMINANT_RIGHT_RECEPTIVE_LEFT|DOMINANT_BACK_RECEPTIVE_FRONT（可选，不改可省略）",
+              "heightContrast": "AUTO|TALL_DOMINANT_PETITE_RECEPTIVE|MODERATE_CONTRAST|EQUAL_EYE_LEVEL（可选，不改可省略）",
+              "wardrobeState": "NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION|OUTERWEAR_REMOVED|INNERWEAR_HALF_OFF|FULLY_UNDRESSED_DRAPED（可选，不改可省略）",
+              "povMode": "NONE|FIRST_PERSON_SUBJECTIVE|OVER_SHOULDER_INTIMATE|THIRD_PERSON_OBSERVER（可选，不改可省略）",
+              "actionBeat": "NONE|ANTICIPATION|CONTACT|PEAK|AFTERGLOW（可选，不改可省略）",
+              "eyeLine": "NONE|LOOKING_LEFT|LOOKING_RIGHT|LOOKING_UP|LOOKING_DOWN|EYE_CONTACT_LOCKED|AVERTED_SHY（可选，不改可省略）",
+              "poseTemplateTag": "姿势构图锚点标签（可选，不改可省略）",
+              "compositeLayout": "NONE|INSET_BOTTOM_RIGHT|INSET_BOTTOM_LEFT|SPLIT_VERTICAL_LR|DIAGONAL_SPLIT_LR（可选，不改可省略）",
+              "gutterTransition": "DEFAULT|COMPACT|BREATHING_WHITE|SILENT_PAUSE_WHITE|FADE_TO_DARK|DARK_SOLID|FADE_FROM_DARK|SOFT_MIST_FLASHBACK（可选，不改可省略）",
               "rationale": "简明说明本次改写如何提升画面与台词表现力并与前后镜衔接"
             }
         """.trimIndent()
@@ -454,7 +547,9 @@ class SingleShotAiRewriter(
         fun buildRewritePrompt(
             context: ShotRewriteContext,
             preset: ShotRewritePreset,
-            customInstruction: String = ""
+            customInstruction: String = "",
+            targetModelName: String = "",
+            cloudSafetyTier: WebtoonCloudSafetyTier? = null
         ): String {
             val trimmedCustom = customInstruction.trim()
             val effectiveDirective = buildString {
@@ -505,9 +600,30 @@ class SingleShotAiRewriter(
                 if (context.gutterTransition != WebtoonGutterTransition.DEFAULT) {
                     add("- 格间转场：${context.gutterTransition.label}（留白倍率 ${context.gutterTransition.heightMultiplier}x）")
                 }
+                if (context.microExpression != WebtoonMicroExpression.NONE) {
+                    add("- 微表情梯度：${context.microExpression.label}（${context.microExpression.promptDirective}）")
+                }
+                if (context.detailInsertFocus != DetailInsertFocus.NONE) {
+                    add("- 无脸局部特写：${context.detailInsertFocus.label}（${context.detailInsertFocus.promptDirective}）")
+                }
+                if (context.spatialAnchor != TwoShotSpatialAnchor.AUTO) {
+                    add("- 主客位槽位：${context.spatialAnchor.label}（主导：${context.spatialAnchor.dominantSlotDirective}；承接：${context.spatialAnchor.receptiveSlotDirective}）")
+                }
+                if (context.heightContrast != TwoShotHeightContrast.AUTO) {
+                    add("- 体型身高差：${context.heightContrast.label}（${context.heightContrast.promptDirective}）")
+                }
+                if (context.wardrobeState != WardrobeDishevelment.NEAT) {
+                    add("- 衣着状态锁：${context.wardrobeState.name}（${context.wardrobeState.label}：${context.wardrobeState.promptDirective}；严禁回退至 NEAT）")
+                }
+                if (context.povMode != ShotPovMode.NONE) {
+                    add("- 叙事视角：${context.povMode.label}（${context.povMode.promptDirective}）")
+                }
                 val arcHint = context.tensionArcGuidance.trim()
                 if (arcHint.isNotEmpty()) {
                     add("- 张力阶梯约束：$arcHint")
+                }
+                if (cloudSafetyTier != null && isNaturalLanguageCloudModel(targetModelName)) {
+                    add("- 云端视觉安全档位（${targetModelName.trim()}）：${cloudSafetyTier.promptGuidance}")
                 }
             }
             val directorSection = if (directorLocks.isNotEmpty()) {
@@ -530,13 +646,16 @@ class SingleShotAiRewriter(
                 【本次改写指令】
                 $effectiveDirective
 
-                请严格按 JSON 格式输出改写方案，包含 visualPrompt、dialogue、rationale 三个字段。
+                请严格按 JSON 格式输出改写方案，包含 visualPrompt、dialogue、rationale 三个字段；可选 V2 导演字段若无需调整请省略以保留原镜设定。
             """.trimIndent()
         }
 
         fun parseRewriteResponse(
             rawContent: String,
-            fallbackShot: StoryboardShot
+            fallbackShot: StoryboardShot,
+            fallbackContext: ShotRewriteContext? = null,
+            targetModelName: String = "",
+            cloudSafetyTier: WebtoonCloudSafetyTier? = null
         ): Result<ShotRewriteProposal> {
             val extracted = extractJsonObjectPayload(rawContent)
             if (extracted.isBlank()) {
@@ -579,14 +698,80 @@ class SingleShotAiRewriter(
                     WebtoonExtraBubble(speaker = speaker, text = text, style = style)
                 }
 
+            val rawVisual = visualRaw?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackShot.visualPrompt
+            val sanitizedVisual = sanitizeRewrittenVisualPrompt(rawVisual, targetModelName, cloudSafetyTier)
             val proposal = ShotRewriteProposal(
-                visualPrompt = visualRaw?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackShot.visualPrompt,
+                visualPrompt = sanitizedVisual,
                 dialogue = if (dialogueRaw != null) dialogueRaw.trim() else fallbackShot.dialogue,
                 rationale = rationaleRaw?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_RATIONALE,
                 narration = narrationRaw?.trim() ?: fallbackShot.narration,
                 innerMonologue = monologueRaw?.trim().orEmpty(),
                 sfxText = sfxRaw?.trim().orEmpty(),
-                extraBubbles = extraBubbles
+                extraBubbles = extraBubbles,
+                microExpression = obj.firstEnumOrDefault(
+                    fallbackContext?.microExpression ?: WebtoonMicroExpression.NONE,
+                    WebtoonMicroExpression.entries,
+                    "microExpression",
+                    "micro_expression"
+                ),
+                detailInsertFocus = obj.firstEnumOrDefault(
+                    fallbackContext?.detailInsertFocus ?: DetailInsertFocus.NONE,
+                    DetailInsertFocus.entries,
+                    "detailInsertFocus",
+                    "detail_insert_focus"
+                ),
+                spatialAnchor = obj.firstEnumOrDefault(
+                    fallbackContext?.spatialAnchor ?: TwoShotSpatialAnchor.AUTO,
+                    TwoShotSpatialAnchor.entries,
+                    "spatialAnchor",
+                    "spatial_anchor"
+                ),
+                heightContrast = obj.firstEnumOrDefault(
+                    fallbackContext?.heightContrast ?: TwoShotHeightContrast.AUTO,
+                    TwoShotHeightContrast.entries,
+                    "heightContrast",
+                    "height_contrast"
+                ),
+                wardrobeState = obj.firstEnumOrDefault(
+                    fallbackContext?.wardrobeState ?: WardrobeDishevelment.NEAT,
+                    WardrobeDishevelment.entries,
+                    "wardrobeState",
+                    "wardrobe_state"
+                ),
+                povMode = obj.firstEnumOrDefault(
+                    fallbackContext?.povMode ?: ShotPovMode.NONE,
+                    ShotPovMode.entries,
+                    "povMode",
+                    "pov_mode"
+                ),
+                actionBeat = obj.firstEnumOrDefault(
+                    fallbackContext?.actionBeat ?: WebtoonActionBeat.NONE,
+                    WebtoonActionBeat.entries,
+                    "actionBeat",
+                    "action_beat"
+                ),
+                eyeLine = obj.firstEnumOrDefault(
+                    fallbackContext?.eyeLine ?: WebtoonEyeLine.NONE,
+                    WebtoonEyeLine.entries,
+                    "eyeLine",
+                    "eye_line"
+                ),
+                poseTemplateTag = obj.firstString("poseTemplateTag", "pose_template_tag")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: fallbackContext?.poseTemplateTag.orEmpty(),
+                compositeLayout = obj.firstEnumOrDefault(
+                    fallbackContext?.compositeLayout ?: WebtoonCompositeLayout.NONE,
+                    WebtoonCompositeLayout.entries,
+                    "compositeLayout",
+                    "composite_layout"
+                ),
+                gutterTransition = obj.firstEnumOrDefault(
+                    fallbackContext?.gutterTransition ?: WebtoonGutterTransition.DEFAULT,
+                    WebtoonGutterTransition.entries,
+                    "gutterTransition",
+                    "gutter_transition"
+                )
             )
             return Result.success(proposal)
         }
@@ -610,6 +795,7 @@ class SingleShotAiRewriter(
             - 第 2 格：局部感官特写（ECU / DETAIL_INSERT：手指紧攥、衣领滑落、喉结滚动、耳尖泛红）
             - 第 3 格：呼吸停顿与微表情反应（CU / LONG_EMOTION，可配气音低语或内心独白 innerMonologue）
             - 第 4～5 格：双人空间张力定格与情绪余韵（MS/CU / FULL_BLEED_HERO 或 LONG_EMOTION）
+            - 衣着连续性：若原镜已处于褪卸或微乱状态，严禁回退至 NEAT，须维持或单调递进 wardrobeState。
             请严格只返回纯 JSON 对象：
             {
               "rationale": "简述组镜慢放节奏设计",
@@ -624,10 +810,19 @@ class SingleShotAiRewriter(
                   "cameraAngle": "EYE_LEVEL|LOW_ANGLE|HIGH_ANGLE|POV|DETAIL_INSERT",
                   "panelRhythm": "COMPACT_BEAT|STANDARD|LONG_EMOTION|FULL_BLEED_HERO",
                   "twoShotStaging": "NONE|OVER_DOMINANT|WALL_PIN|BACK_HUG|FACE_TO_FACE_CLOSE",
-                  "wardrobeState": "NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION",
+                  "wardrobeState": "NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION|OUTERWEAR_REMOVED|INNERWEAR_HALF_OFF|FULLY_UNDRESSED_DRAPED",
                   "bubbleStyle": "STANDARD|WHISPER_FLOATING|MONOLOGUE_GRADIENT|TREMBLING_EMOTION",
-                  "sfxText": "感官拟声词如 扑通|哈啊…",
-                  "povMode": "NONE|FIRST_PERSON_SUBJECTIVE|OVER_SHOULDER_INTIMATE|THIRD_PERSON_OBSERVER"
+                  "sfxText": "感官拟声词（按画面变化区分，如 咚… / 沙沙… / 屏息… / 扑通，避免每格重复同一拟声词）",
+                  "povMode": "NONE|FIRST_PERSON_SUBJECTIVE|OVER_SHOULDER_INTIMATE|THIRD_PERSON_OBSERVER",
+                  "microExpression": "NONE|RESTRAINED_BLUSH|WATERY_UNFOCUSED|BITING_LIP_TENSE|SWEAT_FLUSHED_BREATH|AFTERGLOW_SOFT",
+                  "detailInsertFocus": "NONE|HANDS_WRIST_GRIP|NECK_COLLARBONE|WAIST_FABRIC_DRAPE|SHOES_FLOOR_PROPS",
+                  "spatialAnchor": "AUTO|DOMINANT_TOP_RECEPTIVE_BOTTOM|DOMINANT_LEFT_RECEPTIVE_RIGHT|DOMINANT_RIGHT_RECEPTIVE_LEFT|DOMINANT_BACK_RECEPTIVE_FRONT",
+                  "heightContrast": "AUTO|TALL_DOMINANT_PETITE_RECEPTIVE|MODERATE_CONTRAST|EQUAL_EYE_LEVEL",
+                  "actionBeat": "NONE|ANTICIPATION|CONTACT|PEAK|AFTERGLOW",
+                  "eyeLine": "NONE|LOOKING_LEFT|LOOKING_RIGHT|LOOKING_UP|LOOKING_DOWN|EYE_CONTACT_LOCKED|AVERTED_SHY",
+                  "poseTemplateTag": "姿势构图锚点标签（可选，不改可省略）",
+                  "compositeLayout": "NONE|INSET_BOTTOM_RIGHT|INSET_BOTTOM_LEFT|SPLIT_VERTICAL_LR|DIAGONAL_SPLIT_LR",
+                  "gutterTransition": "DEFAULT|COMPACT|BREATHING_WHITE|SILENT_PAUSE_WHITE|FADE_TO_DARK|DARK_SOLID|FADE_FROM_DARK|SOFT_MIST_FLASHBACK"
                 }
               ]
             }
@@ -636,7 +831,9 @@ class SingleShotAiRewriter(
         fun buildSlowMotionExpandPrompt(
             context: ShotRewriteContext,
             beatCount: Int,
-            customInstruction: String = ""
+            customInstruction: String = "",
+            targetModelName: String = "",
+            cloudSafetyTier: WebtoonCloudSafetyTier? = null
         ): String {
             val safeCount = beatCount.coerceIn(3, 5)
             val prevBlock = context.previousShot?.let { formatShotBlock("上一镜（承接前情）", it) } ?: "上一镜：无"
@@ -648,7 +845,16 @@ class SingleShotAiRewriter(
                 if (context.poseTemplateTag.isNotBlank()) add("姿势锚点=${context.poseTemplateTag.trim()}")
                 if (context.compositeLayout != WebtoonCompositeLayout.NONE) add("复合排版=${context.compositeLayout.label}")
                 if (context.gutterTransition != WebtoonGutterTransition.DEFAULT) add("转场=${context.gutterTransition.label}")
+                if (context.microExpression != WebtoonMicroExpression.NONE) add("微表情=${context.microExpression.label}")
+                if (context.detailInsertFocus != DetailInsertFocus.NONE) add("无脸局部=${context.detailInsertFocus.label}")
+                if (context.spatialAnchor != TwoShotSpatialAnchor.AUTO) add("主客槽位=${context.spatialAnchor.label}")
+                if (context.heightContrast != TwoShotHeightContrast.AUTO) add("身高差=${context.heightContrast.label}")
+                if (context.wardrobeState != WardrobeDishevelment.NEAT) add("衣着状态锁=${context.wardrobeState.name}(${context.wardrobeState.label}，严禁回退 NEAT)")
+                if (context.povMode != ShotPovMode.NONE) add("视角=${context.povMode.label}")
                 if (context.tensionArcGuidance.isNotBlank()) add("张力约束=${context.tensionArcGuidance.trim()}")
+                if (cloudSafetyTier != null && isNaturalLanguageCloudModel(targetModelName)) {
+                    add("云端视觉安全档位(${targetModelName.trim()})=${cloudSafetyTier.promptGuidance}")
+                }
             }.takeIf { it.isNotEmpty() }?.let { "\n导演 V2 锁定上下文：${it.joinToString("；")}" }.orEmpty()
             val customNote = customInstruction.trim().takeIf { it.isNotEmpty() }?.let { "\n补充要求：$it" }.orEmpty()
             return """
@@ -669,7 +875,10 @@ class SingleShotAiRewriter(
         fun parseSlowMotionExpansionResponse(
             rawContent: String,
             fallbackShot: StoryboardShot,
-            targetBeatCount: Int
+            targetBeatCount: Int,
+            fallbackContext: ShotRewriteContext? = null,
+            targetModelName: String = "",
+            cloudSafetyTier: WebtoonCloudSafetyTier? = null
         ): Result<SlowMotionExpansionProposal> {
             val extracted = extractJsonObjectPayload(rawContent)
             if (extracted.isBlank()) {
@@ -682,28 +891,84 @@ class SingleShotAiRewriter(
             val parsed = beatsArray.filterIsInstance<JsonObject>().mapNotNull { item ->
                 val visual = item.firstString("visualPrompt", "visual_prompt")?.trim().orEmpty()
                 if (visual.isEmpty()) return@mapNotNull null
+                val sanitizedVisual = sanitizeRewrittenVisualPrompt(visual, targetModelName, cloudSafetyTier)
                 SlowMotionBeatItem(
-                    scale = item.firstString("scale")?.trim()?.uppercase()
-                        ?.let { runCatching { ShotScale.valueOf(it) }.getOrNull() } ?: fallbackShot.scale,
-                    visualPrompt = visual,
+                    scale = item.firstEnumOrDefault(fallbackShot.scale, ShotScale.entries, "scale"),
+                    visualPrompt = sanitizedVisual,
                     dialogue = item.firstString("dialogue")?.trim().orEmpty(),
                     narration = item.firstString("narration")?.trim().orEmpty(),
                     innerMonologue = item.firstString("innerMonologue", "inner_monologue")?.trim().orEmpty(),
                     emotionMood = item.firstString("emotionMood", "emotion_mood")?.trim().orEmpty()
                         .ifBlank { fallbackShot.emotionMood },
-                    cameraAngle = item.firstString("cameraAngle", "camera_angle")?.trim()?.uppercase()
-                        ?.let { runCatching { ShotCameraAngle.valueOf(it) }.getOrNull() } ?: ShotCameraAngle.EYE_LEVEL,
-                    panelRhythm = item.firstString("panelRhythm", "panel_rhythm")?.trim()?.uppercase()
-                        ?.let { runCatching { WebtoonPanelRhythm.valueOf(it) }.getOrNull() } ?: WebtoonPanelRhythm.STANDARD,
-                    twoShotStaging = item.firstString("twoShotStaging", "two_shot_staging")?.trim()?.uppercase()
-                        ?.let { runCatching { TwoShotStaging.valueOf(it) }.getOrNull() } ?: TwoShotStaging.NONE,
-                    wardrobeState = item.firstString("wardrobeState", "wardrobe_state")?.trim()?.uppercase()
-                        ?.let { runCatching { WardrobeDishevelment.valueOf(it) }.getOrNull() } ?: WardrobeDishevelment.NEAT,
-                    bubbleStyle = item.firstString("bubbleStyle", "bubble_style")?.trim()?.uppercase()
-                        ?.let { runCatching { WebtoonBubbleStyle.valueOf(it) }.getOrNull() } ?: WebtoonBubbleStyle.STANDARD,
+                    cameraAngle = item.firstEnumOrDefault(ShotCameraAngle.EYE_LEVEL, ShotCameraAngle.entries, "cameraAngle", "camera_angle"),
+                    panelRhythm = item.firstEnumOrDefault(WebtoonPanelRhythm.STANDARD, WebtoonPanelRhythm.entries, "panelRhythm", "panel_rhythm"),
+                    twoShotStaging = item.firstEnumOrDefault(TwoShotStaging.NONE, TwoShotStaging.entries, "twoShotStaging", "two_shot_staging"),
+                    wardrobeState = item.firstEnumOrDefault(
+                        fallbackContext?.wardrobeState ?: WardrobeDishevelment.NEAT,
+                        WardrobeDishevelment.entries,
+                        "wardrobeState",
+                        "wardrobe_state"
+                    ),
+                    bubbleStyle = item.firstEnumOrDefault(WebtoonBubbleStyle.STANDARD, WebtoonBubbleStyle.entries, "bubbleStyle", "bubble_style"),
                     sfxText = item.firstString("sfxText", "sfx_text", "sfx")?.trim().orEmpty(),
-                    povMode = item.firstString("povMode", "pov_mode")?.trim()?.uppercase()
-                        ?.let { runCatching { ShotPovMode.valueOf(it) }.getOrNull() } ?: ShotPovMode.NONE
+                    povMode = item.firstEnumOrDefault(
+                        fallbackContext?.povMode ?: ShotPovMode.NONE,
+                        ShotPovMode.entries,
+                        "povMode",
+                        "pov_mode"
+                    ),
+                    microExpression = item.firstEnumOrDefault(
+                        fallbackContext?.microExpression ?: WebtoonMicroExpression.NONE,
+                        WebtoonMicroExpression.entries,
+                        "microExpression",
+                        "micro_expression"
+                    ),
+                    detailInsertFocus = item.firstEnumOrDefault(
+                        fallbackContext?.detailInsertFocus ?: DetailInsertFocus.NONE,
+                        DetailInsertFocus.entries,
+                        "detailInsertFocus",
+                        "detail_insert_focus"
+                    ),
+                    spatialAnchor = item.firstEnumOrDefault(
+                        fallbackContext?.spatialAnchor ?: TwoShotSpatialAnchor.AUTO,
+                        TwoShotSpatialAnchor.entries,
+                        "spatialAnchor",
+                        "spatial_anchor"
+                    ),
+                    heightContrast = item.firstEnumOrDefault(
+                        fallbackContext?.heightContrast ?: TwoShotHeightContrast.AUTO,
+                        TwoShotHeightContrast.entries,
+                        "heightContrast",
+                        "height_contrast"
+                    ),
+                    actionBeat = item.firstEnumOrDefault(
+                        fallbackContext?.actionBeat ?: WebtoonActionBeat.NONE,
+                        WebtoonActionBeat.entries,
+                        "actionBeat",
+                        "action_beat"
+                    ),
+                    eyeLine = item.firstEnumOrDefault(
+                        fallbackContext?.eyeLine ?: WebtoonEyeLine.NONE,
+                        WebtoonEyeLine.entries,
+                        "eyeLine",
+                        "eye_line"
+                    ),
+                    poseTemplateTag = item.firstString("poseTemplateTag", "pose_template_tag")
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: fallbackContext?.poseTemplateTag.orEmpty(),
+                    compositeLayout = item.firstEnumOrDefault(
+                        fallbackContext?.compositeLayout ?: WebtoonCompositeLayout.NONE,
+                        WebtoonCompositeLayout.entries,
+                        "compositeLayout",
+                        "composite_layout"
+                    ),
+                    gutterTransition = item.firstEnumOrDefault(
+                        fallbackContext?.gutterTransition ?: WebtoonGutterTransition.DEFAULT,
+                        WebtoonGutterTransition.entries,
+                        "gutterTransition",
+                        "gutter_transition"
+                    )
                 )
             }.take(5)
             if (parsed.size < 2) {
@@ -716,68 +981,133 @@ class SingleShotAiRewriter(
 
         fun buildLocalSlowMotionFallback(
             shot: StoryboardShot,
-            beatCount: Int = 4
+            beatCount: Int = 4,
+            initialWardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
+            targetModelName: String = "",
+            cloudSafetyTier: WebtoonCloudSafetyTier? = null
         ): SlowMotionExpansionProposal {
             val safeCount = beatCount.coerceIn(3, 5)
             val baseVisual = shot.visualPrompt.trim().ifBlank { "两人近距离对峙的暧昧瞬间" }
+            val stages = WardrobeDishevelment.FULL_UNDRESS_PROGRESSION
+            val startOrd = initialWardrobeState.ordinal
+            fun wardrobeForBeat(step: Int): WardrobeDishevelment =
+                if (startOrd >= WardrobeDishevelment.HEAVY_TENSION.ordinal) {
+                    initialWardrobeState
+                } else {
+                    stages[(startOrd + step).coerceAtMost(WardrobeDishevelment.HEAVY_TENSION.ordinal)]
+                }
+            val breathSfxPool = listOf("屏息…", "唔…", "轻喘…", "嘶…")
+            val breathSfx = breathSfxPool[(shot.shotIndex.coerceAtLeast(0) + startOrd) % breathSfxPool.size]
             val template = listOf(
                 SlowMotionBeatItem(
                     scale = ShotScale.CU,
-                    visualPrompt = "$baseVisual；第一拍定格双方贴近时的眼神交锋，睫毛轻颤，柔光勾勒眼底水光",
+                    visualPrompt = sanitizeRewrittenVisualPrompt(
+                        "$baseVisual；第一拍定格双方贴近时的眼神交锋，睫毛轻颤，柔光勾勒眼底水光",
+                        targetModelName,
+                        cloudSafetyTier
+                    ),
                     dialogue = "",
                     emotionMood = shot.emotionMood.ifBlank { "暧昧凝视" },
                     cameraAngle = ShotCameraAngle.POV,
                     panelRhythm = WebtoonPanelRhythm.COMPACT_BEAT,
-                    wardrobeState = WardrobeDishevelment.NEAT,
-                    povMode = ShotPovMode.FIRST_PERSON_SUBJECTIVE
+                    wardrobeState = wardrobeForBeat(0),
+                    sfxText = "咚…",
+                    povMode = ShotPovMode.FIRST_PERSON_SUBJECTIVE,
+                    microExpression = WebtoonMicroExpression.RESTRAINED_BLUSH
                 ),
                 SlowMotionBeatItem(
                     scale = ShotScale.ECU,
-                    visualPrompt = "$baseVisual；局部微距特写：修长手指缓缓收紧衣领与手腕，指节泛白，衣料轻褶摩擦",
+                    visualPrompt = sanitizeRewrittenVisualPrompt(
+                        "$baseVisual；局部微距特写：修长手指缓缓收紧衣领与手腕，指节泛白，衣料轻褶摩擦",
+                        targetModelName,
+                        cloudSafetyTier
+                    ),
                     dialogue = "",
                     emotionMood = "感官特写",
                     cameraAngle = ShotCameraAngle.DETAIL_INSERT,
                     panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
-                    wardrobeState = WardrobeDishevelment.SLIGHTLY_LOOSE,
-                    sfxText = "沙沙…|扑通"
+                    wardrobeState = wardrobeForBeat(1),
+                    sfxText = "沙沙…|轻蹭",
+                    detailInsertFocus = DetailInsertFocus.HANDS_WRIST_GRIP
                 ),
                 SlowMotionBeatItem(
                     scale = ShotScale.CU,
-                    visualPrompt = "$baseVisual；微表情慢放：呼吸停顿、双颊与耳尖染上自然红晕，唇瓣微启带气音张力",
+                    visualPrompt = sanitizeRewrittenVisualPrompt(
+                        "$baseVisual；微表情慢放：呼吸停顿、双颊与耳尖染上自然红晕，唇瓣微启带气音张力",
+                        targetModelName,
+                        cloudSafetyTier
+                    ),
                     dialogue = shot.dialogue,
                     innerMonologue = shot.narration.takeIf { it.isNotBlank() }.orEmpty(),
                     emotionMood = "呼吸停顿",
                     cameraAngle = ShotCameraAngle.HIGH_ANGLE,
                     panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
-                    wardrobeState = WardrobeDishevelment.DISHEVELED_FLUSHED,
+                    wardrobeState = wardrobeForBeat(2),
                     bubbleStyle = WebtoonBubbleStyle.WHISPER_FLOATING,
-                    sfxText = "哈啊…"
+                    sfxText = breathSfx,
+                    microExpression = if (startOrd >= WardrobeDishevelment.HEAVY_TENSION.ordinal) {
+                        WebtoonMicroExpression.SWEAT_FLUSHED_BREATH
+                    } else {
+                        WebtoonMicroExpression.BITING_LIP_TENSE
+                    }
                 ),
                 SlowMotionBeatItem(
                     scale = ShotScale.MS,
-                    visualPrompt = "$baseVisual；双人空间张力高潮定格，光影明暗对比拉满，情绪与肢体层次清晰",
+                    visualPrompt = sanitizeRewrittenVisualPrompt(
+                        "$baseVisual；双人空间张力高潮定格，光影明暗对比拉满，情绪与肢体层次清晰",
+                        targetModelName,
+                        cloudSafetyTier
+                    ),
                     dialogue = "",
                     emotionMood = "高潮张力",
                     cameraAngle = ShotCameraAngle.LOW_ANGLE,
                     panelRhythm = WebtoonPanelRhythm.FULL_BLEED_HERO,
                     twoShotStaging = if (shot.characterIds.size >= 2) TwoShotStaging.OVER_DOMINANT else TwoShotStaging.NONE,
-                    wardrobeState = WardrobeDishevelment.HEAVY_TENSION
+                    wardrobeState = wardrobeForBeat(3),
+                    sfxText = "扑通|咚—",
+                    microExpression = WebtoonMicroExpression.SWEAT_FLUSHED_BREATH
                 ),
                 SlowMotionBeatItem(
                     scale = ShotScale.CU,
-                    visualPrompt = "$baseVisual；余韵缓释特写，散落碎发与微湿锁骨在逆光中留白，视线久久未移开",
+                    visualPrompt = sanitizeRewrittenVisualPrompt(
+                        "$baseVisual；余韵缓释特写，散落碎发与微湿锁骨在逆光中留白，视线久久未移开",
+                        targetModelName,
+                        cloudSafetyTier
+                    ),
                     dialogue = "",
                     emotionMood = "余韵留白",
                     cameraAngle = ShotCameraAngle.EYE_LEVEL,
                     panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
-                    wardrobeState = WardrobeDishevelment.HEAVY_TENSION,
-                    bubbleStyle = WebtoonBubbleStyle.MONOLOGUE_GRADIENT
+                    wardrobeState = wardrobeForBeat(4),
+                    bubbleStyle = WebtoonBubbleStyle.MONOLOGUE_GRADIENT,
+                    sfxText = "呼…",
+                    microExpression = WebtoonMicroExpression.AFTERGLOW_SOFT
                 )
             )
             return SlowMotionExpansionProposal(
                 beats = template.take(safeCount),
                 rationale = "已按顶通慢放节奏（眼神定格 → 局部细节 → 呼吸微表情 → 张力定格）拆解为 $safeCount 格微镜头。"
             )
+        }
+
+        private fun sanitizeRewrittenVisualPrompt(
+            visualPrompt: String,
+            targetModelName: String,
+            cloudSafetyTier: WebtoonCloudSafetyTier?
+        ): String {
+            if (cloudSafetyTier == null || visualPrompt.isBlank()) return visualPrompt
+            if (!isNaturalLanguageCloudModel(targetModelName)) return visualPrompt
+            return cloudSafetyTier.sanitizeCloudVisualPrompt(visualPrompt)
+        }
+
+        private fun <T : Enum<T>> JsonObject.firstEnumOrDefault(
+            fallback: T,
+            entries: List<T>,
+            vararg keys: String
+        ): T {
+            val raw = firstString(*keys)?.trim()?.uppercase(Locale.ROOT).orEmpty()
+            if (raw.isEmpty()) return fallback
+            return entries.firstOrNull { it.name == raw } ?: fallback
         }
 
         private fun extractJsonObjectPayload(raw: String): String = LlmJsonPayloads.extractJsonObjectPayload(raw)

@@ -3,6 +3,7 @@ package com.huangguo.drama.comic
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import java.io.File
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -25,6 +26,55 @@ object ComicToneHarmonizer {
         val stdG: Float,
         val stdB: Float
     )
+
+    /**
+     * 为同场景色调对齐选择最佳参考格下标（纯函数）：
+     * 优先选择非占位 `READY` 且 `modelOverride` 指向 `gpt-image`/`sunburst` 的分格，
+     * 其次为未显式降级的中性 `READY` 分格，最后才是 `agnes-image`/`flash`；若无 `READY` 格则回退至 [fallbackIndex]。
+     */
+    fun selectBestReferencePanelIndex(
+        panels: List<ComicPanel>,
+        fallbackIndex: Int = 0
+    ): Int {
+        if (panels.isEmpty()) return fallbackIndex
+        var bestIndex = -1
+        var bestScore = Int.MIN_VALUE
+        for (i in panels.indices) {
+            val panel = panels[i]
+            if (panel.status != ComicPanelStatus.READY) continue
+            val override = panel.modelOverride.trim().lowercase(Locale.ROOT)
+            val modelScore = when {
+                override.contains("gpt-image") || override.contains("sunburst") -> 3
+                override.contains("agnes-image") || override.contains("flash") -> 1
+                else -> 2
+            }
+            val score = (if (!panel.isPlaceholder) 10 else 0) + modelScore
+            if (score > bestScore || (score == bestScore && i == fallbackIndex)) {
+                bestScore = score
+                bestIndex = i
+            }
+        }
+        return if (bestIndex >= 0) bestIndex else fallbackIndex
+    }
+
+    private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+        val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    /**
+     * 连续肤色保护权重（0.35f..1.0f）：使用平滑斜坡替代硬二值阈值，避免颈部/肩部边缘出现色带断层。
+     */
+    private fun skinHarmonizeScale(r: Int, g: Int, b: Int): Float {
+        val rb = (r - b).toFloat()
+        val wLum = smoothstep(95f, 135f, r.toFloat())
+        val wRg = smoothstep(0f, 18f, (r - g).toFloat())
+        val wGb = smoothstep(-8f, 16f, (g - b).toFloat())
+        val wRbLow = smoothstep(8f, 28f, rb)
+        val wRbHigh = 1f - smoothstep(125f, 160f, rb)
+        val skinWeight = (wLum * wRg * wGb * wRbLow * wRbHigh).coerceIn(0f, 1f)
+        return 1f - 0.65f * skinWeight
+    }
 
     fun computeStats(pixels: IntArray): ChannelStats? {
         if (pixels.isEmpty()) return null
@@ -105,9 +155,8 @@ object ComicToneHarmonizer {
             val r = (px ushr 16) and 0xFF
             val g = (px ushr 8) and 0xFF
             val b = px and 0xFF
-            // 肤色保护阻尼：与文件路径一致，暖肤色像素减弱 65% 全局迁移避免人脸偏色。
-            val isWarmSkin = r >= 115 && r > g && g >= b && (r - b) in 18..140
-            val pScale = if (isWarmSkin) 0.35f else 1.0f
+            // 连续肤色保护阻尼：平滑减弱暖肤色区域的全局色彩迁移（最高减弱 65%），避免边缘色带断层。
+            val pScale = skinHarmonizeScale(r, g, b)
             val tr = (r - tgt.meanR) * gR + tgt.meanR + sR
             val tg = (g - tgt.meanG) * gG + tgt.meanG + sG
             val tb = (b - tgt.meanB) * gB + tgt.meanB + sB
@@ -228,9 +277,8 @@ object ComicToneHarmonizer {
                     val r = (px ushr 16) and 0xFF
                     val gr = (px ushr 8) and 0xFF
                     val b = px and 0xFF
-                    // 肤色保护阻尼：在暖肤色像素上减弱 65% 全局色彩迁移，防止暗场↔暖场拉平时人脸发黄/偏灰。
-                    val isWarmSkin = r >= 115 && r > gr && gr >= b && (r - b) in 18..140
-                    val pScale = if (isWarmSkin) 0.35f else 1.0f
+                    // 连续肤色保护阻尼：与像素数组路径一致，平滑减弱暖肤色区域全局色彩迁移。
+                    val pScale = skinHarmonizeScale(r, gr, b)
                     val tr = ((r - tgt.meanR) * gR + tgt.meanR + sR)
                     val tg = ((gr - tgt.meanG) * gG + tgt.meanG + sG)
                     val tb = ((b - tgt.meanB) * gB + tgt.meanB + sB)

@@ -10,6 +10,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -100,8 +102,24 @@ private const val MAX_RELATIONSHIP_CARDS = 48
 private const val MAX_PENDING_PROPOSALS = 64
 private const val MAX_ARCHIVED_PROPOSALS = 200
 
-internal fun sanitizeWebtoonRelationshipProjectId(projectId: String): String =
+private fun legacySanitizeWebtoonRelationshipProjectId(projectId: String): String =
     projectId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "default" }
+
+internal fun sanitizeWebtoonRelationshipProjectId(projectId: String): String {
+    val trimmed = projectId.trim().ifBlank { "default" }
+    val cleaned = trimmed.replace(Regex("[^a-zA-Z0-9_-]"), "_").trim('_').take(40).ifBlank { "project" }
+    val hash = MessageDigest.getInstance("SHA-256")
+        .digest(trimmed.toByteArray(Charsets.UTF_8))
+        .take(4)
+        .joinToString("") { byte -> "%02x".format(Locale.US, byte) }
+    return "${cleaned}_$hash"
+}
+
+internal fun legacyRelationshipStateFile(baseDir: File, projectId: String): File {
+    val legacyId = legacySanitizeWebtoonRelationshipProjectId(projectId)
+    val dir = File(baseDir, RELATIONSHIP_DIR)
+    return File(dir, "$legacyId.json")
+}
 
 internal fun relationshipStateFile(baseDir: File, projectId: String): File {
     val safeId = sanitizeWebtoonRelationshipProjectId(projectId)
@@ -112,16 +130,34 @@ internal fun relationshipStateFile(baseDir: File, projectId: String): File {
 internal fun DramaRepository.relationshipStateFile(projectId: String): File =
     relationshipStateFile(primarySidecarStoreDir(), projectId).also { it.parentFile?.mkdirs() }
 
-internal fun readProjectWebtoonScriptState(file: File, projectId: String): ProjectWebtoonScriptState =
-    ProjectSidecarRegistry.withCanonicalPathLock(file) {
-        if (!file.exists()) return@withCanonicalPathLock ProjectWebtoonScriptState(projectId = projectId)
-        try {
-            relationshipJson.decodeFromString<ProjectWebtoonScriptState>(file.readText(Charsets.UTF_8))
-        } catch (err: Exception) {
-            val bak = backupCorruptSidecarFile(file)
-            throw IllegalStateException("跨章关系状态文件损坏（已备份至 ${bak.name}）：${err.message}", err)
-        }
+private fun decodeProjectWebtoonScriptStateFile(file: File): ProjectWebtoonScriptState =
+    try {
+        relationshipJson.decodeFromString<ProjectWebtoonScriptState>(file.readText(Charsets.UTF_8))
+    } catch (err: Exception) {
+        val bak = backupCorruptSidecarFile(file)
+        throw IllegalStateException("跨章关系状态文件损坏（已备份至 ${bak.name}）：${err.message}", err)
     }
+
+internal fun readProjectWebtoonScriptState(file: File, projectId: String): ProjectWebtoonScriptState {
+    val canonicalName = "${sanitizeWebtoonRelationshipProjectId(projectId)}.json"
+    val legacyFile = if (file.name == canonicalName && file.parentFile != null) {
+        File(file.parentFile, "${legacySanitizeWebtoonRelationshipProjectId(projectId)}.json").takeIf { it != file }
+    } else null
+    return ProjectSidecarRegistry.withCanonicalPathLock(file) {
+        if (file.exists()) {
+            return@withCanonicalPathLock decodeProjectWebtoonScriptStateFile(file)
+        }
+        if (legacyFile != null && legacyFile.exists()) {
+            val legacyState = ProjectSidecarRegistry.withCanonicalPathLock(legacyFile) {
+                decodeProjectWebtoonScriptStateFile(legacyFile)
+            }
+            if (legacyState.projectId.isBlank() || legacyState.projectId == projectId) {
+                return@withCanonicalPathLock legacyState
+            }
+        }
+        ProjectWebtoonScriptState(projectId = projectId)
+    }
+}
 
 internal fun writeProjectWebtoonScriptState(file: File, state: ProjectWebtoonScriptState) {
     ProjectSidecarRegistry.withCanonicalPathLock(file) {
@@ -179,6 +215,65 @@ fun formatRelationshipCardsForPrompt(cards: List<WebtoonRelationshipCard>): Stri
             appendLine()
         }
     }.trim()
+}
+
+/**
+ * 将当前同框角色的跨章关系状态卡转译为精简的视觉站位、距离与视线线索，供生图提示词直接消费。
+ */
+fun formatRelationshipVisualDirectives(
+    cards: List<WebtoonRelationshipCard>,
+    activeCharacterNames: Collection<String>
+): String {
+    if (cards.isEmpty() || activeCharacterNames.size < 2) return ""
+    val activeSet = activeCharacterNames
+        .map { it.trim().lowercase(Locale.ROOT) }
+        .filter { it.isNotEmpty() }
+        .toSet()
+    if (activeSet.size < 2) return ""
+    val matched = cards.filter { card ->
+        val nameA = card.characterAName.trim()
+        val nameB = card.characterBName.trim()
+        nameA.isNotEmpty() && nameB.isNotEmpty() &&
+            nameA.lowercase(Locale.ROOT) in activeSet &&
+            nameB.lowercase(Locale.ROOT) in activeSet
+    }
+    if (matched.isEmpty()) return ""
+    return matched.joinToString("\n") { card ->
+        val nameA = card.characterAName.trim()
+        val nameB = card.characterBName.trim()
+        val stageCue = when (card.intimacyStage) {
+            RelationshipIntimacyStage.STRANGERS ->
+                "保持礼貌社交距离（约一臂以上），肢体姿态克制平行，目光短暂试探后自然错开"
+            RelationshipIntimacyStage.TENSE_RIVALRY ->
+                "近中距离对峙站位，肩线绷紧略微倾斜，视线锋利交锋不退让"
+            RelationshipIntimacyStage.AMBIGUOUS_HEAT ->
+                "半步以内暧昧近距，衣袖或指尖将触未触，目光拉丝停顿带微红张力"
+            RelationshipIntimacyStage.BOUNDARY_CROSSED ->
+                "越界贴近距离，明显身体倾靠或轻扣手腕/肩颈，视线低垂锁死对方轮廓"
+            RelationshipIntimacyStage.DEEP_ENTANGLEMENT ->
+                "极近依偎或紧贴构图，碎发与衣褶自然交叠，双眸深沉胶着带强烈情绪羁绊"
+        }
+        val powerCue = when (card.powerDynamic) {
+            RelationshipPowerDynamic.EQUAL ->
+                "${nameA}与${nameB}平视均势构图，身位与镜头占比均衡"
+            RelationshipPowerDynamic.A_DOMINANT ->
+                "${nameA}居高/前倾主导压迫，${nameB}略微后仰或仰视承接，视线由${nameA}向下锁定"
+            RelationshipPowerDynamic.B_DOMINANT ->
+                "${nameB}居高/前倾主导压迫，${nameA}略微后仰或仰视承接，视线由${nameB}向下锁定"
+            RelationshipPowerDynamic.SHIFTING ->
+                "${nameA}与${nameB}呈攻守反转张力，一方反客为主逼近或微拽对方衣领，眼神交错拉扯"
+        }
+        "关系站位(${nameA}×${nameB})：$stageCue；$powerCue。"
+    }
+}
+
+suspend fun DramaRepository.formatRelationshipVisualDirectives(
+    projectId: String,
+    activeCharacterNames: Collection<String>
+): String = withContext(Dispatchers.IO) {
+    if (activeCharacterNames.size < 2) return@withContext ""
+    val state = readProjectWebtoonScriptState(relationshipStateFile(projectId), projectId)
+    com.huangguo.drama.data.formatRelationshipVisualDirectives(state.relationships, activeCharacterNames)
 }
 
 suspend fun DramaRepository.getProjectWebtoonScriptState(projectId: String): ProjectWebtoonScriptState =
