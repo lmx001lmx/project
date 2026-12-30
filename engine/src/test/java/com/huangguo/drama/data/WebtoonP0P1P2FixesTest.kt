@@ -130,7 +130,7 @@ class WebtoonP0P1P2FixesTest {
     @Test
     fun noveltyFidelityAndContinuityIntimateResidueAndComicProofreader_workTogether() {
         val ep = Episode(id = "e1", projectId = "p1", episodeNumber = 1, title = "t", synopsis = "s", sourceNovelText = "她耳尖微红，锁骨带着微汗，被他逼到墙角低喘。")
-        val shot = StoryboardShot(id = "s1", episodeId = "e1", shotIndex = 1, scale = ShotScale.CU, visualPrompt = "暗室逆光壁咚特写，耳尖绯红微汗唇瓣微张")
+        val shot = StoryboardShot(id = "s1", episodeId = "e1", projectId = "p1", shotIndex = 1, scale = ShotScale.CU, visualPrompt = "暗室逆光壁咚特写，耳尖绯红微汗唇瓣微张", dialogue = "")
         val fidelity = NovelFidelityChecker.analyze(ep, listOf(shot), emptyList())
         assertEquals(100, fidelity.visualTranslationPercent)
 

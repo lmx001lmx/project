@@ -120,14 +120,14 @@ object DialogueProofreader {
             StoryboardShot(
                 id = panel.id,
                 episodeId = chapter.id,
+                projectId = chapter.projectId,
                 shotIndex = panel.panelIndex + 1,
                 scale = com.huangguo.drama.domain.model.ShotScale.MS,
                 characterIds = panel.characterNames.mapNotNull { charIdByName[it.trim().lowercase()] },
                 sceneId = panel.sceneName,
                 visualPrompt = panel.visualPrompt,
                 narration = narrationLines,
-                dialogue = dialogueLines,
-                durationSeconds = 3
+                dialogue = dialogueLines
             )
         }
         return proofreadChapter(
