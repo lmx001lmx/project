@@ -158,7 +158,7 @@ object ComicRegionMaskCompositor {
      * 计算经可分离盒式模糊（双遍逼近高斯）羽化后的平滑 Alpha 蒙版 `[0f..1f]`，
      * 消除局部重绘在皮肤渐变、光晕与锁骨处产生的硬切边“贴片感”。
      */
-    internal fun buildFeatheredMaskAlpha(
+    private fun buildFeatheredMaskAlpha(
         mask: PixelSource,
         targetWidth: Int,
         targetHeight: Int,

@@ -1788,6 +1788,10 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             ComicBubbleAnchor.BOTTOM_LEFT -> "左下角留白给对白气泡"
             ComicBubbleAnchor.BOTTOM_CENTER -> "底部居中留白给字幕或旁白"
             ComicBubbleAnchor.BOTTOM_RIGHT -> "右下角留白给对白气泡"
+            ComicBubbleAnchor.GUTTER_TOP -> "格上方留白带悬浮对白"
+            ComicBubbleAnchor.GUTTER_BOTTOM -> "格下方留白带悬浮对白"
+            ComicBubbleAnchor.BORDER_OVERLAP_TOP -> "跨格上边线悬浮对白"
+            ComicBubbleAnchor.BORDER_OVERLAP_BOTTOM -> "跨格下边线悬浮对白"
             ComicBubbleAnchor.CUSTOM -> "避开人物面部主体区域留白"
         }
     }
