@@ -30,12 +30,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,33 +49,77 @@ import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.data.WebtoonPoseTemplate
+import com.huangguo.drama.data.selectShotImageProfile
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal enum class StoryboardReviewQuickFilter(val label: String) {
     ALL("全部"),
     UNRENDERED("未出图"),
     FAILED("失败镜"),
+    MODERATION_FAILED("风控拦截"),
     HAS_CANDIDATES("有候选图"),
     CHAINED_I2I("链式图生图"),
-    CLOSEUP_EMOTION("特写/情绪格")
+    CLOSEUP_EMOTION("特写/情绪格"),
+    MODEL_SUNBURST("Sunburst 模型"),
+    MODEL_FLASH("Flash 模型")
+}
+
+internal const val MODEL_BATCH_SUNBURST_ID = "gpt-image-2.6-sunburst"
+internal const val MODEL_BATCH_FLASH_ID = "agnes-image-2.5-flash"
+internal const val MODEL_BATCH_CUSTOM_ID = "__custom__"
+internal const val MODEL_BATCH_RESET_ID = "__reset_default__"
+
+private val storyboardModerationFailureRegex = Regex(
+    "content[_ -]?(?:policy|filter)|policy[_ -]?violation|safety|moderation|nsfw|sexually\\s+explicit|审核未通过|内容违规|安全策略|敏感内容|风控|色情|低俗|违规|违禁词|涉黄",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun isStoryboardModerationFailure(shot: StoryboardShot): Boolean {
+    if (shot.status != ShotStatus.FAILED) return false
+    val msg = shot.errorMessage
+    return msg.isNotBlank() && storyboardModerationFailureRegex.containsMatchIn(msg)
 }
 
 internal fun filterShotsForReview(
     shots: List<StoryboardShot>,
     quickFilter: StoryboardReviewQuickFilter,
     sceneFilterId: String?,
-    directions: Map<String, ShotImageSettings>
+    directions: Map<String, ShotImageSettings>,
+    modelFilter: String? = null,
+    failureReasonFilter: String? = null
 ): List<StoryboardShot> {
-    val byScene = if (sceneFilterId.isNullOrBlank()) shots else shots.filter { it.sceneId == sceneFilterId }
+    var byScene = if (sceneFilterId.isNullOrBlank()) shots else shots.filter { it.sceneId == sceneFilterId }
+    if (!modelFilter.isNullOrBlank()) {
+        byScene = byScene.filter { shot ->
+            val modelText = shotModelSearchText(shot, directions[shot.id])
+            matchesStoryboardModelFilter(modelText, modelFilter)
+        }
+    }
+    if (!failureReasonFilter.isNullOrBlank()) {
+        byScene = when (failureReasonFilter) {
+            "moderation" -> byScene.filter { isStoryboardModerationFailure(it) }
+            "other" -> byScene.filter {
+                it.status == ShotStatus.FAILED && !isStoryboardModerationFailure(it)
+            }
+            "failed" -> byScene.filter { it.status == ShotStatus.FAILED }
+            else -> byScene
+        }
+    }
     return when (quickFilter) {
         StoryboardReviewQuickFilter.ALL -> byScene
         StoryboardReviewQuickFilter.UNRENDERED -> byScene.filter { it.keyframeLocalPath.isBlank() }
         StoryboardReviewQuickFilter.FAILED -> byScene.filter { it.status == ShotStatus.FAILED }
+        StoryboardReviewQuickFilter.MODERATION_FAILED -> byScene.filter { isStoryboardModerationFailure(it) }
         StoryboardReviewQuickFilter.HAS_CANDIDATES -> byScene.filter {
             directions[it.id]?.keyframeHistory.orEmpty().isNotEmpty()
         }
@@ -85,6 +131,26 @@ internal fun filterShotsForReview(
             it.scale == ShotScale.CU || it.scale == ShotScale.ECU ||
                 rhythm == WebtoonPanelRhythm.LONG_EMOTION || rhythm == WebtoonPanelRhythm.FULL_BLEED_HERO
         }
+        StoryboardReviewQuickFilter.MODEL_SUNBURST -> byScene.filter {
+            matchesStoryboardModelFilter(shotModelSearchText(it, directions[it.id]), "sunburst")
+        }
+        StoryboardReviewQuickFilter.MODEL_FLASH -> byScene.filter {
+            matchesStoryboardModelFilter(shotModelSearchText(it, directions[it.id]), "flash")
+        }
+    }
+}
+
+private fun shotModelSearchText(shot: StoryboardShot, settings: ShotImageSettings?): String {
+    return "${shot.modelName} ${settings?.profileId.orEmpty()}".trim().lowercase()
+}
+
+private fun matchesStoryboardModelFilter(modelText: String, modelFilter: String): Boolean {
+    val target = modelFilter.trim().lowercase()
+    if (target.isEmpty()) return true
+    return when (target) {
+        "sunburst" -> modelText.contains("sunburst") || modelText.contains("gpt-image")
+        "flash" -> modelText.contains("flash") || modelText.contains("agnes")
+        else -> modelText.split(' ', '\t', '\n').any { it == target } || modelText.contains(target)
     }
 }
 
@@ -102,10 +168,15 @@ internal fun StoryboardReviewFilterBar(
     onSelectSceneFilterId: (String?) -> Unit,
     canBatchDirector: Boolean,
     selectedCount: Int,
-    onOpenBatchDirector: () -> Unit
+    onOpenBatchDirector: () -> Unit,
+    activeModelFilter: String? = null,
+    onSelectModelFilter: ((String?) -> Unit)? = null,
+    activeFailureReasonFilter: String? = null,
+    onSelectFailureReasonFilter: ((String?) -> Unit)? = null
 ) {
     val unrenderedCount = remember(shots) { shots.count { it.keyframeLocalPath.isBlank() } }
     val failedCount = remember(shots) { shots.count { it.status == ShotStatus.FAILED } }
+    val moderationFailedCount = remember(shots) { shots.count { isStoryboardModerationFailure(it) } }
     val candidatesCount = remember(shots, directions) {
         shots.count { directions[it.id]?.keyframeHistory.orEmpty().isNotEmpty() }
     }
@@ -118,6 +189,12 @@ internal fun StoryboardReviewFilterBar(
             it.scale == ShotScale.CU || it.scale == ShotScale.ECU ||
                 r == WebtoonPanelRhythm.LONG_EMOTION || r == WebtoonPanelRhythm.FULL_BLEED_HERO
         }
+    }
+    val sunburstCount = remember(shots, directions) {
+        shots.count { matchesStoryboardModelFilter(shotModelSearchText(it, directions[it.id]), "sunburst") }
+    }
+    val flashCount = remember(shots, directions) {
+        shots.count { matchesStoryboardModelFilter(shotModelSearchText(it, directions[it.id]), "flash") }
     }
     val episodeSceneIds = remember(shots) {
         shots.map { it.sceneId }.filter { it.isNotBlank() }.distinct()
@@ -151,6 +228,12 @@ internal fun StoryboardReviewFilterBar(
                     selected = activeQuickFilter == StoryboardReviewQuickFilter.FAILED
                 ) { onSelectQuickFilter(StoryboardReviewQuickFilter.FAILED) }
             }
+            if (moderationFailedCount > 0 || activeQuickFilter == StoryboardReviewQuickFilter.MODERATION_FAILED) {
+                ChipButton(
+                    label = "风控拦截($moderationFailedCount)",
+                    selected = activeQuickFilter == StoryboardReviewQuickFilter.MODERATION_FAILED
+                ) { onSelectQuickFilter(StoryboardReviewQuickFilter.MODERATION_FAILED) }
+            }
             ChipButton(
                 label = "有候选($candidatesCount)",
                 selected = activeQuickFilter == StoryboardReviewQuickFilter.HAS_CANDIDATES
@@ -163,11 +246,98 @@ internal fun StoryboardReviewFilterBar(
                 label = "特写/情绪($closeupCount)",
                 selected = activeQuickFilter == StoryboardReviewQuickFilter.CLOSEUP_EMOTION
             ) { onSelectQuickFilter(StoryboardReviewQuickFilter.CLOSEUP_EMOTION) }
+            if (sunburstCount > 0 || activeQuickFilter == StoryboardReviewQuickFilter.MODEL_SUNBURST) {
+                ChipButton(
+                    label = "Sunburst($sunburstCount)",
+                    selected = activeQuickFilter == StoryboardReviewQuickFilter.MODEL_SUNBURST
+                ) { onSelectQuickFilter(StoryboardReviewQuickFilter.MODEL_SUNBURST) }
+            }
+            if (flashCount > 0 || activeQuickFilter == StoryboardReviewQuickFilter.MODEL_FLASH) {
+                ChipButton(
+                    label = "Flash($flashCount)",
+                    selected = activeQuickFilter == StoryboardReviewQuickFilter.MODEL_FLASH
+                ) { onSelectQuickFilter(StoryboardReviewQuickFilter.MODEL_FLASH) }
+            }
             if (canBatchDirector) {
                 ChipButton(
                     label = if (selectedCount > 0) "同场批量导演($selectedCount)" else "同场批量导演",
                     selected = selectedCount > 0
                 ) { onOpenBatchDirector() }
+            }
+        }
+
+        // 模型与失败原因筛选行：外部传入 onSelectModelFilter / onSelectFailureReasonFilter 时走组合筛选回调；
+        // 未传入（现有外部调用方）时自动映射到 StoryboardReviewQuickFilter 快捷筛选，保证现有页面无需改动即可直接筛选。
+        val modelCallback = onSelectModelFilter
+        val failureCallback = onSelectFailureReasonFilter
+        if (modelCallback != null || failureCallback != null ||
+            activeQuickFilter == StoryboardReviewQuickFilter.MODEL_SUNBURST ||
+            activeQuickFilter == StoryboardReviewQuickFilter.MODEL_FLASH ||
+            activeQuickFilter == StoryboardReviewQuickFilter.MODERATION_FAILED ||
+            sunburstCount > 0 || flashCount > 0 || moderationFailedCount > 0
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("模型：", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                listOf(
+                    null to "全部模型",
+                    "sunburst" to "Sunburst",
+                    "flash" to "Flash"
+                ).forEach { (id, label) ->
+                    val selected = if (modelCallback != null) activeModelFilter == id else when (id) {
+                        "sunburst" -> activeQuickFilter == StoryboardReviewQuickFilter.MODEL_SUNBURST
+                        "flash" -> activeQuickFilter == StoryboardReviewQuickFilter.MODEL_FLASH
+                        else -> activeQuickFilter != StoryboardReviewQuickFilter.MODEL_SUNBURST &&
+                            activeQuickFilter != StoryboardReviewQuickFilter.MODEL_FLASH
+                    }
+                    ChipButton(label = label, selected = selected) {
+                        if (modelCallback != null) {
+                            modelCallback(if (activeModelFilter == id) null else id)
+                        } else {
+                            val target = when (id) {
+                                "sunburst" -> StoryboardReviewQuickFilter.MODEL_SUNBURST
+                                "flash" -> StoryboardReviewQuickFilter.MODEL_FLASH
+                                else -> StoryboardReviewQuickFilter.ALL
+                            }
+                            onSelectQuickFilter(
+                                if (activeQuickFilter == target) StoryboardReviewQuickFilter.ALL else target
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("失败原因：", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                listOf(
+                    null to "不限",
+                    "moderation" to "风控审核",
+                    "other" to "非风控错误",
+                    "failed" to "所有失败"
+                ).forEach { (id, label) ->
+                    val selected = if (failureCallback != null) activeFailureReasonFilter == id else when (id) {
+                        "moderation" -> activeQuickFilter == StoryboardReviewQuickFilter.MODERATION_FAILED
+                        "failed" -> activeQuickFilter == StoryboardReviewQuickFilter.FAILED
+                        else -> false
+                    }
+                    ChipButton(label = label, selected = selected) {
+                        if (failureCallback != null) {
+                            failureCallback(if (activeFailureReasonFilter == id) null else id)
+                        } else {
+                            val target = when (id) {
+                                "moderation" -> StoryboardReviewQuickFilter.MODERATION_FAILED
+                                "failed" -> StoryboardReviewQuickFilter.FAILED
+                                else -> StoryboardReviewQuickFilter.ALL
+                            }
+                            onSelectQuickFilter(
+                                if (activeQuickFilter == target) StoryboardReviewQuickFilter.ALL else target
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -226,8 +396,11 @@ internal fun BatchSceneDirectorDialog(
         applyWardrobeProgression: Boolean,
         includeUndressing: Boolean
     ) -> Unit)? = null,
-    lockedShotIds: Set<String> = emptySet()
+    lockedShotIds: Set<String> = emptySet(),
+    onApplyModelOverride: (suspend (List<String>, String) -> Result<String>)? = null
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val ordered = remember(targetShots) { targetShots.sortedBy { it.shotIndex } }
     val editableShots = remember(ordered, lockedShotIds) { ordered.filter { it.id !in lockedShotIds } }
     val skippedLockedShots = remember(ordered, lockedShotIds) { ordered.filter { it.id in lockedShotIds } }
@@ -250,9 +423,150 @@ internal fun BatchSceneDirectorDialog(
     var copyFromFirst by remember(ordered) { mutableStateOf(false) }
     var selectedLighting by remember { mutableStateOf<WebtoonLightingPreset?>(null) }
     var selectedAspect by remember { mutableStateOf<String?>(null) }
+    var modelOverrideChoice by remember { mutableStateOf<String?>(null) }
+    var customModelOverride by remember { mutableStateOf("") }
+    var modelApplyMessage by remember { mutableStateOf<String?>(null) }
+    var modelApplying by remember { mutableStateOf(false) }
+    var availableModels by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
     var enableChainI2I by remember { mutableStateOf(false) }
     var applyWardrobeStepUp by remember { mutableStateOf(true) }
     var includeUndressing by remember { mutableStateOf(false) }
+
+    // 直接读取模型库 IMAGE 档案列表（id + modelName），避免把 modelName 当 profileId 写入 settings。
+    LaunchedEffect(context, targetShots) {
+        val repo = (context.applicationContext as? com.huangguo.drama.HuangguoApp)?.getRepositoryOrNull() ?: return@LaunchedEffect
+        availableModels = runCatching {
+            withContext(Dispatchers.IO) { repo.configStore.shotImageModels.first() }
+        }.getOrDefault(emptyList()).map { Triple(it.id, it.model, it.name) }
+    }
+
+    fun effectiveModelOverrideValue(): String? = when (modelOverrideChoice) {
+        null -> null
+        MODEL_BATCH_CUSTOM_ID -> customModelOverride.trim().ifBlank { null }
+        MODEL_BATCH_RESET_ID -> ""
+        else -> modelOverrideChoice?.trim()
+    }
+
+    // 批量应用模型覆盖：把所选模型 ID / 模型名解析到具体 IMAGE 档案 ID（ShotImageModel.id），
+    // 再调用公开 selectShotImageProfile 落盘 settings.profileId，真正改变出图路由与计费。
+    suspend fun applyBatchModelOverrideToShots(targetIds: List<String>, overrideModel: String): Result<String> {
+        val trimmedOverride = overrideModel.trim()
+        if (trimmedOverride.isEmpty()) {
+            // 空串代表恢复「跟随默认」：通过 selectShotImageProfile(shot, "") 写入空 profileId。
+            val repo = (context.applicationContext as? com.huangguo.drama.HuangguoApp)?.getRepositoryOrNull()
+                ?: return Result.failure(IllegalStateException("模型服务未就绪"))
+            return withContext(Dispatchers.IO) {
+                var okCount = 0
+                val targetMap = ordered.associateBy { it.id }
+                for (id in targetIds.distinct()) {
+                    val shot = targetMap[id] ?: continue
+                    if (repo.selectShotImageProfile(shot, "").isSuccess) okCount++
+                }
+                Result.success("已恢复 $okCount 镜为跟随全局默认模型")
+            }
+        }
+        val repo = (context.applicationContext as? com.huangguo.drama.HuangguoApp)?.getRepositoryOrNull()
+            ?: return Result.failure(IllegalStateException("模型服务未就绪，无法批量切换模型"))
+        return withContext(Dispatchers.IO) {
+            try {
+                val ids = targetIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                require(ids.isNotEmpty()) { "没有可批量设置模型的分镜" }
+                val models = availableModels.ifEmpty {
+                    runCatching { repo.configStore.shotImageModels.first() }.getOrDefault(emptyList())
+                        .map { Triple(it.id, it.model, it.name) }
+                }
+                val matchedProfileId = models.firstOrNull { it.first == trimmedOverride }?.first
+                    ?: models.firstOrNull { it.second.equals(trimmedOverride, ignoreCase = true) }?.first
+                    ?: models.firstOrNull { it.third.trim() == trimmedOverride }?.first
+                    ?: runCatching {
+                        val base = repo.configStore.getImageConfig()
+                        val resolved = repo.resolveImageConfigForPanelOverride(trimmedOverride, base)
+                        models.firstOrNull { it.second.equals(resolved.modelName, ignoreCase = true) }?.first
+                    }.getOrNull()
+                    ?: trimmedOverride
+
+                var successCount = 0
+                val failures = mutableListOf<String>()
+                val targetShotsById = ordered.associateBy { it.id }
+                for (id in ids) {
+                    val shot = targetShotsById[id] ?: continue
+                    val result = repo.selectShotImageProfile(shot, matchedProfileId)
+                    if (result.isSuccess) {
+                        successCount++
+                    } else {
+                        failures.add("#${shot.shotIndex}(${result.exceptionOrNull()?.message?.take(24).orEmpty()})")
+                    }
+                }
+                if (successCount == 0 && failures.isNotEmpty()) {
+                    error("模型「$trimmedOverride」未能写入：${failures.take(2).joinToString("；")}。请确认模型中心已添加对应 IMAGE 模型。")
+                }
+                Result.success(buildString {
+                    append("已为 $successCount 镜批量指定模型「$trimmedOverride」")
+                    if (failures.isNotEmpty()) append("，跳过 ${failures.size} 镜（${failures.first()}）")
+                })
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                Result.failure(err)
+            }
+        }
+    }
+
+    fun submitBatchDirector() {
+        if (busy || modelApplying || editableShots.isEmpty()) return
+        val overrideModel = effectiveModelOverrideValue()
+        val targetIds = editableShots.map { it.id }
+        val applyLightingAspect = {
+            val undressHandler = onApplyWithUndressing
+            if (undressHandler != null) {
+                undressHandler(
+                    if (copyFromFirst) firstShot?.id else null,
+                    selectedLighting,
+                    selectedAspect,
+                    if (enableChainI2I) true else null,
+                    applyWardrobeStepUp,
+                    applyWardrobeStepUp && includeUndressing
+                )
+            } else {
+                onApply(
+                    if (copyFromFirst) firstShot?.id else null,
+                    selectedLighting,
+                    selectedAspect,
+                    if (enableChainI2I) true else null,
+                    applyWardrobeStepUp
+                )
+            }
+        }
+        if (overrideModel == null) {
+            applyLightingAspect()
+            return
+        }
+        modelApplying = true
+        modelApplyMessage = "正在批量写入模型覆盖…"
+        val externalHandler = onApplyModelOverride
+        scope.launch {
+            val result = try {
+                if (externalHandler != null) {
+                    withContext(Dispatchers.IO) { externalHandler(targetIds, overrideModel) }
+                } else {
+                    applyBatchModelOverrideToShots(targetIds, overrideModel)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                Result.failure(err)
+            }
+            modelApplying = false
+            result.onSuccess { msg ->
+                modelApplyMessage = msg.ifBlank { "已批量设置模型 $overrideModel" }
+                // 模型写入已落盘；继续沿用既有批量导演回调应用光影/画幅/递进（不改动外部签名）。
+                runCatching { applyLightingAspect() }
+                    .onFailure { modelApplyMessage = "模型已写入，但批量导演参数应用失败：${it.message.orEmpty()}" }
+            }.onFailure { err ->
+                modelApplyMessage = "批量模型覆盖失败：${err.message ?: "请检查模型档案配置"}"
+            }
+        }
+    }
 
     val aspectChoices = listOf(
         null to "不改动",
@@ -382,34 +696,73 @@ internal fun BatchSceneDirectorDialog(
                         ) { selectedAspect = value }
                     }
                 }
+
+                Text("批量生图模型覆盖（可选）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ChipButton(label = "不改动", selected = modelOverrideChoice == null, enabled = !modelApplying) {
+                        modelOverrideChoice = null
+                        modelApplyMessage = null
+                    }
+                    ChipButton(label = "跟随全局默认", selected = modelOverrideChoice == MODEL_BATCH_RESET_ID, enabled = !modelApplying) {
+                        modelOverrideChoice = MODEL_BATCH_RESET_ID
+                        modelApplyMessage = null
+                    }
+                    ChipButton(label = "Sunburst", selected = modelOverrideChoice == MODEL_BATCH_SUNBURST_ID, enabled = !modelApplying) {
+                        modelOverrideChoice = MODEL_BATCH_SUNBURST_ID
+                        modelApplyMessage = null
+                    }
+                    ChipButton(label = "Flash", selected = modelOverrideChoice == MODEL_BATCH_FLASH_ID, enabled = !modelApplying) {
+                        modelOverrideChoice = MODEL_BATCH_FLASH_ID
+                        modelApplyMessage = null
+                    }
+                    availableModels.filter { m ->
+                        !m.second.contains("gpt-image-2.6-sunburst", ignoreCase = true) &&
+                            !m.second.contains("agnes-image-2.5-flash", ignoreCase = true)
+                    }.take(6).forEach { m ->
+                        ChipButton(
+                            label = m.third.take(12),
+                            selected = modelOverrideChoice == m.first,
+                            enabled = !modelApplying
+                        ) {
+                            modelOverrideChoice = m.first
+                            modelApplyMessage = null
+                        }
+                    }
+                    ChipButton(label = "自定义模型…", selected = modelOverrideChoice == MODEL_BATCH_CUSTOM_ID, enabled = !modelApplying) {
+                        modelOverrideChoice = MODEL_BATCH_CUSTOM_ID
+                        modelApplyMessage = null
+                    }
+                }
+                if (modelOverrideChoice == MODEL_BATCH_CUSTOM_ID) {
+                    OutlinedTextField(
+                        value = customModelOverride,
+                        onValueChange = { customModelOverride = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("模型 ID / 档案 ID / 模型名") },
+                        placeholder = { Text("例如 gpt-image-2.6-sunburst 或 agnes-image-2.5-flash") },
+                        enabled = !modelApplying
+                    )
+                }
+                modelApplyMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        fontSize = 11.sp,
+                        color = if (msg.startsWith("批量模型覆盖失败") || msg.startsWith("模型已写入")) Color(0xFFFF8A80) else HuangguoColors.MangoGold
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = !busy && editableShots.isNotEmpty(),
-                onClick = {
-                    val undressHandler = onApplyWithUndressing
-                    if (undressHandler != null) {
-                        undressHandler(
-                            if (copyFromFirst) firstShot?.id else null,
-                            selectedLighting,
-                            selectedAspect,
-                            if (enableChainI2I) true else null,
-                            applyWardrobeStepUp,
-                            applyWardrobeStepUp && includeUndressing
-                        )
-                    } else {
-                        onApply(
-                            if (copyFromFirst) firstShot?.id else null,
-                            selectedLighting,
-                            selectedAspect,
-                            if (enableChainI2I) true else null,
-                            applyWardrobeStepUp
-                        )
-                    }
-                }
+                enabled = !busy && !modelApplying && editableShots.isNotEmpty() &&
+                    (modelOverrideChoice != MODEL_BATCH_CUSTOM_ID || customModelOverride.trim().isNotBlank()),
+                onClick = { submitBatchDirector() }
             ) {
-                Text(if (busy) "应用中..." else "批量应用")
+                Text(if (busy || modelApplying) "应用中..." else "批量应用")
             }
         },
         dismissButton = {
@@ -596,16 +949,22 @@ internal fun WebtoonPoseTemplatePickerDialog(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(56.dp)
+                                    .width(52.dp)
+                                    .height(65.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFF1A1920))
-                                    .clickable { previewTemplate = tpl }
+                                    .background(Color(0xFF24232B))
+                                    .clickable { previewTemplate = tpl },
+                                contentAlignment = Alignment.Center
                             ) {
                                 AsyncImage(
                                     model = File(tpl.imagePath),
                                     contentDescription = tpl.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(56.dp)
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .width(52.dp)
+                                        .height(65.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0xFF24232B))
                                 )
                             }
                             Spacer(Modifier.width(10.dp))

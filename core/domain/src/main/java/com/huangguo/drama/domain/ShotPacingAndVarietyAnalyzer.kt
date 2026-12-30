@@ -12,7 +12,8 @@ enum class PacingIssueKind(val label: String) {
     ACTION_BEAT_PHASE_GAP("动作相位断层"),
     MISSING_PRE_PEAK_PAUSE("高潮前缺静音留白"),
     EYELINE_AXIS_JUMP("视线越轴跳切"),
-    WARDROBE_PROGRESSION_REGRESSION("着装阶段倒挂")
+    WARDROBE_PROGRESSION_REGRESSION("着装阶段倒挂"),
+    WEAK_ENDING_HOOK("话末收尾缺少钩子")
 }
 
 /** V2 导演维度节奏体检输入帧（纯领域模型，供工作室与漫画工坊复用）。 */
@@ -30,7 +31,9 @@ data class V2PacingFrame(
     val wardrobeState: String = "",
     val characterKey: String = "",
     val spatialAnchor: String = "",
-    val dominantCharacterName: String = ""
+    val dominantCharacterName: String = "",
+    val narration: String = "",
+    val sfxText: String = ""
 )
 
 data class PacingIssue(
@@ -75,7 +78,38 @@ object ShotPacingAndVarietyAnalyzer {
         "INNERWEAR_HALF_OFF" to 5,
         "FULLY_UNDRESSED_DRAPED" to 6
     )
-    private val RECLOTH_CUE_REGEX = Regex("""穿回|穿上|换上|披上|整理好|扣好|重新穿|拉上拉链|系好""")
+    private val RECLOTH_CUE_REGEX = Regex(
+        """穿回|穿上|换回|换好衣|穿戴整齐|重新穿|套上|披上|重新系好|系好领带|拉好拉链|拉上拉链|整理好|整理衣|扣好"""
+    )
+    private val TIME_OR_RESET_CUE_REGEX = Regex(
+        """次日|第二天|隔天|翌日|翌晨|转天|数小时后|几小时后|一小时后|两小时后|三小时后|几小时过去|沐浴|洗澡|淋浴|泡澡|时间跳跃"""
+    )
+    private val SFX_BURST_REGEX = Regex(
+        """(?:砰|轰|啪|咚|嘭|哐|咔|哗).{0,4}(?:砰|轰|啪|咚|嘭|哐|咔|哗).{0,4}(?:砰|轰|啪|咚|嘭|哐|咔|哗)"""
+    )
+    private val STRONG_ENDING_HOOK_TEXT_REGEX = Regex(
+        """回头|门外|门把手|撞破|别走|停下|反转|真相|秘密|身份|遗嘱|怀孕|背叛|不速之客|枪声|爆炸|尖叫|救命|尸体|怎么是你|不许走"""
+    )
+    private const val ENDING_HOOK_MIN_SHOTS = 8
+
+    private fun isBreathingPanel(p: V2PacingFrame): Boolean {
+        if (p.gutterTransition == WebtoonGutterTransition.SILENT_PAUSE_WHITE ||
+            p.gutterTransition == WebtoonGutterTransition.BREATHING_WHITE ||
+            p.gutterTransition == WebtoonGutterTransition.FADE_TO_DARK ||
+            p.panelRhythm.equals("LONG_EMOTION", ignoreCase = true)
+        ) {
+            return true
+        }
+        if (p.hasDialogue) return false
+        val explicitNarration = p.narration.trim()
+        val explicitSfx = p.sfxText.trim()
+        if (explicitNarration.isNotEmpty() || explicitSfx.isNotEmpty()) {
+            return explicitNarration.length <= 35 && explicitSfx.length <= 8
+        }
+        // 未单独提供 narration/sfxText 字段时保守回退 textCue：允许纯画面描写或极短拟声，排除拟声词轰炸与长台词。
+        val cue = p.textCue.trim()
+        return cue.length <= 60 && !SFX_BURST_REGEX.containsMatchIn(cue)
+    }
 
     private data class Framing(val shotIndex: Int, val scale: String?)
 
@@ -135,13 +169,7 @@ object ShotPacingAndVarietyAnalyzer {
                 cur.panelRhythm.equals("FULL_BLEED_HERO", ignoreCase = true)
             if (!isPeakFrame || i == 0) continue
             val window = sorted.subList((i - 2).coerceAtLeast(0), i)
-            val hasBreathing = window.any { p ->
-                !p.hasDialogue ||
-                    p.gutterTransition == WebtoonGutterTransition.SILENT_PAUSE_WHITE ||
-                    p.gutterTransition == WebtoonGutterTransition.BREATHING_WHITE ||
-                    p.gutterTransition == WebtoonGutterTransition.FADE_TO_DARK ||
-                    p.panelRhythm.equals("LONG_EMOTION", ignoreCase = true)
-            }
+            val hasBreathing = window.any(::isBreathingPanel)
             if (!hasBreathing) missingPauseIndexes += cur.shotIndex
         }
         if (missingPauseIndexes.isNotEmpty()) {
@@ -205,26 +233,78 @@ object ShotPacingAndVarietyAnalyzer {
             )
         }
 
-        // 4) 同场戏 7 阶着装进度倒挂检查
+        // 4) 同场戏 7 阶着装进度倒挂检查（优先按角色独立追踪；未标注角色或新出场角色回退到同场连续剧情基线）
         val wardrobeRegressIndexes = mutableListOf<Int>()
-        val maxRankByScene = mutableMapOf<String, Pair<Int, Int>>() // sceneKey -> (maxRank, shotIndex)
+        val maxRankByScene = mutableMapOf<String, Pair<Int, Int>>() // sceneKey -> 同场最近进度 (maxRank, shotIndex)
+        val maxRankByChar = mutableMapOf<String, Pair<Int, Int>>() // "$sceneKey|$characterKey" -> (maxRank, shotIndex)
         for (cur in sorted) {
-            val rank = WARDROBE_RANK[cur.wardrobeState.trim().uppercase()] ?: continue
             val sKey = cur.sceneKey.trim().ifBlank { "__default__" }
-            val prev = maxRankByScene[sKey]
-            if (prev != null && rank < prev.first && !RECLOTH_CUE_REGEX.containsMatchIn(cur.textCue)) {
+            val charKey = cur.characterKey.trim()
+            val text = cur.textCue
+            if (TIME_OR_RESET_CUE_REGEX.containsMatchIn(text)) {
+                // 时间跳跃/次日/沐浴等明确重置：清空该场戏历史着装进度基线
+                maxRankByScene.remove(sKey)
+                maxRankByChar.keys.removeAll { it.startsWith("$sKey|") }
+            }
+            val rank = WARDROBE_RANK[cur.wardrobeState.trim().uppercase()] ?: continue
+            val isRecloth = RECLOTH_CUE_REGEX.containsMatchIn(text)
+            val charSlotKey = "$sKey|$charKey"
+            val charPrev = if (charKey.isNotBlank()) maxRankByChar[charSlotKey] else null
+            val prev = charPrev ?: maxRankByScene[sKey]
+            if (prev != null && rank < prev.first && !isRecloth) {
                 wardrobeRegressIndexes += cur.shotIndex
-            } else if (prev == null || rank > prev.first || RECLOTH_CUE_REGEX.containsMatchIn(cur.textCue)) {
-                maxRankByScene[sKey] = rank to cur.shotIndex
+                // 仅更新该角色的后续基线，避免同一角色回退后持续连环误报；同场基线保持历史最高进度。
+                if (charKey.isNotBlank()) {
+                    maxRankByChar[charSlotKey] = rank to cur.shotIndex
+                }
+            } else {
+                if (charPrev == null || rank > charPrev.first || isRecloth) {
+                    if (charKey.isNotBlank()) maxRankByChar[charSlotKey] = rank to cur.shotIndex
+                }
+                val scenePrev = maxRankByScene[sKey]
+                if (scenePrev == null || rank > scenePrev.first || isRecloth) {
+                    maxRankByScene[sKey] = rank to cur.shotIndex
+                }
             }
         }
         if (wardrobeRegressIndexes.isNotEmpty()) {
             v2Issues += PacingIssue(
                 kind = PacingIssueKind.WARDROBE_PROGRESSION_REGRESSION,
                 affectedShotIndexes = wardrobeRegressIndexes,
-                message = "同场戏 7 阶着装状态出现无故回退/穿回（未检测到穿衣/整理剧情线索）",
-                suggestion = "检查并对齐同场戏着装递进阶梯，或补充明确的穿衣/整理过渡描写"
+                message = "同场戏 7 阶着装状态出现无故回退/穿回（未检测到穿衣/整理或时间跳跃线索）",
+                suggestion = "按角色对齐同场戏着装递进阶梯，或为换装补充明确的穿衣/沐浴/时间跳跃过渡描写"
             )
+        }
+
+        // 5) 话末收尾钩子检查（与 WebtoonRhythmAuditor WEAK_ENDING_HOOK 对齐）：
+        //    普通平视标准格尾镜即便带「？/！/…」标点也不豁免，需有视觉张力格或强剧情悬念钩子。
+        if (sorted.size >= ENDING_HOOK_MIN_SHOTS) {
+            val tailTwo = sorted.takeLast(2)
+            val hasVisualTailHook = tailTwo.any { p ->
+                val angle = p.cameraAngle.trim().lowercase()
+                val isPovOrDetail = "pov" in angle || "主观" in angle || "局部特写" in angle ||
+                    "detail_insert" in angle || "detail insert" in angle ||
+                    p.scale.equals("ECU", ignoreCase = true)
+                p.panelRhythm.equals("FULL_BLEED_HERO", ignoreCase = true) ||
+                    p.panelRhythm.equals("LONG_EMOTION", ignoreCase = true) ||
+                    (p.gutterTransition != WebtoonGutterTransition.DEFAULT &&
+                        p.gutterTransition != WebtoonGutterTransition.COMPACT) ||
+                    p.actionBeat == WebtoonActionBeat.PEAK ||
+                    isPovOrDetail ||
+                    (p.spatialAnchor.trim().startsWith("DOMINANT_", ignoreCase = true))
+            }
+            val hasStrongTextHook = tailTwo.any { p ->
+                STRONG_ENDING_HOOK_TEXT_REGEX.containsMatchIn("${p.textCue} ${p.narration}")
+            }
+            if (!hasVisualTailHook && !hasStrongTextHook) {
+                val tailIndexes = tailTwo.map { it.shotIndex }
+                v2Issues += PacingIssue(
+                    kind = PacingIssueKind.WEAK_ENDING_HOOK,
+                    affectedShotIndexes = listOf(tailIndexes.last()),
+                    message = "话末最后 2 格（#${tailIndexes.first()}–#${tailIndexes.last()}）为常规收尾，缺少大格/局部或主观张力画面与强悬念钩子",
+                    suggestion = "建议末格采用 FULL_BLEED_HERO / 局部或主观特写 / 强悬念转场，或补充门外撞破、回头反转等强剧情钩子"
+                )
+            }
         }
 
         val allIssues = base.issues + v2Issues
@@ -288,6 +368,22 @@ object ShotPacingAndVarietyAnalyzer {
                     suggestion = "至少使用 2-3 种景别构图丰富画面层次"
                 )
             )
+        } else if (shots.size >= 8) {
+            // 非 100% 但单景别占比 >= 70% 且可识别景别样本 >= 8 时同样提示景别层次单一
+            val knownScales = shots.mapNotNull { it.scale }
+            if (knownScales.size >= 8) {
+                val dominant = knownScales.groupingBy { it }.eachCount().maxByOrNull { it.value }
+                if (dominant != null && dominant.value.toDouble() / knownScales.size >= 0.7) {
+                    issues.add(
+                        PacingIssue(
+                            kind = PacingIssueKind.LOW_SCALE_VARIETY,
+                            affectedShotIndexes = shots.filter { it.scale == dominant.key }.map { it.shotIndex },
+                            message = "单一景别（${dominant.key}）占比达 ${(dominant.value * 100) / knownScales.size}%（≥70%），景别层次单一",
+                            suggestion = "增加特写、近景或全景切换，避免长段仅依赖单一景别"
+                        )
+                    )
+                }
+            }
         }
         val score = (100 - issues.size * 20).coerceIn(20, 100)
         return ShotPacingReport(

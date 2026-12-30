@@ -114,8 +114,8 @@ class WebtoonWave4FixesTest {
     }
 
     @Test
-    fun agentComicTools_keepsElevenTools_andExposesDirectorAndRepairActions() {
-        assertEquals(11, NovelAgentComicTools.TOOL_NAMES.size)
+    fun agentComicTools_exposesTwelveTools_andExposesDirectorAndRepairActions() {
+        assertEquals(12, NovelAgentComicTools.TOOL_NAMES.size)
         val spec = NovelAgentComicTools.toolSpecs()
             .first { it.name == NovelAgentComicTools.TOOL_EDIT_COMIC_STRUCTURE }
         assertTrue(spec.parametersSchemaJson.contains("update_panel_director"))

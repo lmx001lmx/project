@@ -1,6 +1,8 @@
 package com.huangguo.drama.ui.comic
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,24 +35,34 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -63,13 +75,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicChapterSummary
 import com.huangguo.drama.comic.ComicGenerationPipeline
+import com.huangguo.drama.comic.ComicPageRenderStyle
+import com.huangguo.drama.comic.ComicPageRenderer
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelStatus
 import com.huangguo.drama.comic.ComicQualityStatus
+import com.huangguo.drama.comic.ComicTonePostProcess
+import com.huangguo.drama.comic.ComicTypographyConfig
+import com.huangguo.drama.comic.withComicCancellation
 import com.huangguo.drama.ui.theme.HuangguoColors
 import com.huangguo.drama.comic.needsVisionReview
+import java.io.File
 
 @Composable
 internal fun WebtoonStripReaderView(
@@ -94,7 +113,14 @@ internal fun WebtoonStripReaderView(
     onReviewPanel: (String) -> Unit,
     onRenderMissingPanels: () -> Unit,
     onRegeneratePanel: (String, String?) -> Unit,
-    hookEnding: String = ""
+    hookEnding: String = "",
+    gutterScale: Float = 1f,
+    seamlessPreview: Boolean? = null,
+    artStyle: ComicArtStyle? = null,
+    chapterPostProcess: ComicTonePostProcess? = null,
+    fullPagePanelIds: Set<String> = emptySet(),
+    typography: ComicTypographyConfig? = null,
+    postProcessPreviewEnabled: Boolean = true
 ) {
     if (panels.isEmpty()) {
         Box(
@@ -142,6 +168,11 @@ internal fun WebtoonStripReaderView(
     val listState = rememberLazyListState(firstIndex + bannerOffset, initialOffset)
     val zoom = remember(chapterId) { ComicZoomState() }
     val scope = rememberCoroutineScope()
+    var internalSeamless by rememberSaveable(chapterId) { mutableStateOf(false) }
+    var gutterScaleOverride by remember(chapterId, gutterScale) { mutableFloatStateOf(gutterScale.coerceIn(0f, 3f)) }
+    var showGutterControls by remember(chapterId) { mutableStateOf(false) }
+    val effectiveSeamless = seamlessPreview ?: internalSeamless
+    val effectiveGutterScale = gutterScaleOverride
     val reportProgress by androidx.compose.runtime.rememberUpdatedState(onActivePageChanged)
     LaunchedEffect(chapterId, initialPanelIndex) {
         if (initialPanelIndex != null) listState.scrollToItem(firstIndex + bannerOffset)
@@ -226,6 +257,61 @@ internal fun WebtoonStripReaderView(
             }
         }
 
+        // 轻量阅读预览控制条：无缝紧贴切换 + 格间距滑块（rememberSaveable 记忆无缝开关）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (effectiveSeamless) "无缝紧贴：开" else "无缝紧贴：关",
+                color = if (effectiveSeamless) Color.White else HuangguoColors.MangoGold,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (effectiveSeamless) HuangguoColors.MangoGold else HuangguoColors.SandContainer)
+                    .clickable { internalSeamless = !internalSeamless }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+            Spacer(modifier = Modifier.size(8.dp))
+            Text(
+                text = "格间距 ${String.format(java.util.Locale.US, "%.1fx", effectiveGutterScale)}",
+                color = HuangguoColors.MangoGold,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(HuangguoColors.SandContainer)
+                    .clickable { showGutterControls = !showGutterControls }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
+        if (showGutterControls) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Slider(
+                    value = effectiveGutterScale,
+                    onValueChange = { gutterScaleOverride = it.coerceIn(0f, 3f) },
+                    valueRange = 0f..3f,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "重置",
+                    color = HuangguoColors.MangoGold,
+                    fontSize = 11.sp,
+                    modifier = Modifier.clickable { gutterScaleOverride = 1f }.padding(6.dp)
+                )
+            }
+        }
+
         LazyColumn(
             state = listState,
             userScrollEnabled = !zoom.isZoomed,
@@ -238,7 +324,7 @@ internal fun WebtoonStripReaderView(
                     translationX = zoom.pan.x
                     translationY = zoom.pan.y
                 },
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 28.dp),
+            contentPadding = if (effectiveSeamless) PaddingValues(0.dp) else PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             if (missingCount > 0) {
@@ -327,20 +413,26 @@ internal fun WebtoonStripReaderView(
                     onRegenerateSingle = { onRegeneratePanel(panel.id, null) },
                     onRepairWithSuggestion = { repairPrompt ->
                         onRegeneratePanel(panel.id, repairPrompt)
-                    }
+                    },
+                    seamless = effectiveSeamless,
+                    artStyle = artStyle,
+                    chapterPostProcess = chapterPostProcess,
+                    fullPage = panel.id in fullPagePanelIds,
+                    postProcessPreviewEnabled = postProcessPreviewEnabled,
+                    typography = typography
                 )
-                if (idx < orderedPanels.lastIndex) {
+                if (idx < orderedPanels.lastIndex && !effectiveSeamless) {
                     val nextPanel = orderedPanels[idx + 1]
                     val gutterBubbles = buildList {
                         addAll(panel.bubbles.filter { it.placementZone == com.huangguo.drama.comic.ComicBubblePlacementZone.GUTTER_BELOW && it.text.isNotBlank() })
                         addAll(nextPanel.bubbles.filter { it.placementZone == com.huangguo.drama.comic.ComicBubblePlacementZone.GUTTER_ABOVE && it.text.isNotBlank() })
                     }
                     val transition = panel.gutterTransition
-                    val baseGapDp = if (transition != null && transition != com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT) {
+                    val baseGapDp = (if (transition != null && transition != com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT) {
                         (20f * transition.heightMultiplier * panel.gutterHeightMultiplier.coerceIn(0.3f, 4f)).coerceIn(8f, 180f)
                     } else {
                         (12f * panel.gutterHeightMultiplier.coerceIn(0.3f, 4f)).coerceIn(4f, 120f)
-                    }
+                    } * effectiveGutterScale).coerceIn(0f, 480f)
                     val hasSpecialBand = transition != null && transition != com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT
                     if (hasSpecialBand || gutterBubbles.isNotEmpty()) {
                         val bandMod = if (hasSpecialBand) {
@@ -448,7 +540,13 @@ private fun WebtoonPanelCard(
     onReview: () -> Unit,
     onRenderMissingPanels: () -> Unit,
     onRegenerateSingle: () -> Unit,
-    onRepairWithSuggestion: (String) -> Unit = {}
+    onRepairWithSuggestion: (String) -> Unit = {},
+    seamless: Boolean = false,
+    artStyle: ComicArtStyle? = null,
+    chapterPostProcess: ComicTonePostProcess? = null,
+    fullPage: Boolean = false,
+    postProcessPreviewEnabled: Boolean = true,
+    typography: ComicTypographyConfig? = null
 ) {
     val context = LocalContext.current
     val imagePath = panel.imagePath
@@ -458,13 +556,59 @@ private fun WebtoonPanelCard(
         val h = panel.aspect.heightRatio.coerceAtLeast(1f)
         (w / h).coerceIn(0.45f, 2.2f)
     }
+    val resolvedPost = remember(panel, chapterPostProcess) { panel.resolvedPostProcess(chapterPostProcess) }
+    val resolvedEffects = remember(panel, artStyle, fullPage) { panel.resolvedEffects(artStyle, fullPage) }
+    val needPostProcessPreview = postProcessPreviewEnabled &&
+        (resolvedPost != null || resolvedEffects.speedLines || resolvedEffects.focusLines || resolvedEffects.screentone)
+    val localPreviewPath = remember(imagePath) {
+        imagePath.trim().takeIf { p ->
+            p.isNotBlank() &&
+                !p.startsWith("http://", ignoreCase = true) &&
+                !p.startsWith("https://", ignoreCase = true) &&
+                !p.startsWith("content://", ignoreCase = true)
+        }?.removePrefix("file://")
+    }
+    val previewWidthPx = 720
+    val renderStyle = remember(typography) { ComicPageRenderStyle.fromTypography(typography) }
+    val previewBitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        panel.id, panel.imagePath, panel.revision, resolvedPost, resolvedEffects, artStyle, fullPage,
+        needPostProcessPreview, localPreviewPath, previewWidthPx, renderStyle
+    ) {
+        if (!needPostProcessPreview || localPreviewPath == null) {
+            value = null
+            return@produceState
+        }
+        val post = resolvedPost
+        val effects = resolvedEffects
+        value = WebtoonPostProcessPreviewCache.getOrRender(
+            key = buildString {
+                append(panel.id).append('|').append(panel.revision).append('|').append(localPreviewPath)
+                append('|').append(File(localPreviewPath).lastModified())
+                append('|').append(post).append('|').append(effects)
+                append('|').append(artStyle).append('|').append(fullPage)
+                append('|').append(renderStyle)
+            }
+        ) {
+            renderWebtoonPanelPreviewBitmap(
+                imagePath = localPreviewPath,
+                panel = panel.copy(effects = effects, bubbles = emptyList()),
+                targetWidth = previewWidthPx,
+                postProcess = post,
+                artStyle = artStyle,
+                style = renderStyle,
+                fullPage = fullPage
+            )
+        }
+    }
 
+    val cardShape = if (seamless) RoundedCornerShape(0.dp) else RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .then(if (seamless) Modifier else Modifier.clip(cardShape))
             .background(HuangguoColors.SurfaceCard)
-            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+            .then(if (seamless) Modifier else Modifier.border(1.dp, HuangguoColors.BorderSubtle, cardShape))
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -486,25 +630,50 @@ private fun WebtoonPanelCard(
             val containerHeight = maxHeight
 
             if (imagePath.isNotBlank()) {
-                val model = remember(imagePath, panel.revision) {
-                    resolveComicImageModel(imagePath)
+                val renderedPreview = previewBitmap
+                if (renderedPreview != null) {
+                    Image(
+                        bitmap = renderedPreview,
+                        contentDescription = "第${panel.panelIndex + 1}格漫画",
+                        contentScale = if (fullPage || panel.preservesOriginal) ContentScale.Fit else ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    val model = remember(imagePath, panel.revision) {
+                        resolveComicImageModel(imagePath)
+                    }
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(model)
+                            .memoryCacheKey("${panel.id}_r${panel.revision}_$imagePath")
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = "第${panel.panelIndex + 1}格漫画",
+                        contentScale = if (fullPage || panel.preservesOriginal) ContentScale.Fit else ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(model)
-                        .memoryCacheKey("${panel.id}_r${panel.revision}_$imagePath")
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = "第${panel.panelIndex + 1}格漫画",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
             } else {
                 WarmPaperPanelPlaceholder(
                     panel = panel,
                     isBusy = isBusy,
                     onRenderAll = onRenderMissingPanels,
                     onRenderSingle = onRegenerateSingle
+                )
+            }
+
+            // 后处理实时预览角标
+            if (previewBitmap != null && needPostProcessPreview) {
+                Text(
+                    text = "后处理预览",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 8.dp, top = 36.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
                 )
             }
 
@@ -609,6 +778,7 @@ private fun WebtoonPanelCard(
             }
         }
 
+        if (!seamless) {
         // 底部轻信息条（镜头 / 气泡数量 / 点击编辑提示）
         Row(
             modifier = Modifier
@@ -656,8 +826,73 @@ private fun WebtoonPanelCard(
                 )
             }
         }
+        }
     }
 }
+
+/**
+ * 阅读器后处理预览有界缓存 + 串行渲染互斥锁：
+ * - 最多保留 8 张预览图引用（约 25MB 上限），超出后从 LRU 移除引用交由 GC 回收；
+ *   不主动 recycle 仍可能被 Compose 当前帧引用的 Bitmap，避免绘制时报 recycled bitmap 崩溃。
+ * - 全局 Mutex 保证同一时刻只做 1 张后处理合成，避免并发解码大图峰值内存叠加。
+ */
+private object WebtoonPostProcessPreviewCache {
+    private const val MAX_ENTRIES = 8
+    private val lock = Any()
+    private val mutex = Mutex()
+    private val cache = object : LinkedHashMap<String, ImageBitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean {
+            return size > MAX_ENTRIES
+        }
+    }
+
+    suspend fun getOrRender(key: String, render: suspend () -> Bitmap?): ImageBitmap? {
+        synchronized(lock) { cache[key]?.let { return it } }
+        return mutex.withLock {
+            synchronized(lock) { cache[key]?.let { return@withLock it } }
+            val bitmap = render() ?: return@withLock null
+            if (bitmap.isRecycled) return@withLock null
+            val imageBitmap = bitmap.asImageBitmap()
+            synchronized(lock) {
+                cache.put(key, imageBitmap)
+            }
+            imageBitmap
+        }
+    }
+}
+
+/**
+ * 复用导出渲染器 [com.huangguo.drama.comic.ComicPageRenderer.renderPanelWithBubbles] 的渲染管线：
+ * 内部包含 `resolvedPostProcess`（`ComicToneProcessor.applyInPlace`：灰阶/点缀色/对比度/黑白场/暗角/底端渐暗/颗粒/暖光 Bloom）
+ * 以及漫画特效（`effects`：速度线 / 集中线 / 网点纸）、遮挡层与矢量边框；上层再叠 BubblePreviewOverlay 保持气泡实时交互。
+ */
+private suspend fun renderWebtoonPanelPreviewBitmap(
+    imagePath: String,
+    panel: ComicPanel,
+    targetWidth: Int,
+    postProcess: ComicTonePostProcess?,
+    artStyle: ComicArtStyle?,
+    style: ComicPageRenderStyle,
+    fullPage: Boolean
+): Bitmap? = withContext(Dispatchers.Default) {
+    val file = File(imagePath)
+    if (!file.isFile || !file.canRead()) return@withContext null
+    withComicCancellation {
+        runCatching {
+            ComicPageRenderer().renderPanelWithBubbles(
+                panel = panel.copy(imagePath = file.absolutePath),
+                targetWidth = targetWidth,
+                monochrome = artStyle?.isMonochrome == true,
+                artStyle = artStyle,
+                verticalText = false,
+                style = style,
+                fullPage = fullPage,
+                chapterPostProcess = postProcess
+            )
+        }.getOrNull()
+    }
+}
+
 @Composable
 private fun WarmPaperPanelPlaceholder(
     panel: ComicPanel,

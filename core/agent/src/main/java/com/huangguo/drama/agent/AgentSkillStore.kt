@@ -17,7 +17,8 @@ data class AgentSkill(
     val enabled: Boolean = true,
     val builtIn: Boolean = false,
     val updatedAtMs: Long = 0L,
-    val tags: List<String> = emptyList()
+    val tags: List<String> = emptyList(),
+    val builtinVersion: Int = 0
 )
 
 /**
@@ -106,6 +107,7 @@ class AgentSkillStore(
             }
             val resolvedTags = tags?.let { sanitizeTags(it) }
                 ?: runCatching { readSkillFileLocked(name, skillFile).tags }.getOrDefault(emptyList())
+            val resolvedBuiltinVersion = runCatching { readSkillFileLocked(name, skillFile).builtinVersion }.getOrDefault(0)
 
             val skill = AgentSkill(
                 name = name,
@@ -115,7 +117,8 @@ class AgentSkillStore(
                 enabled = enabled,
                 builtIn = name in BUILT_IN_SKILL_MAP,
                 updatedAtMs = System.currentTimeMillis(),
-                tags = resolvedTags
+                tags = resolvedTags,
+                builtinVersion = resolvedBuiltinVersion
             )
             writeSkillFileAtomicallyLocked(skillFile, skill)
             val diskTs = skillFile.lastModified().takeIf { it > 0L } ?: skill.updatedAtMs
@@ -182,7 +185,10 @@ class AgentSkillStore(
             val skillFile = resolveSkillFileLocked(name)
                 ?: throw IllegalArgumentException("非法的技能路径：$name")
 
-            val restored = defaultSkill.copy(updatedAtMs = System.currentTimeMillis())
+            val restored = defaultSkill.copy(
+                builtinVersion = BUILT_IN_SKILL_VERSION,
+                updatedAtMs = System.currentTimeMillis()
+            )
             writeSkillFileAtomicallyLocked(skillFile, restored)
             val diskTs = skillFile.lastModified().takeIf { it > 0L } ?: restored.updatedAtMs
             restored.copy(updatedAtMs = diskTs)
@@ -252,11 +258,35 @@ class AgentSkillStore(
             if (!skillFile.isFile) {
                 writeSkillFileAtomicallyLocked(
                     skillFile,
-                    builtIn.copy(updatedAtMs = System.currentTimeMillis())
+                    builtIn.copy(builtinVersion = BUILT_IN_SKILL_VERSION, updatedAtMs = System.currentTimeMillis())
                 )
+                continue
             }
+            val existing = runCatching { readSkillFileLocked(builtIn.name, skillFile) }.getOrNull() ?: continue
+            if (existing.builtinVersion >= BUILT_IN_SKILL_VERSION) continue
+            if (!isUnmodifiedLegacyBuiltIn(existing)) continue
+            // Upgrade untouched legacy built-ins in place while preserving the user's enabled/disabled choice.
+            val upgraded = builtIn.copy(
+                enabled = existing.enabled,
+                builtinVersion = BUILT_IN_SKILL_VERSION,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            writeSkillFileAtomicallyLocked(skillFile, upgraded)
         }
         initialized = true
+    }
+
+    private fun isUnmodifiedLegacyBuiltIn(existing: AgentSkill): Boolean {
+        if (!existing.builtIn || existing.name !in BUILT_IN_SKILL_MAP) return false
+        if (existing.title == BUILT_IN_SKILL_MAP[existing.name]?.title &&
+            existing.description == BUILT_IN_SKILL_MAP[existing.name]?.description &&
+            existing.body.trim() == BUILT_IN_SKILL_MAP[existing.name]?.body?.trim()) {
+            return true
+        }
+        val legacy = LEGACY_V1_BUILTIN_SKILLS[existing.name] ?: return false
+        return existing.title == legacy.title &&
+            existing.description == legacy.description &&
+            existing.body.trim() == legacy.body.trim()
     }
 
     private fun resolveSkillDirLocked(name: String): File? {
@@ -329,6 +359,9 @@ class AgentSkillStore(
         append("title: ").append(encodeYamlScalar(skill.title)).append('\n')
         append("description: ").append(encodeYamlScalar(skill.description)).append('\n')
         append("enabled: ").append(skill.enabled).append('\n')
+        if (skill.builtIn || skill.builtinVersion > 0) {
+            append("builtin_version: ").append(skill.builtinVersion).append('\n')
+        }
         if (skill.tags.isNotEmpty()) {
             append("tags: ").append(encodeYamlTagList(skill.tags)).append('\n')
         }
@@ -345,6 +378,7 @@ class AgentSkillStore(
         var parsedTitle = fallbackName
         var parsedDescription = ""
         var parsedEnabled = true
+        var parsedBuiltinVersion = 0
         var parsedTags: List<String> = emptyList()
         var body = normalized.trim()
 
@@ -379,6 +413,9 @@ class AgentSkillStore(
                         "enabled" -> {
                             parsedEnabled = parseYamlBoolean(decodeYamlScalar(rawVal), defaultValue = true)
                         }
+                        "builtin_version" -> {
+                            parsedBuiltinVersion = decodeYamlScalar(rawVal).trim().toIntOrNull() ?: 0
+                        }
                         "tags" -> {
                             parsedTags = parseYamlTagList(rawVal)
                         }
@@ -396,7 +433,8 @@ class AgentSkillStore(
             enabled = parsedEnabled,
             builtIn = fallbackName in BUILT_IN_SKILL_MAP,
             updatedAtMs = 0L,
-            tags = parsedTags
+            tags = parsedTags,
+            builtinVersion = if (fallbackName in BUILT_IN_SKILL_MAP) parsedBuiltinVersion else 0
         )
     }
 
@@ -521,6 +559,10 @@ class AgentSkillStore(
 
         const val SKILL_NOVEL_TO_COMIC_PIPELINE = "novel-to-comic-pipeline"
         const val SKILL_CHARACTER_CONSISTENCY_AUDIT = "character-consistency-audit"
+        const val SKILL_DUAL_MODEL_ROUTING = "dual-model-routing-inpaint"
+        const val SKILL_CLOUD_SAFETY_TRANSLATION = "cloud-safety-translation"
+
+        const val BUILT_IN_SKILL_VERSION = 2
 
         private val DEPRECATED_CINEMA_SKILLS = setOf(
             "novel-to-cinema-pipeline",
@@ -532,7 +574,9 @@ class AgentSkillStore(
 
         private val BUILT_IN_SKILL_ORDER = listOf(
             SKILL_NOVEL_TO_COMIC_PIPELINE,
-            SKILL_CHARACTER_CONSISTENCY_AUDIT
+            SKILL_CHARACTER_CONSISTENCY_AUDIT,
+            SKILL_DUAL_MODEL_ROUTING,
+            SKILL_CLOUD_SAFETY_TRANSLATION
         )
 
         private val BUILT_IN_SKILLS: List<AgentSkill> = listOf(
@@ -551,7 +595,7 @@ class AgentSkillStore(
                     1. **漫画进度盘点与章目读取**：先调用 `list_comic_chapters` 盘点当前工程各漫画话的改编状态、分格数、出图进度与导出产物；需要查看具体分格画面、提示词、气泡坐标或排版详情时，调用 `get_comic_chapter` 读取该话完整结构，并核对故事圣经与角色定妆照（锁脸锚点）是否已就绪。
                     2. **画风锁脸与分格剧本编排**：调用 `adapt_comic_chapter` 将原著章节拆解为连贯的漫画分格剧本，明确全局画风基调、角色外观锁脸锚点、景别构图节奏、画面视觉提示词以及独立的结构化台词/旁白/拟声词气泡数据。**生图画面提示词严禁包含任何文字、拟声词或对话框气泡，所有台词统一交由矢量气泡层渲染。**
                     3. **并行批量出图渲染**：调用 `render_comic_panels` 基于角色锁脸参考与统一画风约束并行生成各分格纯画面底图。
-                    4. **视觉质检与单格定点自愈闭环**：`render_comic_panels` 完成后，必须调用 `inspect_comic_quality` 逐格核查画面干净度（无乱码文字或自绘气泡）与角色外观一致性；仅针对质检未通过的故障分格，携带质检返回的 `suggested_prompt_fix` 调用 `regenerate_comic_panel` 执行单格定点重绘，**禁止整话重跑或覆盖已达标分格**。
+                    4. **视觉质检与单格定点自愈闭环**：`render_comic_panels` 完成后，必须调用 `inspect_comic_quality` 逐格核查画面干净度（无乱码文字或自绘气泡）与角色外观一致性；仅针对质检未通过的故障分格，携带质检返回的 `suggested_prompt_fix` 调用 `regenerate_comic_panel` 执行单格定点重绘（若仅修脸、修眼神、修手或衣领等局部瑕疵且构图已达标，优先使用局部重绘工具 `inpaint_comic_panel`），**禁止整话重跑或覆盖已达标分格**。
                     5. **矢量气泡精确零费用微调**：需要修改台词文案、增删对话气泡、修正说话人归属，或精调气泡位置（`normalized_x`/`normalized_y`）与尾巴指向（`tail_toward_x`/`tail_toward_y`）时，必须优先调用 `edit_comic_panel_bubbles` 直接编辑矢量气泡层（0 费用、即时生效），**严禁为了改字、调气泡或修文案而重绘图片**。
                     6. **漫画结构零重绘编辑与章节清理**：需要调整话名或分格结构时，调用 `edit_comic_structure` 执行 `rename_chapter`、`delete_panel`、`reorder_panels` 或 `update_page_layout`，所有结构调整均复用已有底图、无需重绘图片；当用户明确要求移除废弃漫画话时，指定准确的 `chapter_id` 调用 `delete_comic_chapter` 并等待用户审批。改编默认新建版本，禁止擅自覆盖。删除或覆盖仅限已获批准的版本；费用仅统计，禁止重复付费生产。
                     7. **成稿复核与 PDF/CBZ 导出**：确认全话分格画面、矢量气泡与排版结构无误后，调用 `export_comic_chapter`。按要求设置 `export_strips`（拼接长图）、`export_pages`（单页图）、`export_pdf`、`export_cbz`，核对导出文件存在且非空后再向用户交付。指定主稿时，先核对目标版本的 `chapter_id`，再调用 `edit_comic_structure` 的 `set_primary_edition`，保留其他版本。
@@ -572,18 +616,105 @@ class AgentSkillStore(
    - 角色发型、发色、脸型、服饰与配饰是否与视觉圣经一致；
    - 画风、线稿粗细与色调是否在整话内保持统一；
    - 是否存在多指、五官错位、乱码文字或水印。
-3. 发现不合格分格时，调用 `regenerate_comic_panel` 补充针对性修正提示词重绘。
+3. 发现不合格分格时，调用 `regenerate_comic_panel` 补充针对性修正提示词重绘；若仅需修复脸部、眼神、手指或衣领等局部瑕疵且整体构图已达标，优先使用 `inpaint_comic_panel` 做局部重绘。
                 """.trimIndent(),
                 enabled = true,
-                builtIn = true
+                builtIn = true,
+                builtinVersion = BUILT_IN_SKILL_VERSION
+            ),
+            AgentSkill(
+                name = SKILL_DUAL_MODEL_ROUTING,
+                title = "顶通双模型混排路由与局部重绘",
+                description = "按镜头重要度混排 gpt-image-2.6-sunburst 与 agnes-image-2.5-flash：批量 model_override 分配、参考图上限与跨模型色调统一、复合分镜、慢动作扩镜与 inpaint_comic_panel 局部修脸修手。",
+                body = """
+# 顶通双模型混排路由与局部重绘
+
+1. **双模型分工原则**：
+   - `gpt-image-2.6-sunburst`（高精度重点模型）：分配给高潮冲突、面部特写、双人压迫/亲密互动、眼神微表情、跨屏出血大格（`FULL_BLEED_HERO`）与重要卡点格。它自带 `sunburst` 信号量限流，适合少量高价值分格。
+   - `agnes-image-2.5-flash`（轻量快速模型）：分配给过场衔接、呼吸留白、环境远景、普通对话与走位格，降低成本与耗时。
+   - **参考图上限**：`agnes-image` / `flash` 系列身份分离能力较弱，系统会自动把参考图收敛至最多 **4 张**，请勿为了绕过上限塞入无关参考；出现人物混淆时应改用 `sunburst` 或先减少无关出场角色。
+2. **用 `model_override` 设置单格/批量模型**：
+   - 单格设置：调用 `edit_comic_structure`，`action="update_panel_director"`，传 `chapter_id` + `panel_id`（或 1-based `panel_index`）+ `model_override: "gpt-image-2.6-sunburst"`（或 `"agnes-image-2.5-flash"`）。
+   - 批量设置：同一 `action="update_panel_director"` 传非空 `panel_indexes`（1-based 整数数组，如 `[1,4,5,9]`）或 `panel_ids`（字符串数组）+ `model_override`，批量非空时优先于 `panel_id`/`panel_index`。返回 `updated_panel_ids` 与 `updated_count`。参数非法会整批拒绝且不部分写入。
+   - 传 `model_override: ""`（空串）可清除单格覆盖、恢复跟随全局默认绘图模型。
+   - **网关与 Key 自动匹配**：单格 `model_override` 会自动在绘图模型库（IMAGE 槽位档案）中查找同 `modelName`（或档案 ID/名称）的档案，命中则使用该档案完整的网关 `baseUrl`、API Key、画质参数与参考图上限，避免跨中转网关 401/404；未命中档案时才回退为在当前生图配置中替换 `modelName`（并自动剥离 `gpt-image` 专属参数）。请确保绘图模型库中已分别配好两个模型的档案。
+3. **跨模型混排色调统一**：混用 `sunburst` 与 `flash` 时若出现肤色冷暖/明暗割裂，调用 `edit_comic_structure` 的独立 action `update_project_render_policy` 传 `harmonize_same_scene_tone: true`（不要塞进 `update_panel_director`）。章节柔光 Bloom 用 `update_project_render_policy` 的 `warm_glow_strength`（0.0–0.6）设置。
+4. **复合分镜与慢动作扩镜**：
+   - 复合分镜用 `update_panel_director` 的 `composite_layout`（`INSET_BOTTOM_RIGHT` / `INSET_BOTTOM_LEFT` / `SPLIT_VERTICAL_LR` / `DIAGONAL_SPLIT_LR`）+ `inset_focus_prompt` 指定副格焦点（如指尖、咬唇、眼神），重点对峙格配 `sunburst`；`action_beat`（`ANTICIPATION`→`CONTACT`→`PEAK`→`AFTERGLOW`）与 `gutter_transition`（`BREATHING_WHITE` / `FADE_TO_DARK` 等）可一起批量编排慢动作组镜节奏。
+   - 若当前会话工具列表中提供了慢动作扩镜/AI 拆镜类工具，可先扩出连续微镜头组，再用批量 `update_panel_director` 为峰值拍子分配 `sunburst`、其余过渡拍子分配 `agnes-image-2.5-flash`；不要臆造不存在的工具名。
+5. **局部重绘 `inpaint_comic_panel`（付费工具）使用场景**：
+   - 适用：整格构图、光影、姿势和背景都已满意，仅脸部崩坏/眼神涣散（`repair_preset: "FACE_EYES"` 或 `"EYES_ONLY"`）、手指粘连（`"HANDS"`）、领口锁骨穿模（`"COLLAR_CLAVICLE"`）、衣褶瑕疵（`"DRAPERY_FOLDS"`）、绯红微汗不足（`"BLUSH_SWEAT"`）或局部自定义小修改（传 `instruction` 优先于预设指令）。
+   - 前提与效果：目标分格必须已有可读底图（`hasReadableImage`）；默认 `use_auto_mask: true` 会自动检测人脸并按 `repair_preset` 渲染语义蒙版（蒙版失败会回退整图参考局部重绘并在 `mask_source`/`mask_note` 说明）。成功后新图直接替换当前 `imagePath`、递增 `revision`，旧图保留在 `historyImagePaths`（可用 `restore_panel_image` 回退），**不会写入 `candidates`**；若需候选对比请改用 `render_comic_panels` 的 `candidate_count`。
+   - 不适合：需要大改构图、换姿势、换景别或整格换画风——这些情况应改用 `regenerate_comic_panel`（整格重绘，可用 `prompt_override`）。局部重绘后若提示需要视觉质检，调用 `inspect_comic_quality` 补检，不要重复提交同一付费请求。
+                """.trimIndent(),
+                enabled = true,
+                builtIn = true,
+                builtinVersion = BUILT_IN_SKILL_VERSION
+            ),
+            AgentSkill(
+                name = SKILL_CLOUD_SAFETY_TRANSLATION,
+                title = "云端安全视觉转译与防拒画",
+                description = "配置 WebtoonCloudSafetyTier 三档安全视觉转译（暧昧拉扯/顶通含蓄借位/剪影水雾），用 update_project_render_policy 独立设置项目安全档位，并用借位、光影与局部特写改写规避 imageRefusal 风控拒画。",
+                body = """
+# 云端安全视觉转译与防拒画
+
+1. **`WebtoonCloudSafetyTier` 三档区别**（作用于自然语言云端模型如 `gpt-image` / `agnes-image` 的安全视觉转译）：
+   - `ROMANTIC_TENSION`（暧昧拉扯）：最克制，侧重距离压迫、视线锁死、指尖轻触、领口微松与微红呼吸感；适合感情试探、推拉暧昧阶段，过审最稳但裸露与肢体尺度最小。
+   - `CLASSIC_IMPLIED`（顶通含蓄借位，日常高张力首选）：电影感含蓄借位——前景虚化肩背、垂落发丝、被单/衣褶遮挡、局部反应特写（湿润瞳孔、轻咬唇瓣、紧攥床单的指节、锁骨微汗），兼顾顶通韩漫美感与商业云端稳定过审。
+   - `SILHOUETTE_MIST`（高张力剪影水雾，最高敏感受阻时使用）：亲密峰值改用暗室强逆光剪影、百叶窗光条、浴室水雾/柔焦光晕、床帷遮挡与凌乱衣料局部构图呈现氛围，重点刻画情绪表情与光影反差，绝不直白出现敏感裸露细节。
+2. **必须用独立 action 设置项目级安全档位**：
+   - 调用 `edit_comic_structure`，`action="update_project_render_policy"`，传 `cloud_safety_tier: "ROMANTIC_TENSION" | "CLASSIC_IMPLIED" | "SILHOUETTE_MIST"`（传 `"NONE"` 或空串清除档位）。
+   - **切勿**把 `cloud_safety_tier` / `harmonize_same_scene_tone` / `warm_glow_strength` 传给 `update_panel_director`——它只改分格导演字段，会忽略并在 summary 提示全局参数未修改。
+   - 项目级安全档位会影响后续 `adapt_comic_chapter` 剧本转译与生图提示词安全改写；**已生成的分格底图或已写好的旧 `visual_prompt` 不会自动重算**，调整档位后需对目标分格重新出图或重绘才会生效。
+3. **提示词安全视觉转译写作规范（预防拒画）**：
+   - 画面提示词（`visual_prompt` 与 `inpaint_comic_panel` 的 `instruction`）严禁出现直露性器官名称、直露性动作动词、强迫/露骨体液词或英文 `nude/naked/explicit/NSFW` 等敏感触发词。
+   - 用以下替代语言保留张力：暧昧张力（“呼吸交错、鼻尖咫尺、指尖扣紧手腕、强势对视压迫”）、光影剪影（“暗室逆光轮廓、百叶窗切光、蒸汽水雾柔焦”）、遮挡借位（“前景虚化肩背遮挡、被单与垂坠衣褶遮掩、门外偷窥视角只拍局部”）与无脸局部特写（配合 `detail_insert_focus`：`HANDS_WRIST_GRIP` 扣腕指尖 / `NECK_COLLARBONE` 颈侧锁骨 / `WAIST_FABRIC_DRAPE` 腰线衣料 / `SHOES_FLOOR_PROPS` 散落高跟鞋与凌乱床单，并配 `micro_expression` 如 `BITING_LIP_TENSE`、`WATERY_UNFOCUSED`）。
+   - 生图提示词只写纯视觉画面，不要写入对白文字（对白走 `edit_comic_panel_bubbles` 矢量气泡层）。
+4. **遇到 `imageRefusal` / 风控拒画时的处置流程**：
+   - 识别信号：工具返回 `ok=false`、`status=FAILED`、`failure_reason`/`error` 含内容审核/安全策略/敏感内容/NSFW/policy violation/moderation blocked/content filter/拒画等字样，或 `ComicRegionEditReport` / 质检报告提示安全策略拦截。此类失败不会覆盖原有可读底图（`commitPanel` 保留旧图）。
+   - 第一步（改写提示词重试）：先用 `get_comic_chapter` 查看该格 `visual_prompt`，找出直露词并改写为借位/剪影/局部特写表达，然后调用 `regenerate_comic_panel` 传 `prompt_override`（整格重绘）或 `inpaint_comic_panel` 传安全改写的 `instruction`（局部修改）重试。
+   - 第二步（降级安全档位）：若改写后仍被风控拦截，用 `edit_comic_structure` 的 `action="update_project_render_policy"` 按 `ROMANTIC_TENSION` → `CLASSIC_IMPLIED` → `SILHOUETTE_MIST` 方向收紧（更保守）安全档位（若当前已是 `CLASSIC_IMPLIED` 则降至 `SILHOUETTE_MIST`），再重试失败分格。
+   - 纪律：禁止对同一被拒分格原封不动反复重试烧钱（单轮相同付费请求会被系统拦截，连续失败会触发熔断）；两次改写+降档仍被拒时，保留旧图或跳过该格并向用户如实汇报，请用户确认尺度方向。
+                """.trimIndent(),
+                enabled = true,
+                builtIn = true,
+                builtinVersion = BUILT_IN_SKILL_VERSION
             )
         )
 
         private val BUILT_IN_SKILL_MAP: Map<String, AgentSkill> =
             BUILT_IN_SKILLS.associateBy { it.name }
 
+        // Exact v1 snapshots of legacy built-ins so untouched legacy files can be upgraded safely.
+        // Only titles/descriptions/bodies identical to a known default (or explicitly stamped with
+        // builtin_version >= BUILT_IN_SKILL_VERSION) are auto-upgraded; user edits are never overwritten.
+        private val LEGACY_V1_BUILTIN_SKILLS: Map<String, AgentSkill> = mapOf(
+            SKILL_NOVEL_TO_COMIC_PIPELINE to AgentSkill(
+                name = SKILL_NOVEL_TO_COMIC_PIPELINE,
+                title = "全自动小说转漫画流水线",
+                description = "将小说章节改编为竖屏条漫或传统页漫的标准作业流：涵盖画风与角色锁脸、分格编排、并行出图、矢量气泡零费用微调与 PDF/CBZ 导出。",
+                body = BUILT_IN_SKILLS.first { it.name == SKILL_NOVEL_TO_COMIC_PIPELINE }.body.replace(
+                    "（若仅修脸、修眼神、修手或衣领等局部瑕疵且构图已达标，优先使用局部重绘工具 `inpaint_comic_panel`）",
+                    ""
+                ),
+                enabled = true,
+                builtIn = true
+            ),
+            SKILL_CHARACTER_CONSISTENCY_AUDIT to AgentSkill(
+                name = SKILL_CHARACTER_CONSISTENCY_AUDIT,
+                title = "角色与场景视觉一致性核验",
+                description = "漫画角色与场景视觉一致性核验规范，防止多格/跨话换脸、换装与画风漂移",
+                body = BUILT_IN_SKILLS.first { it.name == SKILL_CHARACTER_CONSISTENCY_AUDIT }.body
+                    .substringBefore("\n3. 发现不合格分格时，调用 `regenerate_comic_panel` 补充针对性修正提示词重绘；若仅需修复脸部") +
+                    "\n3. 发现不合格分格时，调用 `regenerate_comic_panel` 补充针对性修正提示词重绘。",
+                enabled = true,
+                builtIn = true
+            )
+        )
+
         fun isValidSkillName(name: String): Boolean = SKILL_NAME_REGEX.matches(name)
 
-        fun defaultBuiltInSkills(): List<AgentSkill> = BUILT_IN_SKILLS
+        fun defaultBuiltInSkills(): List<AgentSkill> =
+            BUILT_IN_SKILLS.map { it.copy(builtinVersion = BUILT_IN_SKILL_VERSION) }
     }
 }

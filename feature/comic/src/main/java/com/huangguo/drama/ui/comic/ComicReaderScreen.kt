@@ -332,7 +332,13 @@ fun ComicReaderScreen(
                             onReviewPanel = { onInspectChapterQuality(false, it) },
                             onRenderMissingPanels = onRenderMissingPanels,
                             onRegeneratePanel = onRegeneratePanel,
-                            hookEnding = chapter.hookEnding
+                            hookEnding = chapter.hookEnding,
+                            artStyle = chapter.artStyle,
+                            chapterPostProcess = chapter.tonePostProcess,
+                            fullPagePanelIds = remember(chapter.panels, chapter.pages) {
+                                chapter.panels.filter { chapter.isFullPage(it) }.map { it.id }.toSet()
+                            },
+                            typography = chapter.typography
                         )
                     }
 
@@ -514,6 +520,11 @@ fun ComicReaderScreen(
             onConfirmReplacement = { studioCallbacks.onConfirmReplacement(chapter, editingPanel.id) },
             onRegenerate = { promptOverride ->
                 onRegeneratePanel(editingPanel.id, promptOverride)
+                editingPanelId = null
+            },
+            onRedrawWithModel = { promptOverride ->
+                val targetId = editingPanel.id
+                onRegeneratePanel(targetId, promptOverride)
                 editingPanelId = null
             },
             onSplit = {

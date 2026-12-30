@@ -148,22 +148,22 @@ enum class TwoShotStaging(
     OVER_DOMINANT(
         label = "上下位俯身压迫",
         shortBadge = "上下位压迫",
-        promptDirective = "双人上下位俯身压迫构图，上位角色自上方俯身笼罩、双臂支撑位置清晰且指节分明，下位角色仰望呈受制张力，严格区分两人躯干与手臂遮挡关系，避免肢体穿模与手指粘连"
+        promptDirective = "双人上下位俯身压迫构图，上位角色自上方俯身笼罩、双臂支撑位置清晰且指节分明，下位角色仰望呈受制张力，严格区分两人躯干与手臂遮挡关系，避免肢体穿模与手指粘连；兼容荷兰角斜切失衡透视（dutch angle tilted imbalance）强化失控压迫，以及床沿/沙发边缘拉拽回身构图（bed-edge pull）拉出前后进退张力"
     ),
     WALL_PIN(
         label = "壁咚/近距逼近",
         shortBadge = "近距逼近",
-        promptDirective = "双人近距离逼近壁咚构图，一方压低重心逼近形成强烈空间压迫感，另一方背靠墙面或床头微抬下颌，前景虚化肩臂与聚焦眼神形成纵深层次，人体比例与肢体清晰分离"
+        promptDirective = "双人近距离逼近壁咚构图，一方压低重心逼近形成强烈空间压迫感，另一方背靠墙面或床头微抬下颌，前景虚化肩臂与聚焦眼神形成纵深层次，人体比例与肢体清晰分离；可切换纯剪影侧拍双人轮廓对峙（pure silhouette side profile）或镜面反射双人同框（mirror reflection two-shot），借边缘光与镜面映像拉开虚实层次，倒影五官不错位"
     ),
     BACK_HUG(
         label = "背后环抱贴近",
         shortBadge = "背后环抱",
-        promptDirective = "双人背后环抱贴近构图，后方角色下颌轻靠前方角色肩颈耳畔低语，环抱手臂自然绕过腰侧或肩头且手掌指节清晰无穿模，突出颈侧与耳尖情绪张力"
+        promptDirective = "双人背后环抱贴近构图，后方角色下颌轻靠前方角色肩颈耳畔低语，环抱手臂自然绕过腰侧或肩头且手掌指节清晰无穿模，突出颈侧与耳尖情绪张力；兼容坐姿膝上错位贴近构图（seated knee-up pull close）与镜前背后贴近的镜面反射双人构图（mirror reflection），强调腰线与肩胛贴合曲线"
     ),
     FACE_TO_FACE_CLOSE(
         label = "鼻尖相对近距",
         shortBadge = "鼻尖相对",
-        promptDirective = "双人极近距离鼻尖相对构图，画面左右微斜切入，唇与鼻尖咫尺之距、双眸精准对焦，呼吸交错氛围浓郁，严格区分两人侧脸轮廓与发色，禁止串脸"
+        promptDirective = "双人极近距离鼻尖相对构图，画面左右微斜切入，唇与鼻尖咫尺之距、双眸精准对焦，呼吸交错氛围浓郁，严格区分两人侧脸轮廓与发色，禁止串脸；支持荷兰角微倾失衡切角与纯剪影侧脸轮廓光（rim-lit silhouette profile）强化暧昧张力"
     )
 }
 
@@ -250,8 +250,8 @@ enum class WebtoonBubbleStyle(
  */
 object ShotDirectionAutoTagger {
 
-    private val LOW_ANGLE_REGEX = Regex("仰拍|仰视|居高临下|压迫感|俯视着|自下而上")
-    private val HIGH_ANGLE_REGEX = Regex("俯拍|俯视|仰望|跪|躺|蜷缩|自上而下|跨坐")
+    private val LOW_ANGLE_REGEX = Regex("仰拍|仰视|居高临下|压迫感|自下而上")
+    private val HIGH_ANGLE_REGEX = Regex("俯拍|俯视|俯视着|仰望|跪|躺|蜷缩|自上而下|跨坐")
     private val POV_REGEX = Regex("第一人称|主观视角|\\bPOV\\b|直视镜头|正视镜头", RegexOption.IGNORE_CASE)
     private val DETAIL_REGEX = Regex("手指|指尖|手腕|紧攥|衣角|耳尖|锁骨|唇瓣|嘴唇|眼神特写|瞳孔|汗珠|泪珠|局部")
 
@@ -276,7 +276,46 @@ object ShotDirectionAutoTagger {
     private val LOOSE_REGEX = Regex("解扣|领口|微红|脸红|发丝微乱|吊带")
 
     /** 显式穿回/整理衣物的动作关键词，用于阻止粘性褪衣状态误覆盖。 */
-    internal val REDRESS_REGEX = Regex("穿回|穿上|换回|整理好衣|穿戴整齐|系好领带|重新系好|裹上外套|拉好拉链")
+    internal val REDRESS_REGEX = Regex(
+        "穿回|穿上|换回|换好衣服|换好衣|整理好衣|整理衣领|穿戴整齐|重新穿上|重新穿回|系好领带|重新系好|裹上外套|披上外套|拉好拉链|拉上拉链|扣好衣扣"
+    )
+
+    // 以下微表情/局部特写/动作相位/视线/转场词表只匹配明确关键词，未命中保持 NONE / DEFAULT。
+    private val AFTERGLOW_MICRO_REGEX = Regex("余韵慵懒|事后慵懒|事后温存|餍足|半阖眼|慵懒微阖|afterglow", RegexOption.IGNORE_CASE)
+    private val BITING_LIP_REGEX = Regex("咬唇|咬住下唇|轻咬下唇|紧咬下唇|咬紧下唇|抿紧下唇|唇瓣紧咬")
+    private val SWEAT_BREATH_MICRO_REGEX = Regex("微汗|薄汗|细汗|香汗|汗湿|额角渗汗|鬓角汗珠|汗珠滚落|汗珠沿")
+    private val BLUSH_MICRO_REGEX = Regex("耳尖微红|耳尖泛红|耳根微红|耳根泛红|耳根通红|脸颊微红|双颊微红|两颊绯红|双颊绯红|脸颊发烫")
+    private val WATERY_MICRO_REGEX = Regex("水光迷离|眼含水光|双眸含水|眸光含水|水雾氤氲|泪眼朦胧|眼神失焦|迷离失神|失神迷离")
+
+    private val FOCUS_HANDS_REGEX = Regex(
+        "(?:手部|手指|指尖|手腕|手掌|手背)(?:局部)?特写|特写[^。]{0,4}(?:手腕|手指|指尖)|紧扣手腕特写|攥紧手腕特写"
+    )
+    private val FOCUS_NECK_REGEX = Regex("(?:颈侧|锁骨|脖颈|颈部|耳垂|后颈)(?:局部)?特写|特写[^。]{0,3}(?:锁骨|颈侧|后颈)")
+    private val FOCUS_WAIST_REGEX = Regex("(?:腰线|腰间|衣角|衣料|裙摆|衣摆|领口)(?:局部)?特写|特写[^。]{0,3}(?:腰线|衣角|裙摆)")
+    private val FOCUS_PROP_REGEX = Regex("(?:高跟鞋|鞋跟|掉落的鞋|散落的鞋|床单褶皱|地板上的道具|地面道具)(?:局部)?特写")
+
+    private val BEAT_AFTERGLOW_REGEX = Regex("余韵|事后慵懒|事后温存|缓缓平复|喘息渐平|相拥而眠|餍足|afterglow", RegexOption.IGNORE_CASE)
+    private val BEAT_PEAK_REGEX = Regex("失控爆发|彻底爆发|情绪爆发|爆发|高潮|失控|巅峰|猛烈冲撞|狠狠撞|撕裂般|强吻|占有")
+    private val BEAT_CONTACT_REGEX = Regex(
+        "指尖相触|指尖触碰|手指交缠|十指相扣|扣住手腕|握住手腕|攥住手腕|覆上.{0,4}手|掌心相贴|肌肤相触|唇瓣相贴|吻上|亲吻|贴上唇|跌入怀|撞进怀"
+    )
+    private val BEAT_ANTICIPATION_REGEX = Regex(
+        "蓄势|屏息凝神|屏住呼吸|抬手欲|即将落下|悬在半空|伸手欲|俯身逼近|缓缓靠近|一点点逼近|蓄势待发"
+    )
+
+    private val EYE_AVERTED_REGEX = Regex("移开视线|别开视线|别过视线|别过脸|撇开视线|错开视线|避开视线|躲开视线|躲闪目光|闪躲眼神|不敢直视|looking away", RegexOption.IGNORE_CASE)
+    private val EYE_CONTACT_REGEX = Regex("四目相对|四目相接|目光相接|眼神交汇|直视对方|目光锁定|死死盯着对方|对视")
+    private val EYE_LEFT_REGEX = Regex("望向左侧|看向左侧|朝左看|向左看|目光向左|视线向左|偏头向左|looking left", RegexOption.IGNORE_CASE)
+    private val EYE_RIGHT_REGEX = Regex("望向右侧|看向右侧|朝右看|向右看|目光向右|视线向右|偏头向右|looking right", RegexOption.IGNORE_CASE)
+    private val EYE_UP_REGEX = Regex("抬眸|抬眼望|抬眼看|抬头望|抬头看|仰起脸|向上望去|looking up", RegexOption.IGNORE_CASE)
+    private val EYE_DOWN_REGEX = Regex("垂眸|低眸|垂下眼帘|垂下眼|低头看|低下头|垂眼看|向下看去|目光下垂|looking down", RegexOption.IGNORE_CASE)
+
+    private val GUTTER_FLASHBACK_REGEX = Regex("闪回|回忆切入|切入回忆|往事浮现|记忆闪回")
+    private val GUTTER_DARK_SOLID_REGEX = Regex("纯黑暗场|黑场切出|纯黑格|全黑画面")
+    private val GUTTER_FADE_DARK_REGEX = Regex("渐暗|暗场|画面变暗|灯光熄灭|熄灯转场|白转黑")
+    private val GUTTER_FADE_LIGHT_REGEX = Regex("渐亮|由暗转亮|黑转白|晨光渐亮|从黑暗中亮起")
+    private val GUTTER_SILENT_PAUSE_REGEX = Regex("静默留白|长静默|死一般寂静|空气凝固|屏息静默")
+    private val GUTTER_BREATHING_WHITE_REGEX = Regex("留白转场|呼吸留白|拉长留白|缓缓拉白")
 
     private val WHISPER_REGEX = Regex("低语|轻声|呢喃|耳语|气音|小声|哈…|呼…|嗯…")
     private val TREMBLING_REGEX = Regex("颤|抖|哽咽|哭腔|不要|住手|求|惊呼|喘")
@@ -344,13 +383,64 @@ object ShotDirectionAutoTagger {
             else -> WebtoonBubbleStyle.STANDARD
         }
 
+        val microExpression = when {
+            AFTERGLOW_MICRO_REGEX.containsMatchIn(fullText) -> WebtoonMicroExpression.AFTERGLOW_SOFT
+            BITING_LIP_REGEX.containsMatchIn(fullText) -> WebtoonMicroExpression.BITING_LIP_TENSE
+            SWEAT_BREATH_MICRO_REGEX.containsMatchIn(fullText) -> WebtoonMicroExpression.SWEAT_FLUSHED_BREATH
+            WATERY_MICRO_REGEX.containsMatchIn(fullText) -> WebtoonMicroExpression.WATERY_UNFOCUSED
+            BLUSH_MICRO_REGEX.containsMatchIn(fullText) -> WebtoonMicroExpression.RESTRAINED_BLUSH
+            else -> WebtoonMicroExpression.NONE
+        }
+
+        // DetailInsertFocus 会注入「排脸/去头」负向词，因此只在明确无脸局部特写词命中时才打标。
+        val detailInsertFocus = when {
+            FOCUS_HANDS_REGEX.containsMatchIn(fullText) -> DetailInsertFocus.HANDS_WRIST_GRIP
+            FOCUS_NECK_REGEX.containsMatchIn(fullText) -> DetailInsertFocus.NECK_COLLARBONE
+            FOCUS_WAIST_REGEX.containsMatchIn(fullText) -> DetailInsertFocus.WAIST_FABRIC_DRAPE
+            FOCUS_PROP_REGEX.containsMatchIn(fullText) -> DetailInsertFocus.SHOES_FLOOR_PROPS
+            else -> DetailInsertFocus.NONE
+        }
+
+        val actionBeat = when {
+            BEAT_AFTERGLOW_REGEX.containsMatchIn(fullText) -> WebtoonActionBeat.AFTERGLOW
+            BEAT_PEAK_REGEX.containsMatchIn(fullText) -> WebtoonActionBeat.PEAK
+            BEAT_CONTACT_REGEX.containsMatchIn(fullText) -> WebtoonActionBeat.CONTACT
+            BEAT_ANTICIPATION_REGEX.containsMatchIn(fullText) -> WebtoonActionBeat.ANTICIPATION
+            else -> WebtoonActionBeat.NONE
+        }
+
+        val eyeLine = when {
+            EYE_AVERTED_REGEX.containsMatchIn(fullText) -> WebtoonEyeLine.AVERTED_SHY
+            EYE_CONTACT_REGEX.containsMatchIn(fullText) -> WebtoonEyeLine.EYE_CONTACT_LOCKED
+            EYE_LEFT_REGEX.containsMatchIn(fullText) -> WebtoonEyeLine.LOOKING_LEFT
+            EYE_RIGHT_REGEX.containsMatchIn(fullText) -> WebtoonEyeLine.LOOKING_RIGHT
+            EYE_UP_REGEX.containsMatchIn(fullText) -> WebtoonEyeLine.LOOKING_UP
+            EYE_DOWN_REGEX.containsMatchIn(fullText) -> WebtoonEyeLine.LOOKING_DOWN
+            else -> WebtoonEyeLine.NONE
+        }
+
+        val gutterTransition = when {
+            GUTTER_FLASHBACK_REGEX.containsMatchIn(fullText) -> WebtoonGutterTransition.SOFT_MIST_FLASHBACK
+            GUTTER_DARK_SOLID_REGEX.containsMatchIn(fullText) -> WebtoonGutterTransition.DARK_SOLID
+            GUTTER_FADE_DARK_REGEX.containsMatchIn(fullText) -> WebtoonGutterTransition.FADE_TO_DARK
+            GUTTER_FADE_LIGHT_REGEX.containsMatchIn(fullText) -> WebtoonGutterTransition.FADE_FROM_DARK
+            GUTTER_SILENT_PAUSE_REGEX.containsMatchIn(fullText) -> WebtoonGutterTransition.SILENT_PAUSE_WHITE
+            GUTTER_BREATHING_WHITE_REGEX.containsMatchIn(fullText) -> WebtoonGutterTransition.BREATHING_WHITE
+            else -> WebtoonGutterTransition.DEFAULT
+        }
+
         return ShotImageSettings(
             cameraAngle = cameraAngle,
             panelRhythm = panelRhythm,
             lightingPreset = lightingPreset,
             twoShotStaging = twoShotStaging,
             wardrobeState = wardrobeState,
-            bubbleStyle = bubbleStyle
+            bubbleStyle = bubbleStyle,
+            microExpression = microExpression,
+            detailInsertFocus = detailInsertFocus,
+            gutterTransition = gutterTransition,
+            actionBeat = actionBeat,
+            eyeLine = eyeLine
         )
     }
 }
@@ -745,6 +835,10 @@ object WebtoonRhythmAuditor {
     private const val MIN_SILENT_RATIO = 0.15f
     private const val DIALOGUE_PACKED_THRESHOLD = 6
     private val FILLER_INTERJECTION_REGEX = Regex("""^[….\s，。！？!?,~～—\-]*(?:嗯|啊|唔|嘶|呼|哈|呃|哦|喂)[….\s，。！？!?,~～—\-]*$""")
+    private val ESTABLISHING_CUE_REGEX = Regex("establishing|建立镜头|建立环境|建立场景|定场镜头|定场|环境空镜|空镜", RegexOption.IGNORE_CASE)
+
+    private fun isEstablishingShot(shot: StoryboardShot): Boolean =
+        shot.scale == ShotScale.WS || ESTABLISHING_CUE_REGEX.containsMatchIn(shot.visualPrompt)
 
     fun audit(
         shots: List<StoryboardShot>,
@@ -863,8 +957,11 @@ object WebtoonRhythmAuditor {
                 }
             }
             // 5. Detect within-scene wardrobe state regression (e.g., undressed or DISHEVELED_FLUSHED dropping back)
+            //    若当前镜文本显式包含穿回/整理衣物线索（REDRESS_REGEX），视为合理换装而非穿帮。
+            val redressCueText = "${cur.visualPrompt} ${cur.emotionMood} ${cur.dialogue} ${cur.narration}"
+            val hasRedressCue = ShotDirectionAutoTagger.REDRESS_REGEX.containsMatchIn(redressCueText)
             val checkedIds = sharedChars.ifEmpty { cur.characterIds.toSet() }
-            if (checkedIds.isNotEmpty()) {
+            if (checkedIds.isNotEmpty() && !hasRedressCue) {
                 var regressedPair: Pair<WardrobeDishevelment, WardrobeDishevelment>? = null
                 for (cid in checkedIds) {
                     val prevState = prevS.characterWardrobeStates[cid] ?: prevS.wardrobeState
@@ -1019,22 +1116,30 @@ object WebtoonRhythmAuditor {
             }
 
             // 7c. Ending hook check (last 2 shots)
+            // 普通平视+标准格尾镜即便带「？/！/…」标点也不自动豁免，需具备大格/非紧凑格距/局部或主观视角/
+            // 微表情/双人构图/动作峰值等画面张力，或明确的强剧情悬念钩子。
             val tailTwo = ordered.takeLast(2)
-            val hasBigTailPanel = tailTwo.any { sh ->
+            val hasVisualTailHook = tailTwo.any { sh ->
                 val s = settingsByShotId[sh.id] ?: ShotImageSettings()
                 s.panelRhythm == WebtoonPanelRhythm.LONG_EMOTION ||
                     s.panelRhythm == WebtoonPanelRhythm.FULL_BLEED_HERO ||
-                    s.gutterTransition != WebtoonGutterTransition.DEFAULT
+                    (s.gutterTransition != WebtoonGutterTransition.DEFAULT && s.gutterTransition != WebtoonGutterTransition.COMPACT) ||
+                    s.cameraAngle == ShotCameraAngle.DETAIL_INSERT ||
+                    s.cameraAngle == ShotCameraAngle.POV ||
+                    s.povMode != ShotPovMode.NONE ||
+                    s.detailInsertFocus != DetailInsertFocus.NONE ||
+                    s.microExpression != WebtoonMicroExpression.NONE ||
+                    s.twoShotStaging != TwoShotStaging.NONE ||
+                    s.actionBeat == WebtoonActionBeat.PEAK
             }
-            val hookCueRegex = Regex("""[？?！!…]$|回头|门外|撞破|心跳|别走|停下|声音|反转|爆发|高潮""")
-            val hasHookCue = tailTwo.any { sh ->
-                val s = settingsByShotId[sh.id] ?: ShotImageSettings()
+            val strongHookCueRegex = Regex(
+                """回头|门外|门把手|撞破|别走|停下|反转|真相|秘密|身份|遗嘱|怀孕|背叛|不速之客|枪声|爆炸|尖叫|救命|尸体|竟然|居然|怎么是你|不许走"""
+            )
+            val hasStrongTextHook = tailTwo.any { sh ->
                 val effectiveMood = sh.emotionMood.trim().takeUnless { it == "紧张悬念" || it == "沉静叙事" }.orEmpty()
-                s.actionBeat == WebtoonActionBeat.PEAK ||
-                    s.actionBeat == WebtoonActionBeat.AFTERGLOW ||
-                    hookCueRegex.containsMatchIn("${sh.dialogue.trim()} ${sh.narration.trim()} $effectiveMood")
+                strongHookCueRegex.containsMatchIn("${sh.dialogue.trim()} ${sh.narration.trim()} $effectiveMood")
             }
-            if (!hasBigTailPanel && !hasHookCue) {
+            if (!hasVisualTailHook && !hasStrongTextHook) {
                 val firstTail = tailTwo.first()
                 val lastTail = tailTwo.last()
                 issues += WebtoonRhythmIssue(
@@ -1042,8 +1147,8 @@ object WebtoonRhythmAuditor {
                     startShotIndex = firstTail.shotIndex,
                     endShotIndex = lastTail.shotIndex,
                     firstShotId = lastTail.id,
-                    summary = "话末最后 2 格（#${firstTail.shotIndex}–#${lastTail.shotIndex}）缺少情绪大格/转场留白与悬念钩子",
-                    suggestion = "建议将末镜设为 LONG_EMOTION 或 FULL_BLEED_HERO，并用反转眼神或留白定格收尾"
+                    summary = "话末最后 2 格（#${firstTail.shotIndex}–#${lastTail.shotIndex}）为常规平视收尾，缺少画面张力格与强悬念钩子（单有标点不足）",
+                    suggestion = "建议将末镜设为跨屏/情绪大格、局部/POV特写或强双人压迫构图，并搭配门外撞破/回头反转等悬念钩子"
                 )
             }
         }
@@ -1172,12 +1277,26 @@ object WebtoonRhythmAuditor {
                     var offset = 2
                     while (runStart + offset <= runEnd) {
                         val target = ordered[runStart + offset]
-                        val cur = settingsByShotId[target.id] ?: ShotImageSettings()
-                        val nextAngle = angleCycle[cycleIdx % angleCycle.size]
-                        val nextRhythm = if (cycleIdx % 2 == 0) WebtoonPanelRhythm.LONG_EMOTION else WebtoonPanelRhythm.COMPACT_BEAT
-                        patches[target.id] = cur.copy(cameraAngle = nextAngle, panelRhythm = nextRhythm)
-                        cycleIdx++
+                        if (!isEstablishingShot(target)) {
+                            val cur = settingsByShotId[target.id] ?: ShotImageSettings()
+                            val nextAngle = angleCycle[cycleIdx % angleCycle.size]
+                            val nextRhythm = if (cycleIdx % 2 == 0) WebtoonPanelRhythm.LONG_EMOTION else WebtoonPanelRhythm.COMPACT_BEAT
+                            patches[target.id] = cur.copy(cameraAngle = nextAngle, panelRhythm = nextRhythm)
+                            cycleIdx++
+                        }
                         offset += 3
+                    }
+                    // 若周期点位全部落在建立镜头上，退而在段尾非建立镜头补情绪长格以维持节奏体检闭环
+                    val runPatched = (runStart..runEnd).any { ordered[it].id in patches }
+                    if (!runPatched) {
+                        val fallbackShot = (runStart + 1..runEnd).reversed()
+                            .map { ordered[it] }
+                            .firstOrNull { !isEstablishingShot(it) }
+                        if (fallbackShot != null) {
+                            val cur = settingsByShotId[fallbackShot.id] ?: ShotImageSettings()
+                            patches[fallbackShot.id] = cur.copy(panelRhythm = WebtoonPanelRhythm.LONG_EMOTION)
+                            cycleIdx++
+                        }
                     }
                 }
                 runStart = runEnd + 1
@@ -1193,7 +1312,15 @@ object WebtoonRhythmAuditor {
                     effective.panelRhythm == WebtoonPanelRhythm.FULL_BLEED_HERO
             }
             if (!hasBreathing) {
-                val climax = ordered[(ordered.size * 2) / 3]
+                val preferredClimax = ordered[(ordered.size * 2) / 3]
+                val climax = if (!isEstablishingShot(preferredClimax)) {
+                    preferredClimax
+                } else {
+                    ordered.filterNot(::isEstablishingShot).let { candidates ->
+                        candidates.minByOrNull { kotlin.math.abs(it.shotIndex - preferredClimax.shotIndex) }
+                            ?: ordered[(ordered.size * 2) / 3]
+                    }
+                }
                 val cur = patches[climax.id] ?: settingsByShotId[climax.id] ?: ShotImageSettings()
                 patches[climax.id] = cur.copy(panelRhythm = WebtoonPanelRhythm.LONG_EMOTION)
             }

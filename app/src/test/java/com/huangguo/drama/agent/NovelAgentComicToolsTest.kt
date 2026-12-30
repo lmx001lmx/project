@@ -152,8 +152,8 @@ class NovelAgentComicToolsTest {
     @Test
     fun toolSpecs_exposesElevenValidComicSchemasAndSupportsRouting() {
         val specs = NovelAgentComicTools.toolSpecs()
-        assertEquals(11, specs.size)
-        assertEquals(11, NovelAgentComicTools.TOOL_NAMES.size)
+        assertEquals(12, specs.size)
+        assertEquals(12, NovelAgentComicTools.TOOL_NAMES.size)
 
         val expectedNames = setOf(
             NovelAgentComicTools.TOOL_LIST_COMIC_CHAPTERS,
@@ -162,6 +162,7 @@ class NovelAgentComicToolsTest {
             NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS,
             NovelAgentComicTools.TOOL_EDIT_COMIC_PANEL_BUBBLES,
             NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL,
+            NovelAgentComicTools.TOOL_INPAINT_COMIC_PANEL,
             NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY,
             NovelAgentComicTools.TOOL_EDIT_COMIC_STRUCTURE,
             NovelAgentComicTools.TOOL_DELETE_COMIC_CHAPTER,

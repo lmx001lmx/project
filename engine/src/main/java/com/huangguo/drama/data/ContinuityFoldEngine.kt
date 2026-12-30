@@ -132,6 +132,80 @@ object ContinuityFoldEngine {
         { it.slotKey }
     )
 
+    /** 比较 (episodeNumber, shotIndex) 位置先后，避免依赖 Pair 的 Comparable（Kotlin Pair 不实现 Comparable）。 */
+    private fun isPositionAfter(pos: Pair<Int, Int>, anchor: Pair<Int, Int>): Boolean =
+        pos.first > anchor.first || (pos.first == anchor.first && pos.second > anchor.second)
+
+    private val RESIDUE_STRONG_TAG_REGEX = Regex(
+        "湿透|淋漓|湿发滴水|满身汗|大汗淋漓|潮红未退|红潮未退|双颊绯红|耳根通红|余韵绯红|吻痕明显|咬痕鲜红"
+    )
+    private val RESIDUE_WEAK_TAG_REGEX = Regex(
+        "微潮|微汗|薄汗|薄潮|汗迹渐干|淡淡|余韵|浅红|淡红|微红|微痕"
+    )
+    private val RESIDUE_CLEANSE_TAG_REGEX = Regex("沐浴后|洗浴后|洗净|冲洗干净|淋浴后|泡澡后")
+    private val MAKEUP_SWEAT_OR_FLUSH_REGEX = Regex(
+        "一身冷汗|一身热汗|一身汗|香汗淋漓|香汗|汗湿|薄汗|微汗|汗流浃背|大汗淋漓|潮红|绯红|红晕未退|发丝凌乱|头发凌乱|乱发"
+    )
+    private val MAKEUP_WEAK_SURFACE_REGEX = Regex("薄汗|微汗|淡红|微红|浅红|几缕乱发|余汗")
+
+    private fun weakenResidueVisualTag(tag: String): String {
+        return tag
+            .replace("香汗淋漓", "薄汗微潮")
+            .replace("大汗淋漓", "微汗")
+            .replace("汗湿淋漓", "薄汗微湿")
+            .replace("湿透", "微潮")
+            .replace("淋漓", "薄汗")
+            .replace("湿发滴水", "发丝微潮")
+            .replace("满身汗", "薄汗")
+            .replace("潮红未退", "余韵淡红")
+            .replace("红潮未退", "余韵淡红")
+            .replace("双颊绯红", "颊边淡红")
+            .replace("耳根通红", "耳尖微红")
+            .replace("余韵绯红", "余韵浅红")
+            .replace("吻痕明显", "浅淡吻痕")
+            .replace("咬痕鲜红", "浅淡牙印")
+    }
+
+    /** 同日稍后且身体连续（非跨日、非沐浴洗净）：亲密残留从强态降级为弱态，再逐步消退，而非一刀切清空或永不消退。 */
+    private fun decayIntimateResidueOnSameDayLater(state: ActiveContinuityState): ActiveContinuityState? {
+        if (RESIDUE_CLEANSE_TAG_REGEX.containsMatchIn(state.visualTag)) return null
+        if (RESIDUE_STRONG_TAG_REGEX.containsMatchIn(state.visualTag)) {
+            // 强态降为弱一级，保持原 scope：SCENE 强态下次同日转场再清，DAY 弱态可跨一次同日转场。
+            return state.copy(visualTag = weakenResidueVisualTag(state.visualTag))
+        }
+        if (RESIDUE_WEAK_TAG_REGEX.containsMatchIn(state.visualTag)) {
+            return if (state.scope == PersistenceScope.SCENE) null else state
+        }
+        return if (state.scope == PersistenceScope.SCENE) null else state
+    }
+
+    /** 局部体表汗液/潮红/发丝凌乱衰减：强态先弱化为薄汗/淡红/微乱，弱态跨场逐步消退。 */
+    private fun decayBodySurfaceMakeup(state: ActiveContinuityState): ActiveContinuityState? {
+        if (RESIDUE_CLEANSE_TAG_REGEX.containsMatchIn(state.visualTag)) return null
+        if (!MAKEUP_SWEAT_OR_FLUSH_REGEX.containsMatchIn(state.visualTag)) {
+            return if (state.scope == PersistenceScope.SCENE) null else state
+        }
+        if (MAKEUP_WEAK_SURFACE_REGEX.containsMatchIn(state.visualTag)) {
+            return if (state.scope == PersistenceScope.SCENE) null else state
+        }
+        val weakened = state.visualTag
+            .replace("香汗淋漓", "薄汗")
+            .replace("大汗淋漓", "薄汗")
+            .replace("汗流浃背", "微汗")
+            .replace("汗湿", "薄汗")
+            .replace("一身冷汗", "额角薄汗")
+            .replace("一身热汗", "微汗")
+            .replace("一身汗", "微汗")
+            .replace("潮红未退", "淡淡红晕")
+            .replace("红晕未退", "淡淡红晕")
+            .replace("潮红", "淡红")
+            .replace("绯红", "微红")
+            .replace("头发凌乱", "几缕乱发")
+            .replace("发丝凌乱", "几缕乱发")
+            .replace("乱发披散", "几缕乱发")
+        return state.copy(visualTag = weakened)
+    }
+
     fun foldProject(input: ContinuityFoldInput): ContinuityFoldResult {
         val chaptersByEpisode = input.chapters
             .sortedWith(compareBy<ChapterContinuityEvents>({ it.episodeNumber }, { it.updatedAtMs }, { it.episodeId }))
@@ -204,6 +278,14 @@ object ContinuityFoldEngine {
 
         val resolvedByShot = LinkedHashMap<Pair<Int, Int>, ResolvedShotContinuity>()
         val episodeEndStates = LinkedHashMap<Int, List<ActiveContinuityState>>()
+
+        // 旧 MANUAL 条目仅在锁生效锚点之后、尚未被同槽位更新 deltaEvent 覆盖时优先；
+        // 一旦锚点之后出现新的 SET/UPDATE/CLEAR（含后续话换装/褪衣），立即让位且不回跳。
+        val mainlineDeltaPosBySlot = HashMap<String, Pair<Int, Int>>()
+        val legacyAnchorPosById = HashMap<String, Pair<Int, Int>>()
+        val supersededLegacyIds = HashSet<String>()
+        fun legacyIdentityOf(legacy: MappedLegacyEntry): String =
+            "${legacy.slotKey}|${legacy.startEpisodeIndex}|${legacy.endEpisodeIndex}|${legacy.state.provenance.sourceEventId}"
 
         var previousSceneId = ""
         var previousChapterTailAnchor = ""
@@ -379,8 +461,12 @@ object ContinuityFoldEngine {
                             episodeNumber = episodeNumber,
                             pinnedSlots = if (inFlashback) emptySet() else pinnedSlots
                         )
-                        if (inFlashback && appliedSlot != null) {
-                            flashbackModifiedSlots.add(appliedSlot)
+                        if (appliedSlot != null) {
+                            if (inFlashback) {
+                                flashbackModifiedSlots.add(appliedSlot)
+                            } else {
+                                mainlineDeltaPosBySlot[appliedSlot] = episodeNumber to eventShot
+                            }
                         }
                     }
                     lastProcessedEventShotIndex = eventShot
@@ -401,6 +487,7 @@ object ContinuityFoldEngine {
                             } else {
                                 pinnedSlots.remove(key)
                                 clearedByOverrideAtEp[key] = episodeNumber
+                                mainlineDeltaPosBySlot[key] = episodeNumber to shotIndex
                             }
                         }
                         ShotOverrideAction.PIN_FROM_THIS_SHOT -> {
@@ -426,6 +513,15 @@ object ContinuityFoldEngine {
                     if (clearedAt != null && legacy.startEpisodeIndex <= clearedAt) continue
                     if (legacy.slotKey in pinnedSlots) continue
                     if (inFlashback && legacy.slotKey in flashbackModifiedSlots) continue
+                    val legacyId = legacyIdentityOf(legacy)
+                    val anchorPos = legacyAnchorPosById.getOrPut(legacyId) { episodeNumber to shotIndex }
+                    val latestDeltaPos = mainlineDeltaPosBySlot[legacy.slotKey]
+                    val superseded = legacyId in supersededLegacyIds ||
+                        (latestDeltaPos != null && isPositionAfter(latestDeltaPos, anchorPos))
+                    if (superseded) {
+                        if (!inFlashback) supersededLegacyIds.add(legacyId)
+                        continue
+                    }
                     effectiveMap[legacy.slotKey] = legacy.state
                 }
 
@@ -513,12 +609,15 @@ object ContinuityFoldEngine {
             }
             for (eventShot in tailEventShots) {
                 for (event in eventsByShot[eventShot].orEmpty()) {
-                    applyDeltaEvent(
+                    val appliedSlot = applyDeltaEvent(
                         targetMap = tailTargetMap,
                         event = event,
                         episodeNumber = episodeNumber,
                         pinnedSlots = if (tailInFlashback) emptySet() else pinnedSlots
                     )
+                    if (appliedSlot != null && !tailInFlashback) {
+                        mainlineDeltaPosBySlot[appliedSlot] = episodeNumber to eventShot
+                    }
                 }
             }
 
@@ -541,6 +640,14 @@ object ContinuityFoldEngine {
                 val clearedAt = clearedByOverrideAtEp[legacy.slotKey]
                 if (clearedAt != null && legacy.startEpisodeIndex <= clearedAt) continue
                 if (legacy.slotKey in pinnedSlots) continue
+                val legacyId = legacyIdentityOf(legacy)
+                val anchorPos = legacyAnchorPosById.getOrPut(legacyId) {
+                    legacy.startEpisodeIndex to (shotMetas.firstOrNull()?.shotIndex ?: 1)
+                }
+                val latestDeltaPos = mainlineDeltaPosBySlot[legacy.slotKey]
+                val superseded = legacyId in supersededLegacyIds ||
+                    (latestDeltaPos != null && isPositionAfter(latestDeltaPos, anchorPos))
+                if (superseded) continue
                 endSnapshotMap[legacy.slotKey] = legacy.state
             }
             episodeEndStates[episodeNumber] = endSnapshotMap.values.sortedWith(STATE_ORDER)
@@ -665,9 +772,11 @@ object ContinuityFoldEngine {
                         if (state.scope == PersistenceScope.SCENE) null else state
                 }
 
-                ContinuityV2Category.INJURY_MAKEUP,
+                ContinuityV2Category.INJURY_MAKEUP ->
+                    decayBodySurfaceMakeup(state)
+
                 ContinuityV2Category.INTIMATE_RESIDUE ->
-                    if (state.scope == PersistenceScope.SCENE) null else state
+                    decayIntimateResidueOnSameDayLater(state)
 
                 ContinuityV2Category.DAMAGE_TIER,
                 ContinuityV2Category.ARENA_DESTRUCTION -> null
@@ -766,6 +875,11 @@ object ContinuityFoldEngine {
         val cleanSubjectId = event.subjectId.trim().ifEmpty { ContinuitySlotKey.GLOBAL_SUBJECT }
         val cleanSuffix = event.slotSuffix.trim()
         val prev = targetMap[slotKey]
+        val mergedVisualTag = if (event.category == ContinuityV2Category.COSTUME && prev != null) {
+            mergeCostumeTagKeepingGarmentAnchor(prev.visualTag, event.visualTag)
+        } else {
+            event.visualTag.trim()
+        }
 
         // 战损与场地破损阶梯：连续战斗中只升不降（显式 CLEAR 或休整转场除外）
         if ((event.category == ContinuityV2Category.DAMAGE_TIER || event.category == ContinuityV2Category.ARENA_DESTRUCTION) &&
@@ -800,7 +914,7 @@ object ContinuityFoldEngine {
             subjectId = cleanSubjectId,
             subjectName = event.subjectName.trim().ifEmpty { cleanSubjectId },
             slotSuffix = cleanSuffix,
-            visualTag = event.visualTag.trim(),
+            visualTag = mergedVisualTag,
             numericTier = event.numericTier,
             variantId = event.variantId?.trim()?.takeIf { it.isNotEmpty() },
             scope = event.scope,
@@ -815,6 +929,40 @@ object ContinuityFoldEngine {
             )
         )
         return slotKey
+    }
+
+    private val GARMENT_NOUN_FOR_MERGE_REGEX = Regex(
+        "风衣|西装|西服|礼服|长袍|战甲|铠甲|校服|白裙|黑裙|红裙|长裙|短裙|裙子|连衣裙|雨衣|外套|斗篷|大衣|夹克|衬衫|卫衣|毛衣|制服|睡衣|道袍|汉服|旗袍|婚纱|婚服|工装|丝袜|裤袜|内衣|胸衣|背心|T恤|长裤|短裤|牛仔裤"
+    )
+    private val STOCKING_DAMAGE_FOR_MERGE_REGEX = Regex("(?:丝袜|裤袜)(?:破损|勾丝|撕裂|破洞|扯破)")
+    private val COSTUME_MODIFIER_ONLY_REGEX = Regex(
+        "^(?:衣着)?(?:微乱|凌乱|凌乱不堪|衣衫不整|领口微散|领口松散|领口敞开|衣襟敞开|湿透|微湿|半湿|染血|沾血|污渍|泥渍|撕裂|破损|扯开|被扯开|半褪|滑落|汗湿)[了]?$"
+    )
+
+    /**
+     * COSTUME 单槽合并保护：若新事件仅描述「衣衫凌乱/湿透/破损」等状态修饰而无明确衣物名词，
+     * 保留前序服装锚点（如「黑色风衣（衣摆微湿）」），避免基础穿搭被裸状态词覆盖丢失。
+     */
+    private fun mergeCostumeTagKeepingGarmentAnchor(prevTag: String, newTag: String): String {
+        val prevClean = prevTag.trim()
+        val newClean = newTag.trim()
+        if (newClean.isEmpty()) return prevClean
+        if (prevClean.isEmpty()) return newClean
+        if (GARMENT_NOUN_FOR_MERGE_REGEX.containsMatchIn(newClean) &&
+            !STOCKING_DAMAGE_FOR_MERGE_REGEX.containsMatchIn(newClean)
+        ) {
+            return newClean
+        }
+        val looksLikePureModifier = COSTUME_MODIFIER_ONLY_REGEX.containsMatchIn(newClean) ||
+            STOCKING_DAMAGE_FOR_MERGE_REGEX.containsMatchIn(newClean) ||
+            (newClean.length <= 14 && Regex("凌乱|湿透|微湿|破损|染血|沾血|扯开|敞开|撕裂|勾丝|半褪|滑落|汗湿").containsMatchIn(newClean) &&
+                !Regex("换|穿|脱|卸|褪下|取").containsMatchIn(newClean))
+        if (!looksLikePureModifier) return newClean
+        // 防止在括号修饰上无限嵌套膨胀
+        val basePart = prevClean.substringBefore('（').trim().ifEmpty { prevClean }
+        val existingMod = prevClean.substringAfter('（', "").substringBefore('）').trim()
+        val mergedMod = if (existingMod.isNotEmpty()) "$existingMod，$newClean" else newClean
+        return "${basePart}（${mergedMod.take(28)}）".take(72)
     }
 
     private fun promoteToInheritedProvenance(

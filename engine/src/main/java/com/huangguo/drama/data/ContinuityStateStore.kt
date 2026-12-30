@@ -287,10 +287,38 @@ class ContinuityStateStore(private val baseDir: File) {
         val existing = readEntriesLocked(file, owner).toMutableList()
         val ids = existing.mapTo(hashSetOf()) { it.id }
         val observations = candidates.filter { it.description.isNotBlank() }.map { candidate ->
+            val cleanSubject = candidate.subjectName.trim().ifEmpty { defaultSubjectFor(candidate.category) }
+            val cleanDesc = candidate.description.trim()
+            val isModifierOnlyCostume = !GARMENT_NOUN_EXTRACT_REGEX.containsMatchIn(cleanDesc) ||
+                STOCKING_DAMAGE_REGEX.containsMatchIn(cleanDesc)
+            val mergedDesc = if (candidate.category == ContinuityCategory.COSTUME &&
+                cleanDesc.isNotEmpty() && isModifierOnlyCostume
+            ) {
+                val slot = Slot(ContinuityCategory.COSTUME, cleanSubject.lowercase(), null)
+                val baseEntry = existing
+                    .filter {
+                        it.isActive && it.category == ContinuityCategory.COSTUME && it.slot() == slot &&
+                            GARMENT_NOUN_EXTRACT_REGEX.containsMatchIn(it.description) &&
+                            !STOCKING_DAMAGE_REGEX.containsMatchIn(it.description) &&
+                            (it.startEpisodeIndex < episodeIndex || (it.startEpisodeIndex == episodeIndex && it.covers(episodeIndex)))
+                    }
+                    .maxByOrNull { it.startEpisodeIndex }
+                if (baseEntry != null) {
+                    val basePart = baseEntry.description.substringBefore('（').trim().ifEmpty { baseEntry.description }
+                    val existingMod = baseEntry.description.substringAfter('（', "").substringBefore('）').trim()
+                    val newMod = COSTUME_MODIFIER_CUE_REGEX.find(cleanDesc)?.value ?: cleanDesc.take(18)
+                    val mergedMod = if (existingMod.isNotEmpty() && !existingMod.contains(newMod)) {
+                        "$existingMod，$newMod"
+                    } else {
+                        existingMod.ifEmpty { newMod }
+                    }
+                    "${basePart}（${mergedMod.take(28)}）".take(MAX_EXTRACTED_DESCRIPTION_LEN)
+                } else cleanDesc
+            } else cleanDesc
             candidate.copy(
                 projectId = owner,
-                subjectName = candidate.subjectName.trim().ifEmpty { defaultSubjectFor(candidate.category) },
-                description = candidate.description.trim(),
+                subjectName = cleanSubject,
+                description = mergedDesc,
                 startEpisodeIndex = episodeIndex,
                 endEpisodeIndex = if (candidate.category.isEphemeralAutoScope()) episodeIndex else candidate.endEpisodeIndex,
                 isActive = true,
@@ -700,6 +728,7 @@ class ContinuityStateStore(private val baseDir: File) {
 
         val now = System.currentTimeMillis()
         val bySlot = LinkedHashMap<String, ContinuityEntry>()
+        val chapterInjuryBySubject = LinkedHashMap<String, MutableList<String>>()
         var lastMentionedCharacter: String? = null
 
         for (sentence in sentences) {
@@ -720,7 +749,6 @@ class ContinuityStateStore(private val baseDir: File) {
                 .filter { it.length >= 2 }
                 .toList()
 
-            val injuryBySubject = LinkedHashMap<String, MutableList<String>>()
             val locationClauses = mutableListOf<String>()
             val weatherClauses = mutableListOf<String>()
 
@@ -753,7 +781,14 @@ class ContinuityStateStore(private val baseDir: File) {
                 }
 
                 if (resolvedCharacter != null && INJURY_RULE_REGEX.containsMatchIn(clause)) {
-                    injuryBySubject.getOrPut(resolvedCharacter) { mutableListOf() }.add(excerpt)
+                    chapterInjuryBySubject.getOrPut(resolvedCharacter) { mutableListOf() }.add(excerpt)
+                }
+
+                // 体表汗液/潮红/发丝凌乱归入身体妆面状态槽（INJURY_MAKEUP），不占用 COSTUME 服装槽；可多子句累积合并。
+                if (resolvedCharacter != null && BODY_SURFACE_STATE_REGEX.containsMatchIn(clause) &&
+                    !BODY_SURFACE_EXCLUDE_REGEX.containsMatchIn(clause)
+                ) {
+                    chapterInjuryBySubject.getOrPut(resolvedCharacter) { mutableListOf() }.add(excerpt)
                 }
 
                 val propMatch = if (resolvedCharacter != null) PROP_RULE_REGEX.find(clause) else null
@@ -780,17 +815,6 @@ class ContinuityStateStore(private val baseDir: File) {
                 }
             }
 
-            for ((subject, parts) in injuryBySubject) {
-                putCandidateForSlot(
-                    bySlot = bySlot,
-                    projectId = projectId,
-                    episodeIndex = episodeIndex,
-                    category = ContinuityCategory.INJURY_MAKEUP,
-                    subjectName = subject,
-                    description = parts.distinct().joinToString("，").take(MAX_EXTRACTED_DESCRIPTION_LEN),
-                    updatedAtMs = now
-                )
-            }
             if (weatherClauses.isNotEmpty()) {
                 putCandidateForSlot(
                     bySlot = bySlot,
@@ -815,6 +839,18 @@ class ContinuityStateStore(private val baseDir: File) {
             }
         }
 
+        for ((subject, parts) in chapterInjuryBySubject) {
+            putCandidateForSlot(
+                bySlot = bySlot,
+                projectId = projectId,
+                episodeIndex = episodeIndex,
+                category = ContinuityCategory.INJURY_MAKEUP,
+                subjectName = subject,
+                description = parts.distinct().joinToString("，").take(MAX_EXTRACTED_DESCRIPTION_LEN),
+                updatedAtMs = now
+            )
+        }
+
         return bySlot.values.take(MAX_AUTO_EXTRACTED_PER_EPISODE)
     }
 
@@ -836,18 +872,48 @@ class ContinuityStateStore(private val baseDir: File) {
         val slotKey = "${category.name}|${subjectName.lowercase()}" +
             if (category == ContinuityCategory.PROP) "|${slotSuffix.ifEmpty { description.trim().lowercase() }}" else ""
         val endEpisode = if (category.isEphemeralAutoScope()) episodeIndex else null
+        val mergedDescription = if (category == ContinuityCategory.COSTUME) {
+            mergeCostumeCandidateDescription(bySlot[slotKey]?.description, description)
+        } else {
+            description
+        }
         bySlot[slotKey] = ContinuityEntry(
             id = UUID.randomUUID().toString(),
             projectId = projectId.trim(),
             category = category,
             subjectName = subjectName,
-            description = description,
+            description = mergedDescription,
             startEpisodeIndex = episodeIndex,
             endEpisodeIndex = endEpisode,
             isActive = true,
             updatedAtMs = updatedAtMs,
             origin = ContinuityOrigin.AUTO
         )
+    }
+
+    /**
+     * COSTUME 单槽保护基础服装锚点：当新候选只是「衣衫凌乱/湿透/破损」等状态词而无服装名词时，
+     * 与前序已识别的服装合并为「基础衣物（状态修饰）」，避免把黑色风衣覆盖成裸的「衣服湿透」。
+     */
+    private fun mergeCostumeCandidateDescription(existingDesc: String?, newDesc: String): String {
+        val cleanNew = newDesc.trim()
+        val newIsStockingDamage = STOCKING_DAMAGE_REGEX.containsMatchIn(cleanNew)
+        if (existingDesc.isNullOrBlank() ||
+            (GARMENT_NOUN_EXTRACT_REGEX.containsMatchIn(cleanNew) && !newIsStockingDamage)
+        ) {
+            return cleanNew
+        }
+        val cleanExisting = existingDesc.trim()
+        if (!GARMENT_NOUN_EXTRACT_REGEX.containsMatchIn(cleanExisting)) return cleanNew
+        val modifierCue = COSTUME_MODIFIER_CUE_REGEX.find(cleanNew)?.value ?: cleanNew.take(18)
+        val basePart = cleanExisting.substringBefore('（').trim().ifEmpty { cleanExisting }
+        val existingMod = cleanExisting.substringAfter('（', "").substringBefore('）').trim()
+        val mergedMod = if (existingMod.isNotEmpty() && !existingMod.contains(modifierCue)) {
+            "$existingMod，$modifierCue"
+        } else {
+            existingMod.ifEmpty { modifierCue }
+        }
+        return "${basePart}（${mergedMod.take(28)}）".take(MAX_EXTRACTED_DESCRIPTION_LEN)
     }
 
     private fun storeFileFor(projectId: String): File =
@@ -1100,19 +1166,31 @@ class ContinuityStateStore(private val baseDir: File) {
         private val LEADING_THIRD_PERSON_REGEX = Regex("""^(?:他|她)(?!们)""")
 
         private const val GARMENT_NOUNS =
-            "风衣|西装|西服|礼服|长袍|战甲|铠甲|校服|白裙|黑裙|红裙|长裙|短裙|裙子|雨衣|外套|斗篷|大衣|夹克|衬衫|卫衣|毛衣|制服|睡衣|道袍|汉服|旗袍|婚纱|婚服|工装"
+            "风衣|西装|西服|礼服|长袍|战甲|铠甲|校服|白裙|黑裙|红裙|长裙|短裙|裙子|连衣裙|雨衣|外套|斗篷|大衣|夹克|衬衫|卫衣|毛衣|制服|睡衣|道袍|汉服|旗袍|婚纱|婚服|工装|丝袜|裤袜|睡裙|衬裙|吊带裙"
         private const val PROP_NOUNS =
             "长剑|短刀|匕首|宝剑|佩剑|飞刀|长枪|手枪|步枪|弩箭|玉佩|戒指|婚戒|项链|手链|耳环|发簪|发钗|信封|密信|钥匙|U盘|文件袋|档案袋|黑伞|雨伞|手电筒|怀表|折扇|罗盘|令牌|印章|合同|证件|护照|手提箱|行李箱|背包|拐杖|轮椅|眼镜|墨镜|面具|护身符|平安符|锦囊|木匣|铁盒|药瓶|酒壶|古籍|相框|照片"
 
         private val COSTUME_RULE_REGEX = Regex(
-            "(?:换上|换了|穿上|披上|身穿|身着|穿着|脱下)[^。！？；，、]{0,10}(?:$GARMENT_NOUNS)|衣衫破损|衣服湿透|浑身湿透|染血的衣|带血的衣"
+            "(?:换上|换了|穿上|披上|身穿|身着|穿着|脱下)[^。！？；，、]{0,10}(?:$GARMENT_NOUNS)|" +
+                "衣衫破损|衣服湿透|浑身湿透|衣衫湿透|衣物湿透|衣衫凌乱|衣衫不整|衣襟敞开|领口敞开|衣摆撕裂|裙摆破损|丝袜破损|丝袜勾丝|裤袜破损|裤袜勾丝|染血的衣|带血的衣"
         )
         private val COSTUME_IDIOM_EXCLUDE_REGEX = Regex(
-            "鸡皮疙瘩|一身冷汗|一身汗|一身轻松|一身毛病"
+            "鸡皮疙瘩|一身轻松|一身毛病"
+        )
+        private val GARMENT_NOUN_EXTRACT_REGEX = Regex("(?:$GARMENT_NOUNS)")
+        private val STOCKING_DAMAGE_REGEX = Regex("(?:丝袜|裤袜)(?:破损|勾丝|撕裂|破洞|扯破)")
+        private val COSTUME_MODIFIER_CUE_REGEX = Regex(
+            "衣衫湿透|衣物湿透|衣服湿透|浑身湿透|湿透|衣衫凌乱|衣衫不整|衣襟敞开|领口敞开|衣摆撕裂|裙摆破损|衣衫破损|" +
+                "丝袜破损|丝袜勾丝|裤袜破损|裤袜勾丝|破损|勾丝"
         )
         private val INJURY_RULE_REGEX = Regex(
             "(受伤|负伤|流血|鲜血|渗血|血迹|擦伤|割伤|划伤|刺伤|骨折|脱臼|包扎|绷带|纱布|创可贴|淤青|青紫|伤疤|疤痕|脸色苍白|中毒|泪痕|哭红|鼻青脸肿|嘴角出血)"
         )
+        private val BODY_SURFACE_STATE_REGEX = Regex(
+            "一身冷汗|一身热汗|一身汗|香汗淋漓|香汗|汗湿|薄汗|微汗|汗流浃背|大汗淋漓|额角渗汗|鬓角汗珠|" +
+                "潮红未退|红潮未退|潮红|绯红|红晕未退|耳尖泛红|发丝凌乱|头发凌乱|乱发披散|碎发凌乱|鬓发凌乱"
+        )
+        private val BODY_SURFACE_EXCLUDE_REGEX = Regex("鸡皮疙瘩")
         private val PROP_RULE_REGEX = Regex(
             "(?:手持|紧握着|紧握|握着|握紧|拿着|取出(?!来)|掏出|拔出|戴上|戴着|佩戴|拎着|抱着|背着|揣着|藏着|带着|挂着|系着|撑着|打着|提着|拖着|推着|别着)[^。！？；，、]{0,10}($PROP_NOUNS)"
         )

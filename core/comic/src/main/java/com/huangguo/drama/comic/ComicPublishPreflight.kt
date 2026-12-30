@@ -1019,6 +1019,7 @@ object ComicPublishPreflightChecker {
                     )
                 }
             }
+            checkPanelConsistencyAndTone(ch, checkDuplicates, findings)
         }
         val cover = customCoverPath.trim()
         if (cover.isNotEmpty() && !ComicExporter.isDecodableImage(File(cover))) {
@@ -1033,6 +1034,235 @@ object ComicPublishPreflightChecker {
         }
         return findings
     }
+
+    /**
+     * 出版级分格一致性增强预检（全部为非阻断 WARNING）：
+     * 1. `panelIndex` 断号/跳号与重复编号；
+     * 2. 相邻 READY 成格分辨率突变（双模型 sunburst / flash 混排清晰度跳变）；
+     * 3. 非相邻重复成图（相同路径或内容 SHA-256 相同，避开紧邻回指）；
+     * 4. 同场相邻分格色调/肤色均值突变粗筛（≤128px 缩略采样 + 异常兜底）。
+     */
+    private fun checkPanelConsistencyAndTone(
+        ch: ComicChapter,
+        checkDuplicates: Boolean,
+        findings: MutableList<ComicPreflightFinding>
+    ) {
+        val sorted = ch.panels.sortedBy { it.panelIndex }
+        if (sorted.isEmpty()) return
+
+        // 1. panelIndex gaps and duplicates
+        val indices = sorted.map { it.panelIndex }
+        val counts = indices.groupingBy { it }.eachCount()
+        val duplicated = counts.filterValues { it > 1 }.keys.sorted()
+        if (duplicated.isNotEmpty()) {
+            findings += ComicPreflightFinding(
+                ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
+                "DUPLICATE_PANEL_INDEX",
+                "第 ${ch.chapterNumber} 话存在重复的分格编号 panelIndex=${duplicated.joinToString("、")}（共 ${duplicated.size} 组），导出排序或分页可能出现错乱，请检查分格顺序"
+            )
+        }
+        val distinctSorted = indices.distinct().sorted()
+        val expectedStart = distinctSorted.first()
+        val expectedEnd = distinctSorted.last()
+        val missing = if (expectedEnd - expectedStart < 100_000) {
+            val present = distinctSorted.toHashSet()
+            (expectedStart..expectedEnd).filterNot { it in present }
+        } else emptyList()
+        val nonZeroStartGap = expectedStart > 1
+        if (missing.isNotEmpty() || nonZeroStartGap) {
+            val missingText = when {
+                nonZeroStartGap && missing.isEmpty() -> "起始编号从 $expectedStart 开始（非 0/1）"
+                nonZeroStartGap -> "起始编号从 $expectedStart 开始，且缺少 ${missing.take(8).joinToString("、")}"
+                else -> "缺少编号 ${missing.take(8).joinToString("、")}${if (missing.size > 8) " 等" else ""}"
+            }
+            findings += ComicPreflightFinding(
+                ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
+                "PANEL_INDEX_GAP",
+                "第 ${ch.chapterNumber} 话分格编号 panelIndex 不连续：$missingText（共 ${sorted.size} 格，编号范围 $expectedStart..$expectedEnd），请确认是否有分格被误删或调换了顺序"
+            )
+        }
+
+        // Cache image dimensions per path for O(N) lookups across resolution/tone checks.
+        val dimsCache = HashMap<String, Pair<Int, Int>?>()
+        fun dimsOf(path: String): Pair<Int, Int>? = dimsCache.getOrPut(path) {
+            val f = File(path)
+            if (!f.isFile) null else probeImageDimensions(f)
+        }
+
+        val readyPanels = sorted.filter { it.status == ComicPanelStatus.READY && it.imagePath.isNotBlank() }
+
+        // 2. Adjacent resolution jump (dual-model sunburst vs flash mixing).
+        val resolutionJumpPairs = mutableListOf<Pair<ComicPanel, String>>()
+        for (i in 0 until readyPanels.size - 1) {
+            val a = readyPanels[i]
+            val b = readyPanels[i + 1]
+            val da = dimsOf(a.imagePath)
+            val db = dimsOf(b.imagePath)
+            if (da == null || db == null) continue
+            val wDiffRatio = abs(da.first - db.first).toDouble() / minOf(da.first, db.first).coerceAtLeast(1)
+            val areaA = da.first.toDouble() * da.second
+            val areaB = db.first.toDouble() * db.second
+            val areaRatio = maxOf(areaA, areaB) / minOf(areaA, areaB).coerceAtLeast(1.0)
+            if (areaRatio > 2.5 || wDiffRatio > 0.40) {
+                resolutionJumpPairs += a to "${da.first}x${da.second}"
+                resolutionJumpPairs += b to "${db.first}x${db.second}"
+            }
+        }
+        if (resolutionJumpPairs.isNotEmpty()) {
+            val sample = resolutionJumpPairs.distinctBy { it.first.id }.take(4)
+                .joinToString("、") { "panelIndex ${it.first.panelIndex}(${it.second})" }
+            findings += ComicPreflightFinding(
+                ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
+                "PANEL_RESOLUTION_JUMP",
+                "第 ${ch.chapterNumber} 话相邻分格像素分辨率跳变较大（$sample 等 ${resolutionJumpPairs.distinctBy { it.first.id }.size} 格），疑似 sunburst 高清格与 flash 标准格双模型混排导致清晰度或条漫宽度不一致，建议统一模型或重绘低清格"
+            )
+        }
+
+        // 3. Non-adjacent duplicate images (path equality + size-prefiltered SHA-256 cache).
+        if (checkDuplicates) {
+            val byPath = readyPanels.filter { it.imagePath.isNotBlank() }
+                .groupBy { runCatching { File(it.imagePath).canonicalPath }.getOrDefault(it.imagePath) }
+            val nonAdjPairs = linkedSetOf<String>()
+            val reportedIndices = sortedSetOf<Int>()
+            // Identical paths first (cheap, no hashing).
+            byPath.values.filter { it.size > 1 }.forEach { group ->
+                reportNonAdjacentGroup(group) { a, b ->
+                    if (nonAdjPairs.add("${minOf(a.panelIndex, b.panelIndex)}:${maxOf(a.panelIndex, b.panelIndex)}")) {
+                        reportedIndices += a.panelIndex
+                        reportedIndices += b.panelIndex
+                    }
+                    nonAdjPairs.size < 32
+                }
+            }
+            // Same file length candidates -> SHA-256 hash cache (avoids O(N^2) large-file reads).
+            val sizeBuckets = readyPanels.mapNotNull { p ->
+                val f = File(p.imagePath)
+                if (f.isFile && f.length() > 0L) Triple(p, f, f.length()) else null
+            }.groupBy { it.third }.filterValues { it.size > 1 }
+            val hashCache = HashMap<String, String?>()
+            fun cachedDigest(path: String): String? = hashCache.getOrPut(path) { sha256Hex(File(path)) }
+            for (bucket in sizeBuckets.values) {
+                val byHash = HashMap<String, MutableList<ComicPanel>>()
+                for (entry in bucket) {
+                    val digest = cachedDigest(entry.second.absolutePath) ?: continue
+                    byHash.getOrPut(digest) { mutableListOf() } += entry.first
+                }
+                for ((hash, panelsInGroup) in byHash) {
+                    if (hash.isBlank() || panelsInGroup.size < 2) continue
+                    reportNonAdjacentGroup(panelsInGroup) { a, b ->
+                        if (nonAdjPairs.add("${minOf(a.panelIndex, b.panelIndex)}:${maxOf(a.panelIndex, b.panelIndex)}")) {
+                            reportedIndices += a.panelIndex
+                            reportedIndices += b.panelIndex
+                        }
+                        nonAdjPairs.size < 32
+                    }
+                }
+            }
+            if (reportedIndices.isNotEmpty()) {
+                val preview = reportedIndices.take(8).joinToString("、")
+                findings += ComicPreflightFinding(
+                    ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
+                    "NON_ADJACENT_DUPLICATE_IMAGE",
+                    "第 ${ch.chapterNumber} 话有 ${reportedIndices.size} 格非相邻分格（panelIndex $preview${if (reportedIndices.size > 8) " 等" else ""}）使用了完全相同的成图，可能误复用了其他格的图片，请核对分镜画面"
+                )
+            }
+        }
+
+        // 4. Same-scene tone / skin saturation shift coarse screen (<=128px thumbnail, exception-safe).
+        val toneShiftPairs = mutableListOf<String>()
+        for (i in 0 until sorted.size - 1) {
+            val a = sorted[i]
+            val b = sorted[i + 1]
+            if (a.status != ComicPanelStatus.READY || b.status != ComicPanelStatus.READY) continue
+            if (!ComicToneHarmonizer.canHarmonizePair(a, b)) continue
+            val delta = runCatching {
+                val sa = thumbnailToneStats(File(a.imagePath))
+                val sb = thumbnailToneStats(File(b.imagePath))
+                if (sa == null || sb == null) null else {
+                    val meanDelta = (abs(sa.meanR - sb.meanR) + abs(sa.meanG - sb.meanG) + abs(sa.meanB - sb.meanB)) / 3f
+                    val satA = saturationOf(sa)
+                    val satB = saturationOf(sb)
+                    Pair(meanDelta, abs(satA - satB))
+                }
+            }.getOrNull() ?: continue
+            if (delta.first >= 36f || (delta.first >= 24f && delta.second >= 0.20f)) {
+                toneShiftPairs += "${a.panelIndex}/${b.panelIndex}(Δ${delta.first.toInt()})"
+            }
+        }
+        if (toneShiftPairs.isNotEmpty()) {
+            findings += ComicPreflightFinding(
+                ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
+                "PANEL_TONE_SHIFT",
+                "第 ${ch.chapterNumber} 话同场景相邻分格存在色调/肤色冷暖或饱和度突变（如 panelIndex ${toneShiftPairs.take(4).joinToString("、")} 格），建议开启色调统一或复核跨模型偏色"
+            )
+        }
+    }
+
+    private inline fun reportNonAdjacentGroup(
+        group: List<ComicPanel>,
+        onPair: (ComicPanel, ComicPanel) -> Boolean
+    ) {
+        outer@ for (i in group.indices) {
+            for (j in i + 1 until group.size) {
+                val a = group[i]
+                val b = group[j]
+                if (abs(a.panelIndex - b.panelIndex) <= 1) continue
+                if (!onPair(a, b)) break@outer
+            }
+        }
+    }
+
+    private fun saturationOf(stats: ComicToneHarmonizer.ChannelStats): Float {
+        val maxC = maxOf(stats.meanR, maxOf(stats.meanG, stats.meanB))
+        val minC = minOf(stats.meanR, minOf(stats.meanG, stats.meanB))
+        return if (maxC <= 1f) 0f else ((maxC - minC) / maxC).coerceIn(0f, 1f)
+    }
+
+    private fun thumbnailToneStats(file: File): ComicToneHarmonizer.ChannelStats? = runCatching {
+        if (!file.isFile || file.length() <= 0L) return@runCatching null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val bw = bounds.outWidth
+        val bh = bounds.outHeight
+        if (bw <= 0 || bh <= 0 || bw > 131072 || bh > 131072) return@runCatching null
+        var sample = 1
+        while (maxOf(bw, bh) / sample > 128) sample *= 2
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@runCatching null
+        try {
+            val scale = minOf(1f, 128f / maxOf(bmp.width, bmp.height).toFloat())
+            val targetW = (bmp.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (bmp.height * scale).toInt().coerceAtLeast(1)
+            val scaled = if (targetW != bmp.width || targetH != bmp.height) {
+                runCatching { Bitmap.createScaledBitmap(bmp, targetW, targetH, true) }.getOrNull() ?: bmp
+            } else bmp
+            try {
+                val pixels = IntArray(scaled.width * scaled.height)
+                scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
+                ComicToneHarmonizer.computeStats(pixels)
+            } finally {
+                if (scaled !== bmp) scaled.recycle()
+            }
+        } finally {
+            bmp.recycle()
+        }
+    }.getOrNull()
+
+    private fun sha256Hex(file: File): String? = runCatching {
+        val md = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        md.digest().joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+    }.getOrNull()
 
     private fun sha1Hex(file: File): String? = runCatching {
         val md = MessageDigest.getInstance("SHA-1")

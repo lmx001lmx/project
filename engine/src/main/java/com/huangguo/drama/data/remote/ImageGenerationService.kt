@@ -868,14 +868,29 @@ class ImageGenerationService(
     private var comicStaging = false
     internal fun forComicStaging(directory: File) = ImageGenerationService(support, directory, circuitBreaker).also { it.comicStaging = true }
 
-    private fun keyframeOutputFile(outputName: String): File {
+    private fun keyframeOutputFile(outputName: String, config: ImageModelConfig? = null): File {
         keyframesDir.mkdirs()
         val safeName = outputName.trim()
             .replace(Regex("""[/\\:*?"<>|]+"""), "_")
             .replace("..", "_")
             .trim('_')
             .ifBlank { "keyframe_${System.currentTimeMillis()}" }
-        val fileName = if (safeName.endsWith(".png", ignoreCase = true)) safeName else "$safeName.png"
+        // Callers passing an explicit image extension (including comic staging's `comic_<uuid>.png`
+        // and turnaround `.tmp_*.png`) expect that exact path back. Only choose the extension from
+        // `config.outputFormat` when `outputName` has no explicit image extension.
+        val cleanExt = safeName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val fileName = when (cleanExt) {
+            "png" -> safeName
+            "jpg", "jpeg", "webp" -> safeName
+            else -> {
+                val ext = when (config?.outputFormat?.trim()?.lowercase(Locale.ROOT)) {
+                    "jpg", "jpeg" -> "jpg"
+                    "webp" -> "webp"
+                    else -> "png"
+                }
+                "$safeName.$ext"
+            }
+        }
         return File(keyframesDir, fileName)
     }
 
@@ -894,7 +909,7 @@ class ImageGenerationService(
         denoise: Double? = null,
         controlNetImagePath: String? = null
     ): GeneratedKeyframeResult {
-        val outputFile = keyframeOutputFile(outputName)
+        val outputFile = keyframeOutputFile(outputName, config)
         val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
         val effectiveSize = resolveEffectiveSize(config, aspectRatio)
         val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
@@ -1013,7 +1028,7 @@ class ImageGenerationService(
     ): GeneratedKeyframeResult {
         val cleanInstruction = editInstruction.trim()
         require(cleanInstruction.isNotEmpty()) { "局部重绘指令不能为空" }
-        val outputFile = keyframeOutputFile(outputName)
+        val outputFile = keyframeOutputFile(outputName, config)
         val effectiveSize = resolveEffectiveSize(config, aspectRatio)
         val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
         if (effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT) {
@@ -1215,6 +1230,8 @@ class ImageGenerationService(
             maskFile = maskFile,
             outputFile = result.localFile
         )
+        // Local composite writes PNG bytes; align content with result.localFile's extension (path unchanged).
+        runCatching { ensureImageMatchesPathExtension(result.localFile) }
         if (composite.fullFrameRefinement) {
             return result.copy(
                 editMode = mode.name,
@@ -1425,7 +1442,11 @@ class ImageGenerationService(
             val detail = compiled.notices.joinToString("；").ifBlank { "工作流不支持 Inpaint 节点注入" }
             throw MaskEditUnsupportedException(detail)
         }
-        return comfyClient.generate(config, compiled, outputFile)
+        return runCatching {
+            val comfyResult = comfyClient.generate(config, compiled, outputFile)
+            ensureImageMatchesPathExtension(outputFile)
+            comfyResult
+        }.getOrThrow()
     }
 
     private data class ComfyUploadedRefBundle(
@@ -1547,6 +1568,7 @@ class ImageGenerationService(
             coroutineContext.ensureActive()
             val url = reader.resolve(resp, outputFile)
             if (url.isNotBlank()) downloadImageToFile(url, outputFile, config.effectiveMaxRetries())
+            else ensureImageMatchesPathExtension(outputFile)
             GeneratedKeyframeResult(localFile = outputFile, remoteUrl = url, usedRemote = true)
         } finally {
             staged.delete()
@@ -2080,7 +2102,7 @@ class ImageGenerationService(
                         throw AdapterException(resp.code, "下载关键帧图片字节流为空")
                     }
                 }
-                publishImage(tmpFile, outputFile)
+                publishImagePreservingPath(tmpFile, outputFile)
                 return@withContext
             } catch (ce: CancellationException) {
                 throw ce
@@ -2097,6 +2119,115 @@ class ImageGenerationService(
             }
             delay(500L * (attempt + 1))
         }
+    }
+
+    /**
+     * Normalizes file extension without renaming [outputFile] (callers rely on the exact path, e.g.
+     * `ComicGenerationPipeline` checks `generated.localFile == temp` and turnaround checks `staged`).
+     * Only re-encodes when the byte format differs from the extension; matching formats are untouched.
+     */
+    private fun ensureImageMatchesPathExtension(file: File) {
+        if (!file.isFile || file.length() == 0L) return
+        val actualExt = comicImageExtension(file) ?: return
+        val targetExt = when (file.extension.lowercase(Locale.ROOT)) {
+            "jpg", "jpeg" -> "jpg"
+            "webp" -> "webp"
+            else -> "png"
+        }
+        if (actualExt == targetExt) return
+        val stagedCopy = File(file.parentFile ?: keyframesDir, ".raw_${System.currentTimeMillis()}_${file.name}")
+        try {
+            file.copyTo(stagedCopy, overwrite = true)
+            publishImagePreservingPath(stagedCopy, file)
+        } finally {
+            stagedCopy.delete()
+        }
+    }
+
+    /**
+     * Writes staged image into [outputFile] without changing its path or extension:
+     * - Validates magic header + decodable dimensions so HTML error pages never overwrite existing images.
+     * - If the source bytes already match [outputFile]'s extension, atomically moves the raw bytes untouched
+     *   (no lossy Bitmap round-trip, no size inflation).
+     * - Otherwise encodes to the format matching [outputFile]'s extension (.png/.jpg/.webp).
+     */
+    private fun publishImagePreservingPath(staged: File, outputFile: File) {
+        val stagedExt = comicImageExtension(staged)
+        if (stagedExt == null || !isValidDecodableImage(staged)) {
+            throw AdapterException(200, "生图结果不是可解码的图片，未覆盖原图")
+        }
+        val targetExt = when (outputFile.extension.lowercase(Locale.ROOT)) {
+            "jpg", "jpeg" -> "jpg"
+            "webp" -> "webp"
+            else -> "png"
+        }
+        outputFile.parentFile?.mkdirs()
+        if (stagedExt == targetExt) {
+            moveFileAtomically(staged, outputFile)
+            return
+        }
+        if (!convertImageToFormat(staged, outputFile, targetExt)) {
+            throw AdapterException(200, "生图结果无法转换为 ${targetExt.uppercase(Locale.ROOT)}")
+        }
+    }
+
+    private fun comicImageExtension(file: File): String? =
+        runCatching { com.huangguo.drama.comic.ComicExporter.imageExtension(file) }.getOrNull()
+
+    private fun isValidDecodableImage(file: File): Boolean {
+        // Android BitmapFactory is not available on JVM unit tests (stubbed SDK), so probe it in
+        // isolation and always fall back to the platform-agnostic ComicExporter decoder.
+        val androidDecodable = runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+            opts.outWidth > 0 && opts.outHeight > 0
+        }.getOrDefault(false)
+        if (androidDecodable) return true
+        return runCatching { com.huangguo.drama.comic.ComicExporter.isDecodableImage(file) }.getOrDefault(false)
+    }
+
+    private fun convertImageToFormat(input: File, output: File, ext: String): Boolean {
+        if (ext == "png") {
+            return runCatching { ComicRegionMaskCompositor.convertToPng(input, output) }.getOrDefault(false)
+        }
+        val compressFormat = when (ext) {
+            "jpg" -> Bitmap.CompressFormat.JPEG
+            "webp" -> if (android.os.Build.VERSION.SDK_INT >= 30) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+            else -> Bitmap.CompressFormat.PNG
+        }
+        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        val bitmap = runCatching { BitmapFactory.decodeFile(input.absolutePath, opts) }.getOrNull()
+        if (bitmap != null) {
+            try {
+                output.parentFile?.mkdirs()
+                val tmp = File(output.parentFile ?: keyframesDir, ".conv_${System.currentTimeMillis()}_${output.name}.tmp")
+                try {
+                    val ok = tmp.outputStream().use { fos -> bitmap.compress(compressFormat, 95, fos) }
+                    if (!ok) return false
+                    moveFileAtomically(tmp, output)
+                    return true
+                } finally {
+                    tmp.delete()
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        // JVM unit-test fallback when Android Bitmap decoding is unavailable (stubbed SDK).
+        return runCatching {
+            val imageIo = Class.forName("javax.imageio.ImageIO")
+            val read = imageIo.getMethod("read", File::class.java)
+            val img = read.invoke(null, input) ?: return@runCatching false
+            output.parentFile?.mkdirs()
+            val write = imageIo.getMethod("write", Class.forName("java.awt.image.RenderedImage"), String::class.java, File::class.java)
+            val formatName = if (ext == "jpg") "JPEG" else ext.uppercase(Locale.ROOT)
+            (write.invoke(null, img, formatName, output) as? Boolean) == true
+        }.getOrDefault(false)
     }
 
     private suspend fun renderLocalKeyframe(

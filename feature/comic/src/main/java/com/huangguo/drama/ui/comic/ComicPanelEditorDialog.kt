@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -85,10 +85,10 @@ import com.huangguo.drama.domain.model.WebtoonActionBeat
 import com.huangguo.drama.domain.model.WebtoonEyeLine
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import com.huangguo.drama.ui.theme.HuangguoColors
+import java.util.UUID
 import com.huangguo.drama.comic.ComicLayoutEngine
 import com.huangguo.drama.comic.needsVisionReview
 import com.huangguo.drama.comic.hasPassingScore
-import java.util.UUID
 import kotlinx.coroutines.launch
 
 /**
@@ -128,7 +128,8 @@ fun ComicPanelEditorDialog(
     onSelectPanel: (String) -> Unit = {},
     fullPage: Boolean = false,
     chapterPostProcess: ComicTonePostProcess? = null,
-    typography: ComicTypographyConfig? = null
+    typography: ComicTypographyConfig? = null,
+    onRedrawWithModel: ((promptOverride: String?) -> Unit)? = null
 ) {
     // 保存分格不会递增 revision：合并基线必须跟随最新看到的分格刷新，否则二次保存会被判为「已被修改」。
     // 状态只按 panel.id 复位，revision 变化时由下方 LaunchedEffect 决定是否采纳新分格，避免外部更新抹掉未保存草稿。
@@ -166,6 +167,8 @@ fun ComicPanelEditorDialog(
     var lightingKeyDraft by remember(panel.id) { mutableStateOf(panel.lightingKey) }
     var accentColorHintDraft by remember(panel.id) { mutableStateOf(panel.accentColorHint) }
     var modelOverrideDraft by remember(panel.id) { mutableStateOf(panel.modelOverride) }
+    var compareHistoryPath by remember(panel.id) { mutableStateOf<String?>(null) }
+    var previewImagePath by remember(panel.id) { mutableStateOf<String?>(null) }
     var gutterTransitionDraft by remember(panel.id) { mutableStateOf(panel.gutterTransition ?: WebtoonGutterTransition.DEFAULT) }
     var gutterMultiplierDraft by remember(panel.id) { mutableStateOf(panel.gutterHeightMultiplier) }
     var actionBeatDraft by remember(panel.id) { mutableStateOf(panel.actionBeat) }
@@ -224,7 +227,10 @@ fun ComicPanelEditorDialog(
             PanelPendingAction.Dismiss -> onDismiss()
             is PanelPendingAction.Switch -> onSelectPanel(action.id)
             PanelPendingAction.ReplaceImage -> onReplacePanelImage?.invoke()
-            is PanelPendingAction.Regenerate -> onRegenerate(action.promptOverride)
+            is PanelPendingAction.Regenerate -> {
+                val callback = if (action.withSelectedModel) onRedrawWithModel ?: onRegenerate else onRegenerate
+                callback(action.promptOverride)
+            }
             is PanelPendingAction.ApplyStyle -> {
                 val target = saved.bubbles.firstOrNull { it.id == action.bubbleId }
                 if (target != null) {
@@ -301,6 +307,15 @@ fun ComicPanelEditorDialog(
             return
         }
         startSave(action, dropBlank = false)
+    }
+
+    // 「用所选模型重抽」：先落盘包含 modelOverride 的草稿（await 成功后才 dispatch），再触发重抽。
+    // 若保存失败，startSave 仅写入 saveError，不会执行 onRedrawWithModel / onRegenerate。
+    fun requestRedrawWithModel() {
+        if (saving || isBusy) return
+        val trimmed = promptDraft.trim()
+        val override = trimmed.takeIf { it.isNotBlank() && it != baseline.visualPrompt }
+        requestSave(PanelPendingAction.Regenerate(override, withSelectedModel = true))
     }
 
     fun requestClose() {
@@ -461,6 +476,39 @@ fun ComicPanelEditorDialog(
                                 onClick = onInsertAfter)
                         }
                         if (hasDraft) Text("请先保存当前修改，再拆分、合并或插入分格。", color = HuangguoColors.TextMuted)
+                    }
+
+                    // 常显的单格模型快捷切换（与元数据区、重绘区共享 modelOverrideDraft）
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("单格生图模型", color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (trimmedModelOverride.isBlank()) "跟随全局默认" else formatModelOverrideBadge(trimmedModelOverride),
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        PanelModelQuickChips(
+                            modelOverride = modelOverrideDraft,
+                            enabled = !isBusy && !saving,
+                            onSelect = { modelOverrideDraft = it }
+                        )
+                        if (trimmedModelOverride != baseline.modelOverride) {
+                            Text("模型已切换但尚未保存；点「用所选模型重抽」会先保存再出图。", color = HuangguoColors.WarningInk, fontSize = 11.sp)
+                        }
                     }
                     if (panel.canConfirmReplacement && onConfirmReplacement != null) {
                         Text("请核对替换图与已保存的画面描述。确认后可单独送检。", color = HuangguoColors.WarningInk)
@@ -674,16 +722,138 @@ fun ComicPanelEditorDialog(
                         )
                     }
 
-                    if (panel.historyImagePaths.isNotEmpty()) {
-                        Text("历史成图 · 点击恢复可复用旧图（0 费用）", color = HuangguoColors.TextSecondary)
-                        Text("仅恢复底图，保留当前气泡与画面描述；恢复后需重新质检。", color = HuangguoColors.TextMuted)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(panel.historyImagePaths.distinct(), key = { it }) { path ->
-                                Column(modifier = Modifier.width(140.dp)) {
-                                    AsyncImage(model = resolveComicImageModel(path), contentDescription = "历史成图",
-                                        contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(120.dp))
-                                    TextButton(enabled = !isBusy && !saving,
-                                        onClick = { requestSave(PanelPendingAction.RestoreImage(path)) }) { Text("恢复此图") }
+                    val historyPaths = remember(panel.historyImagePaths) {
+                        panel.historyImagePaths.filter { it.isNotBlank() }.distinct()
+                    }
+                    if (historyPaths.isNotEmpty()) {
+                        val activeComparePath = compareHistoryPath?.takeIf { it in historyPaths }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(HuangguoColors.SurfaceCard)
+                                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("历史成图 · 点击恢复可复用旧图（0 费用）", color = HuangguoColors.TextSecondary)
+                            Text("当前模型：${if (trimmedModelOverride.isBlank()) "跟随全局默认" else formatModelOverrideBadge(trimmedModelOverride)} · 历史项按入库存档顺序编号", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            if (activeComparePath != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(HuangguoColors.InsetSurface)
+                                        .padding(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text("当前成图", color = HuangguoColors.MangoGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = "模型 ${if (panel.modelOverride.isBlank()) "默认" else formatModelOverrideBadge(panel.modelOverride)}" +
+                                                (panel.qualityScore.takeIf { it > 0 }?.let { " · ${it}分" } ?: ""),
+                                            color = HuangguoColors.TextMuted,
+                                            fontSize = 10.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        AsyncImage(
+                                            model = resolveComicImageModel(panel.imagePath),
+                                            contentDescription = "对比-当前成图",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(if (wide) 260.dp else 170.dp)
+                                                .clickable(enabled = panel.imagePath.isNotBlank()) { previewImagePath = panel.imagePath }
+                                        )
+                                        TextButton(onClick = { previewImagePath = panel.imagePath }) { Text("放大", fontSize = 11.sp) }
+                                    }
+                                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        val histIndex = historyPaths.indexOf(activeComparePath)
+                                        val histLabel = if (histIndex >= 0) "所选历史图 · 第 ${histIndex + 1} 版" else "所选历史图"
+                                        Text(histLabel, color = HuangguoColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                        val histCandidate = panel.candidates.firstOrNull { it.imagePath == activeComparePath }
+                                        Text(
+                                            text = "当前设定模型 ${formatModelOverrideBadge(trimmedModelOverride.ifBlank { "默认" })}" +
+                                                (histCandidate?.qualityScore?.takeIf { it > 0 }?.let { " · ${it}分" } ?: ""),
+                                            color = HuangguoColors.TextMuted,
+                                            fontSize = 10.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        AsyncImage(
+                                            model = resolveComicImageModel(activeComparePath),
+                                            contentDescription = "对比-所选历史图",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(if (wide) 260.dp else 170.dp)
+                                                .clickable { previewImagePath = activeComparePath }
+                                        )
+                                        TextButton(onClick = { previewImagePath = activeComparePath }) { Text("放大", fontSize = 11.sp) }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(onClick = { compareHistoryPath = null }) { Text("退出对比", fontSize = 12.sp) }
+                                    TextButton(
+                                        enabled = !isBusy && !saving,
+                                        onClick = { requestSave(PanelPendingAction.RestoreImage(activeComparePath)) }
+                                    ) { Text("恢复这张历史图", fontSize = 12.sp, color = HuangguoColors.MangoGold) }
+                                }
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                itemsIndexed(historyPaths, key = { _, p -> p }) { idx, path ->
+                                    val isCompared = activeComparePath == path
+                                    val candidate = panel.candidates.firstOrNull { it.imagePath == path }
+                                    val styleSnapshot = panel.historyStyles.getOrNull(panel.historyImagePaths.indexOf(path))
+                                        ?: candidate?.drawnStyle
+                                    Column(
+                                        modifier = Modifier
+                                            .width(150.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(HuangguoColors.InsetSurface)
+                                            .border(
+                                                1.dp,
+                                                if (isCompared) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .padding(6.dp)
+                                    ) {
+                                        AsyncImage(
+                                            model = resolveComicImageModel(path),
+                                            contentDescription = "历史成图",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxWidth().height(110.dp)
+                                        )
+                                        Text(
+                                            text = "历史 ${idx + 1}" + (candidate?.qualityScore?.takeIf { it > 0 }?.let { " · ${it}分" } ?: ""),
+                                            color = HuangguoColors.TextPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = styleSnapshot?.name?.takeIf { it.isNotBlank() }?.let { "风格 $it" }
+                                                ?: "模型标签未单独存档",
+                                            color = HuangguoColors.TextMuted,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            TextButton(onClick = { compareHistoryPath = if (isCompared) null else path }) {
+                                                Text(if (isCompared) "收起" else "对比", fontSize = 11.sp)
+                                            }
+                                            TextButton(
+                                                enabled = !isBusy && !saving,
+                                                onClick = { requestSave(PanelPendingAction.RestoreImage(path)) }
+                                            ) { Text("恢复此图", fontSize = 11.sp) }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -919,22 +1089,11 @@ fun ComicPanelEditorDialog(
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf(
-                                        "" to "默认",
-                                        MODEL_OVERRIDE_SUNBURST to "Sunburst",
-                                        MODEL_OVERRIDE_FLASH to "Flash"
-                                    ).forEach { (id, label) ->
-                                        WarmSelectablePill(
-                                            label = label,
-                                            selected = trimmedModelOverride == id,
-                                            onClick = { modelOverrideDraft = id }
-                                        )
-                                    }
-                                }
+                                PanelModelQuickChips(
+                                    modelOverride = modelOverrideDraft,
+                                    enabled = !isBusy && !saving,
+                                    onSelect = { modelOverrideDraft = it }
+                                )
                                 OutlinedTextField(
                                     value = modelOverrideDraft,
                                     onValueChange = { modelOverrideDraft = it },
@@ -1079,6 +1238,17 @@ fun ComicPanelEditorDialog(
                                         fontSize = 11.5.sp
                                     )
                                 }
+                                Text("重抽模型选择", color = HuangguoColors.TextMuted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                PanelModelQuickChips(
+                                    modelOverride = modelOverrideDraft,
+                                    enabled = !isBusy && !saving,
+                                    onSelect = { modelOverrideDraft = it }
+                                )
+                                Text(
+                                    text = "当前已保存模型：${if (baseline.modelOverride.isBlank()) "跟随默认" else formatModelOverrideBadge(baseline.modelOverride)} · 将使用：${if (trimmedModelOverride.isBlank()) "跟随默认" else formatModelOverrideBadge(trimmedModelOverride)}",
+                                    color = HuangguoColors.TextMuted,
+                                    fontSize = 11.sp
+                                )
                                 OutlinedTextField(
                                     value = promptDraft,
                                     onValueChange = { promptDraft = it },
@@ -1089,6 +1259,13 @@ fun ComicPanelEditorDialog(
                                     shape = RoundedCornerShape(12.dp),
                                     colors = warmPaperFieldColors()
                                 )
+                                if (saveError != null) {
+                                    Text(
+                                        text = "保存失败，未触发重抽：$saveError",
+                                        color = HuangguoColors.CrimsonHot,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
                                 Button(
                                     onClick = {
                                         val trimmed = promptDraft.trim()
@@ -1111,6 +1288,28 @@ fun ComicPanelEditorDialog(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "按提示词重绘此格",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Button(
+                                    onClick = { requestRedrawWithModel() },
+                                    enabled = !isBusy && !saving,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = HuangguoColors.MangoGold,
+                                        contentColor = Color.White
+                                    )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (saving) "正在保存模型…" else "用所选模型重抽",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -1162,6 +1361,9 @@ fun ComicPanelEditorDialog(
         }
     }
 
+    previewImagePath?.let { path ->
+        PanelHistoryImageLightbox(path = path, onClose = { previewImagePath = null })
+    }
     structureAction?.let { action ->
         val split = action == PanelStructureAction.SPLIT
         AlertDialog(
@@ -1358,6 +1560,88 @@ private fun formatModelOverrideBadge(raw: String): String = when (raw) {
     else -> if (raw.length > 16) "${raw.take(16)}…" else raw
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PanelModelQuickChips(
+    modelOverride: String,
+    enabled: Boolean,
+    onSelect: (String) -> Unit
+) {
+    val current = modelOverride.trim()
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        listOf(
+            "" to "跟随默认",
+            MODEL_OVERRIDE_SUNBURST to "Sunburst",
+            MODEL_OVERRIDE_FLASH to "Flash"
+        ).forEach { (id, label) ->
+            PanelModelPill(label = label, selected = current == id, enabled = enabled, onClick = { onSelect(id) })
+        }
+        if (current.isNotBlank() && current != MODEL_OVERRIDE_SUNBURST && current != MODEL_OVERRIDE_FLASH) {
+            PanelModelPill(label = formatModelOverrideBadge(current), selected = true, enabled = enabled, onClick = { onSelect(current) })
+        }
+    }
+}
+
+@Composable
+private fun PanelModelPill(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (selected) HuangguoColors.MangoGold else HuangguoColors.InsetSurface)
+            .border(
+                1.dp,
+                if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle,
+                RoundedCornerShape(999.dp)
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.White else if (enabled) HuangguoColors.TextPrimary else HuangguoColors.TextMuted,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun PanelHistoryImageLightbox(path: String, onClose: () -> Unit) {
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(HuangguoColors.ObsidianBg)
+                .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("点按放大查看", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                TextButton(onClick = onClose) { Text("关闭") }
+            }
+            AsyncImage(
+                model = resolveComicImageModel(path),
+                contentDescription = "历史成图大图",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 260.dp, max = 560.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black)
+            )
+        }
+    }
+}
+
 private fun formatDefectBoxLabel(box: VisionDefectBox): String {
     val label = box.label.trim().ifBlank { "瑕疵" }
     val rawX = box.x.takeIf { it.isFinite() } ?: 0f
@@ -1404,7 +1688,7 @@ private sealed interface PanelPendingAction {
     object Dismiss : PanelPendingAction
     data class Switch(val id: String) : PanelPendingAction
     object ReplaceImage : PanelPendingAction
-    data class Regenerate(val promptOverride: String?) : PanelPendingAction
+    data class Regenerate(val promptOverride: String?, val withSelectedModel: Boolean = false) : PanelPendingAction
     data class ApplyStyle(val bubbleId: String) : PanelPendingAction
     data class RestoreImage(val path: String) : PanelPendingAction
     data class OpenInpaint(val initialTab: Int) : PanelPendingAction

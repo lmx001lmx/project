@@ -31,7 +31,9 @@ class AgentSkillStoreTest {
         val skills = store.listSkills()
         val expectedNames = listOf(
             AgentSkillStore.SKILL_NOVEL_TO_COMIC_PIPELINE,
-            AgentSkillStore.SKILL_CHARACTER_CONSISTENCY_AUDIT
+            AgentSkillStore.SKILL_CHARACTER_CONSISTENCY_AUDIT,
+            AgentSkillStore.SKILL_DUAL_MODEL_ROUTING,
+            AgentSkillStore.SKILL_CLOUD_SAFETY_TRANSLATION
         )
 
         assertEquals(expectedNames, skills.map { it.name })
@@ -114,9 +116,9 @@ class AgentSkillStoreTest {
 
         // 内置技能按标准顺序排前，自定义技能按 name 升序排后
         val allNames = store.listSkills().map { it.name }
-        assertEquals(4, allNames.size)
-        assertEquals("alpha-dialogue-tune", allNames[2])
-        assertEquals("custom_lighting_guide", allNames[3])
+        assertEquals(6, allNames.size)
+        assertEquals("alpha-dialogue-tune", allNames[4])
+        assertEquals("custom_lighting_guide", allNames[5])
 
         // 空白正文应保存失败
         val blankBodyResult = store.saveSkill(

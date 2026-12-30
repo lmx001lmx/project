@@ -6,6 +6,7 @@ import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicBibleStore
 import com.huangguo.drama.comic.ComicRenderReferenceContext
 import com.huangguo.drama.comic.ComicBubbleAnchor
+import com.huangguo.drama.comic.ComicBubblePlacement
 import com.huangguo.drama.comic.ComicBubbleType
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicCreationContextMaps
@@ -13,6 +14,7 @@ import com.huangguo.drama.comic.ComicEpisodeSplitPart
 import com.huangguo.drama.comic.ComicFormat
 import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.comic.ComicRepair
+import com.huangguo.drama.comic.ComicRegionEditReport
 import com.huangguo.drama.comic.ComicPageLayoutTemplate
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelCandidate
@@ -23,8 +25,22 @@ import com.huangguo.drama.comic.ComicQualityGate
 import com.huangguo.drama.comic.ComicReadingDirection
 import com.huangguo.drama.comic.ComicScriptAdapter
 import com.huangguo.drama.comic.ComicSpeechBubble
+import com.huangguo.drama.data.DetailInsertFocus
 import com.huangguo.drama.data.DramaRepository
+import com.huangguo.drama.data.ShotCameraAngle
+import com.huangguo.drama.data.ShotPovMode
+import com.huangguo.drama.data.TriadSceneLayering
+import com.huangguo.drama.data.TwoShotHeightContrast
+import com.huangguo.drama.data.TwoShotSpatialAnchor
+import com.huangguo.drama.data.TwoShotStaging
+import com.huangguo.drama.data.WardrobeDishevelment
+import com.huangguo.drama.data.WebtoonBubbleStyle
+import com.huangguo.drama.data.WebtoonLightingPreset
+import com.huangguo.drama.data.WebtoonMicroExpression
+import com.huangguo.drama.data.WebtoonPanelRhythm
+import com.huangguo.drama.domain.model.ComicDirectorSnapshot
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
 import com.huangguo.drama.data.isProjectTrashed
 import com.huangguo.drama.data.estimateImageCallCostCny
 import com.huangguo.drama.data.estimateModelRequestCny
@@ -42,6 +58,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -84,6 +101,7 @@ object NovelAgentComicTools {
     const val TOOL_RENDER_COMIC_PANELS = "render_comic_panels"
     const val TOOL_EDIT_COMIC_PANEL_BUBBLES = "edit_comic_panel_bubbles"
     const val TOOL_REGENERATE_COMIC_PANEL = "regenerate_comic_panel"
+    const val TOOL_INPAINT_COMIC_PANEL = "inpaint_comic_panel"
     const val TOOL_INSPECT_COMIC_QUALITY = "inspect_comic_quality"
     const val TOOL_EDIT_COMIC_STRUCTURE = "edit_comic_structure"
     const val TOOL_DELETE_COMIC_CHAPTER = "delete_comic_chapter"
@@ -93,7 +111,7 @@ object NovelAgentComicTools {
     const val DEFAULT_COMIC_PROJECT_ID = "default_comic_project"
 
     val PAID_TOOLS = setOf(TOOL_ADAPT_COMIC_CHAPTER, TOOL_RENDER_COMIC_PANELS,
-        TOOL_REGENERATE_COMIC_PANEL, TOOL_INSPECT_COMIC_QUALITY)
+        TOOL_REGENERATE_COMIC_PANEL, TOOL_INPAINT_COMIC_PANEL, TOOL_INSPECT_COMIC_QUALITY)
 
     val TOOL_NAMES: Set<String> = setOf(
         TOOL_LIST_COMIC_CHAPTERS,
@@ -102,6 +120,7 @@ object NovelAgentComicTools {
         TOOL_RENDER_COMIC_PANELS,
         TOOL_EDIT_COMIC_PANEL_BUBBLES,
         TOOL_REGENERATE_COMIC_PANEL,
+        TOOL_INPAINT_COMIC_PANEL,
         TOOL_INSPECT_COMIC_QUALITY,
         TOOL_EDIT_COMIC_STRUCTURE,
         TOOL_DELETE_COMIC_CHAPTER,
@@ -205,7 +224,7 @@ object NovelAgentComicTools {
                       "type": "string",
                       "description": "可选，前章视觉/服装/情绪承接摘要；留空时将自动读取项目上一话收尾状态"
                     },
-                    "target_panel_count": { "type": "integer", "minimum": 4, "maximum": 80 },
+                    "target_panel_count": { "type": "integer", "minimum": 4, "maximum": 80, "description": "可选，目标总分格数（4–80，默认自动估算）；商业长话支持超过 24 格时自动分批生成，超过 80 格的章节请拆分子话或分次改编" },
                     "selected_character_names": { "type": "array", "items": { "type": "string" }, "description": "省略使用项目角色，空数组禁用角色参考" },
                     "aspect": { "type": "string", "enum": ["2:3", "3:4", "4:5", "4:3", "1:1", "9:16", "1:2", "9:21", "16:9", "21:9"], "description": "统一画幅" },
                     "seed": { "type": "integer", "description": "后续绘图使用的固定种子" },
@@ -351,6 +370,52 @@ object NovelAgentComicTools {
             """.trimIndent()
         ),
         AgentToolSpec(
+            name = TOOL_INPAINT_COMIC_PANEL,
+            displayTitle = "局部重绘漫画分格（修脸/修手/局部修改）",
+            description = "对指定已有底图的分格执行付费局部重绘（inpainting），只修改语义选区并尽量保留选区外像素；自动将原图收入历史成图、递增 revision，不进入候选列表。需指定 panel_id 或 1-based panel_index；所属版本会经用户审批确认。",
+            parametersSchemaJson = """
+                {
+                  "type": "object",
+                  "properties": {
+                    "project_id": {
+                      "type": "string",
+                      "description": "可选，项目 ID；留空则使用当前会话绑定的项目"
+                    },
+                    "chapter_id": {
+                      "type": "string",
+                      "description": "漫画话次 ID（与 chapter_number 二选一）"
+                    },
+                    "chapter_number": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "漫画话次号，从 1 开始（未提供 chapter_id 时使用）"
+                    },
+                    "panel_id": {
+                      "type": "string",
+                      "description": "目标分格 ID（与 1-based panel_index 二选一）"
+                    },
+                    "panel_index": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "目标分格序号，从 1 开始（与 panel_id 二选一）"
+                    },
+                    "repair_preset": {
+                      "type": "string",
+                      "description": "可选，语义修补预设：${WebtoonRepairSemanticPreset.entries.joinToString(" / ") { it.name }} 或中文 label，默认 FACE_EYES"
+                    },
+                    "instruction": {
+                      "type": "string",
+                      "description": "可选，自定义局部修改要求；若提供非空值则优先使用，否则使用 repair_preset 对应的默认修复指令"
+                    },
+                    "use_auto_mask": {
+                      "type": "boolean",
+                      "description": "可选，是否根据人脸/预设自动渲染语义蒙版，默认 true；无可读原图或蒙版渲染失败时回退为整图参考局部重绘并在结果中说明"
+                    }
+                  }
+                }
+            """.trimIndent()
+        ),
+        AgentToolSpec(
             name = TOOL_INSPECT_COMIC_QUALITY,
             displayTitle = "漫画分格质检与自动返修",
             description = "对整话或指定单格执行漫画质量门禁检查（优先使用视觉模型抽检，未配置视觉槽位时自动降级为本地图片体检），持久化各格 quality_score，返回平均分、未通过分格及提示词修复建议；可选开启 auto_regenerate 自动重绘未通过分格（每格最多重试 1 次）。",
@@ -411,8 +476,8 @@ object NovelAgentComicTools {
                     },
                     "action": {
                       "type": "string",
-                      "enum": ["rename_chapter", "delete_panel", "reorder_panels", "update_page_layout", "insert_panel", "restore_panel_image", "update_publication", "update_reading_direction", "split_panel", "merge_with_next", "undo", "redo", "repair_fidelity", "select_candidate", "update_continuity", "revise_panel_source", "set_primary_edition", "update_panel_director", "prepare_panel_repair"],
-                      "description": "结构编辑动作。set_primary_edition 必须指定准确的 chapter_id，将此版本设为同话主稿，保留其他版本；update_panel_director 可 0 费用更新单格 V2 导演/转场/复合排版字段；prepare_panel_repair 按语义预设返回局部重绘推荐框与参数模板。"
+                      "enum": ["rename_chapter", "delete_panel", "reorder_panels", "update_page_layout", "insert_panel", "restore_panel_image", "update_publication", "update_reading_direction", "split_panel", "merge_with_next", "undo", "redo", "repair_fidelity", "select_candidate", "update_continuity", "revise_panel_source", "set_primary_edition", "update_panel_director", "update_project_render_policy", "prepare_panel_repair"],
+                      "description": "结构编辑动作。set_primary_edition 必须指定准确的 chapter_id，将此版本设为同话主稿，保留其他版本；update_panel_director 可 0 费用批量或单格更新分格 V2 导演/转场/复合排版与 model_override 字段（仅修改分格，不改项目/章节级设置）；update_project_render_policy 专门更新项目级 cloud_safety_tier、harmonize_same_scene_tone 与可选章节级 warm_glow_strength；prepare_panel_repair 按语义预设返回局部重绘推荐框（0–1 归一化坐标）与参数模板，真正执行局部重绘请用 inpaint_comic_panel。"
                     },
                     "reading_direction": { "type": "string", "description": "update_reading_direction 时必填，LTR（从左到右）或 RTL（日漫从右到左）" },
                     "insert_at": { "type": "integer", "minimum": 1, "description": "insert_panel 的插入格序号（1-based）；省略则追加到末尾" },
@@ -434,12 +499,12 @@ object NovelAgentComicTools {
                     },
                     "panel_id": {
                       "type": "string",
-                      "description": "delete_panel 时可选，待删除分格 ID（与 1-based panel_index 二选一）"
+                      "description": "delete_panel / update_panel_director 等单格动作可选，目标分格 ID（与 1-based panel_index 二选一）"
                     },
                     "panel_index": {
                       "type": "integer",
                       "minimum": 1,
-                      "description": "delete_panel 时可选，待删除分格的 1-based 序号（与 panel_id 二选一）"
+                      "description": "delete_panel / update_panel_director 等单格动作可选，目标分格 1-based 序号（与 panel_id 二选一）"
                     },
                     "panel_order": {
                       "type": "array",
@@ -463,24 +528,34 @@ object NovelAgentComicTools {
                     "eye_line": { "type": "string", "description": "update_panel_director 可选，视线引导：${WebtoonEyeLine.entries.joinToString(" / ") { it.name }}" },
                     "pose_template_tag": { "type": "string", "description": "update_panel_director 可选，姿势模板匹配标签" },
                     "accent_color_hint": { "type": "string", "description": "update_panel_director 可选，强调色氛围提示" },
-                    "shot_angle": { "type": "string", "description": "update_panel_director 可选，机位视角：EYE_LEVEL / HIGH_ANGLE / LOW_ANGLE / POV / DETAIL_INSERT" },
-                    "panel_rhythm": { "type": "string", "description": "update_panel_director 可选，单格高度节奏：COMPACT_BEAT / STANDARD / LONG_EMOTION / FULL_BLEED_HERO" },
-                    "lighting_preset": { "type": "string", "description": "update_panel_director 可选，顶通光影预设：AUTO / TOPTOON_SOFT_GLOW / DARK_ROOM_RIM / CURTAIN_BACKLIGHT / FLUSHED_CLOSEUP" },
-                    "two_shot_staging": { "type": "string", "description": "update_panel_director 可选，双人压迫互动站位：NONE / OVER_DOMINANT / WALL_PIN / BACK_HUG / FACE_TO_FACE_CLOSE" },
+                    "panel_ids": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 },
+                      "description": "update_panel_director 批量更新可选，目标分格 ID 数组（非空时优先于 panel_id/panel_index）"
+                    },
+                    "panel_indexes": {
+                      "type": "array",
+                      "items": { "type": "integer", "minimum": 1 },
+                      "description": "update_panel_director 批量更新可选，目标分格 1-based 序号数组（与 resolvePanel 的 panel_index 同一约定，从 1 开始；非空时优先于 panel_id/panel_index）"
+                    },
+                    "shot_angle": { "type": "string", "description": "update_panel_director 可选，机位视角（支持枚举 name 或中文 label）：${ShotCameraAngle.entries.joinToString(" / ") { it.name }}" },
+                    "panel_rhythm": { "type": "string", "description": "update_panel_director 可选，单格高度节奏：${WebtoonPanelRhythm.entries.joinToString(" / ") { it.name }}" },
+                    "lighting_preset": { "type": "string", "description": "update_panel_director 可选，顶通光影预设：${WebtoonLightingPreset.entries.joinToString(" / ") { it.name }}" },
+                    "two_shot_staging": { "type": "string", "description": "update_panel_director 可选，双人压迫互动站位：${TwoShotStaging.entries.joinToString(" / ") { it.name }}" },
                     "dominant_character": { "type": "string", "description": "update_panel_director 可选，双人构图主导角色名" },
-                    "spatial_anchor": { "type": "string", "description": "update_panel_director 可选，空间方位锁定：AUTO / DOMINANT_TOP_RECEPTIVE_BOTTOM / DOMINANT_LEFT_RECEPTIVE_RIGHT / DOMINANT_RIGHT_RECEPTIVE_LEFT / DOMINANT_BACK_RECEPTIVE_FRONT" },
-                    "height_contrast": { "type": "string", "description": "update_panel_director 可选，体型身高差：AUTO / TALL_DOMINANT_PETITE_RECEPTIVE / MODERATE_CONTRAST / EQUAL_EYE_LEVEL" },
-                    "wardrobe_state": { "type": "string", "description": "update_panel_director 可选，7 阶着装凌乱度：NEAT / SLIGHTLY_LOOSE / DISHEVELED_FLUSHED / HEAVY_TENSION / OUTERWEAR_REMOVED / INNERWEAR_HALF_OFF / FULLY_UNDRESSED_DRAPED" },
-                    "character_wardrobe_states": { "type": "object", "description": "update_panel_director 可选，双人着装不对称时按角色名映射上述 7 阶着装枚举" },
-                    "micro_expression": { "type": "string", "description": "update_panel_director 可选，微表情：NONE / RESTRAINED_BLUSH / WATERY_UNFOCUSED / BITING_LIP_TENSE / SWEAT_FLUSHED_BREATH / AFTERGLOW_SOFT" },
-                    "detail_insert_focus": { "type": "string", "description": "update_panel_director 可选，局部特写聚焦：NONE / HANDS_WRIST_GRIP / NECK_COLLARBONE / WAIST_FABRIC_DRAPE / SHOES_FLOOR_PROPS" },
-                    "triad_layering": { "type": "string", "description": "update_panel_director 可选，三人修罗场层次：NONE / FOREGROUND_INTIMATE_BG_OBLIVIOUS / DOORWAY_EAVESDROP / UNDER_TABLE_COVERT" },
-                    "pov_mode": { "type": "string", "description": "update_panel_director 可选，视角模式：NONE / FIRST_PERSON_SUBJECTIVE / OVER_SHOULDER_INTIMATE / THIRD_PERSON_OBSERVER" },
-                    "bubble_style": { "type": "string", "description": "update_panel_director 可选，气泡氛围：STANDARD / WHISPER_FLOATING / MONOLOGUE_GRADIENT / TREMBLING_EMOTION" },
-                    "cloud_safety_tier": { "type": "string", "description": "update_panel_director 可选，更新项目级云端安全视觉转译档位：NONE / ROMANTIC_TENSION / CLASSIC_IMPLIED / SILHOUETTE_MIST" },
-                    "harmonize_same_scene_tone": { "type": "boolean", "description": "update_panel_director 可选，开关项目级同场景温和色调统一" },
-                    "model_override": { "type": "string", "description": "update_panel_director 可选，单格生图模型覆写（空串跟随全局，或填 gpt-image-2.6-sunburst / agnes-image-2.5-flash）" },
-                    "warm_glow_strength": { "type": "number", "minimum": 0.0, "maximum": 0.6, "description": "update_panel_director 可选，章节级空间柔光 Bloom 强度（0.0–0.6）" },
+                    "spatial_anchor": { "type": "string", "description": "update_panel_director 可选，空间方位锁定：${TwoShotSpatialAnchor.entries.joinToString(" / ") { it.name }}" },
+                    "height_contrast": { "type": "string", "description": "update_panel_director 可选，体型身高差：${TwoShotHeightContrast.entries.joinToString(" / ") { it.name }}" },
+                    "wardrobe_state": { "type": "string", "description": "update_panel_director 可选，7 阶着装凌乱度：${WardrobeDishevelment.entries.joinToString(" / ") { it.name }}" },
+                    "character_wardrobe_states": { "type": "object", "additionalProperties": { "type": "string" }, "description": "update_panel_director 可选，双人着装不对称时按角色名映射上述 7 阶着装枚举 name 或中文 label（空对象 {} 可清空映射）" },
+                    "micro_expression": { "type": "string", "description": "update_panel_director 可选，微表情：${WebtoonMicroExpression.entries.joinToString(" / ") { it.name }}" },
+                    "detail_insert_focus": { "type": "string", "description": "update_panel_director 可选，局部特写聚焦：${DetailInsertFocus.entries.joinToString(" / ") { it.name }}" },
+                    "triad_layering": { "type": "string", "description": "update_panel_director 可选，三人修罗场层次：${TriadSceneLayering.entries.joinToString(" / ") { it.name }}" },
+                    "pov_mode": { "type": "string", "description": "update_panel_director 可选，视角模式：${ShotPovMode.entries.joinToString(" / ") { it.name }}" },
+                    "bubble_style": { "type": "string", "description": "update_panel_director 可选，气泡氛围：${WebtoonBubbleStyle.entries.joinToString(" / ") { it.name }}" },
+                    "cloud_safety_tier": { "type": "string", "description": "仅 update_project_render_policy 使用：更新项目级云端安全视觉转译档位（NONE/空串清除，或 ${WebtoonCloudSafetyTier.entries.joinToString(" / ") { it.name }}）。已迁移，update_panel_director 会忽略并在 summary 提示" },
+                    "harmonize_same_scene_tone": { "type": "boolean", "description": "仅 update_project_render_policy 使用：开关项目级同场景温和色调统一。已迁移，update_panel_director 会忽略并在 summary 提示" },
+                    "model_override": { "type": "string", "maxLength": 120, "pattern": "^$|^[A-Za-z0-9._\\-/:]+$", "description": "update_panel_director 可选，分格生图模型覆写（空串清除覆盖跟随全局；可填模型 ID 如 gpt-image-2.6-sunburst / agnes-image-2.5-flash，或绘图模型库中 IMAGE 档案的 ID/名称）" },
+                    "warm_glow_strength": { "type": "number", "minimum": 0.0, "maximum": 0.6, "description": "仅 update_project_render_policy 使用（可选）：基于最新章节状态更新章节级空间柔光 Bloom 强度（0.0–0.6）。update_panel_director 会忽略并在 summary 提示" },
                     "repair_preset": { "type": "string", "description": "prepare_panel_repair 可选，语义修补预设：${WebtoonRepairSemanticPreset.entries.joinToString(" / ") { it.name }} 或中文别名，默认 FACE_EYES" }
                   },
                   "required": ["action"]
@@ -759,11 +834,13 @@ class NovelAgentComicToolExecutor(
         if (!adapt && chapter == null) return errorResult("未找到目标漫画章节，请提供有效的 chapter_id 或 chapter_number")
         val number = chapter?.chapterNumber ?: args.int("chapter_number") ?: 1
         val inspect = tool == NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY
-        if (inspect || tool == NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL) {
+        val inpaint = tool == NovelAgentComicTools.TOOL_INPAINT_COMIC_PANEL
+        val singlePanelTool = inspect || tool == NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL || inpaint
+        if (singlePanelTool) {
             require("panel_ids" !in args && "panel_indices" !in args) { "单格操作请提供 panel_id 或 panel_index" }
             require("panel_id" !in args || "panel_index" !in args) { "分格 ID 和序号只能提供一种" }
         }
-        val target = if (tool == NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL ||
+        val target = if (tool == NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL || inpaint ||
             (inspect && ("panel_id" in args || "panel_index" in args))) {
             resolvePanel(requireNotNull(chapter), args).getOrThrow()
         } else null
@@ -775,6 +852,10 @@ class NovelAgentComicToolExecutor(
                 require(it.isNotEmpty()) { "暂无可检查的成图，待审、待选候选和待重绘分格已跳过" }
             }
         } else requested
+        if (inpaint) {
+            val targetPanel = requireNotNull(target)
+            require(targetPanel.hasReadableImage()) { "目标分格原图缺失或损坏，无法执行局部重绘；请先用 render_comic_panels 绘制底图" }
+        }
         val candidates = if (render && "candidate_count" in args) {
             require(panels.size == 1 && listOf("panel_id", "panel_index", "panel_ids", "panel_indices").any { it in args }) {
                 "生成候选时请指定一格"
@@ -795,8 +876,8 @@ class NovelAgentComicToolExecutor(
         val image = repository?.resolveImageConfigForProject(pid)
         val script = if (adapt) resolveComicLlmSlot() else null
         val useVision = tool == NovelAgentComicTools.TOOL_INSPECT_COMIC_QUALITY ||
-            ((tool == NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS || tool == NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL) &&
-                chapter?.enableQualityGate == true)
+            ((tool == NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS || tool == NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL ||
+                inpaint) && chapter?.enableQualityGate == true)
         val visionSlot = if (useVision) resolveComicVisionSlot() else null
         val sourceNumber = chapter?.parentChapterNumber ?: number
         val sourceEpisode = if (adapt && args.optionalStr("custom_text").isBlank() && chapter?.subEpisodeIndex == null) {
@@ -841,6 +922,8 @@ class NovelAgentComicToolExecutor(
             val redraw = tool == NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL
             val prompt = if (redraw) {
                 args.optionalStr("prompt_override").trim().ifBlank { target?.visualPrompt.orEmpty().trim() }
+            } else if (inpaint) {
+                args.optionalStr("instruction").trim()
             } else null
             val identity = comicScope(targetKey, chapter?.createdAtMs, version, prompt)
             if (!context.claimComicOperation(identity)) return errorResult("该漫画版本已提交，已阻止重复调用")
@@ -849,6 +932,9 @@ class NovelAgentComicToolExecutor(
                 NovelAgentComicTools.TOOL_RENDER_COMIC_PANELS -> handleRenderComicPanels(resolvedArgs, context, requireNotNull(chapter), visionSlot, panels, candidates)
                 NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL -> handleRegenerateComicPanel(resolvedArgs, context, requireNotNull(chapter), visionSlot) { output ->
                     // The same request in the next planning turn sees the revision it just produced.
+                    context.claimComicOperation(comicScope(targetKey, chapter?.createdAtMs, imageVersions(listOf(output)), output.visualPrompt.trim()))
+                }
+                NovelAgentComicTools.TOOL_INPAINT_COMIC_PANEL -> handleInpaintComicPanel(resolvedArgs, context, requireNotNull(chapter), visionSlot) { output ->
                     context.claimComicOperation(comicScope(targetKey, chapter?.createdAtMs, imageVersions(listOf(output)), output.visualPrompt.trim()))
                 }
                 else -> handleInspectComicQuality(resolvedArgs, context, requireNotNull(chapter), visionSlot, panels)
@@ -894,6 +980,14 @@ class NovelAgentComicToolExecutor(
                 val panel = requireNotNull(target)
                 val visionEst = 2 * ComicGenerationPipeline.estimateVisionCheckCny(panel, visionSlot,
                     args.optionalStr("prompt_override").ifBlank { panel.visualPrompt })
+                val drawMultiplier = if (useVision) 4 else 2
+                imageCost * drawMultiplier + visionEst
+            }
+            NovelAgentComicTools.TOOL_INPAINT_COMIC_PANEL -> {
+                val panel = requireNotNull(target)
+                val instruction = args.optionalStr("instruction").trim()
+                val visionEst = 2 * ComicGenerationPipeline.estimateVisionCheckCny(panel, visionSlot,
+                    (if (instruction.isNotBlank()) instruction else panel.visualPrompt) + " local inpaint")
                 val drawMultiplier = if (useVision) 4 else 2
                 imageCost * drawMultiplier + visionEst
             }
@@ -1221,7 +1315,11 @@ class NovelAgentComicToolExecutor(
         validateSafeIdentifier(projectId, "project_id")
         if (explicitChapterId.isNotBlank()) validateSafeIdentifier(explicitChapterId, "chapter_id")
 
-        args.int("target_panel_count")?.let { require(it in 4..36) { "target_panel_count 必须为 4 到 36" } }
+        args.int("target_panel_count")?.let {
+            require(it in 4..ComicScriptAdapter.MAX_LLM_PANELS) {
+                "target_panel_count 必须为 4 到 ${ComicScriptAdapter.MAX_LLM_PANELS}（商业长话超 24 格自动分批，单话上限 ${ComicScriptAdapter.MAX_LLM_PANELS} 格）"
+            }
+        }
         val rawDirection = args.optionalStr("reading_direction")
         val readingDirection = if (rawDirection.isBlank()) replaced?.readingDirection ?: ComicReadingDirection.LTR else
             parseReadingDirection(rawDirection) ?: return errorResult("参数校验失败：不支持的 reading_direction '$rawDirection'，可选 LTR 或 RTL")
@@ -1767,6 +1865,179 @@ class NovelAgentComicToolExecutor(
         )
     }
 
+    private suspend fun handleInpaintComicPanel(
+        args: JsonObject,
+        context: ToolExecutionContext,
+        chapter: ComicChapter,
+        visionSlot: Pair<AgentModelProfile, String>? = null,
+        onEdited: (ComicPanel) -> Unit
+    ): AgentToolExecutionResult {
+        val projectId = resolveProjectId(args, context)
+        val panel = resolvePanel(chapter, args).getOrElse { err ->
+            return errorResult(err.message.orEmpty().ifBlank { "未找到目标分格" })
+        }
+
+        val rawPreset = args.optionalStr("repair_preset").trim()
+        val preset = if (rawPreset.isEmpty()) WebtoonRepairSemanticPreset.FACE_EYES else {
+            WebtoonRepairSemanticPreset.entries.firstOrNull {
+                it.name.equals(rawPreset, ignoreCase = true) || it.label == rawPreset
+            } ?: return errorResult(
+                "参数校验失败：不支持的 repair_preset：$rawPreset（可选 ${WebtoonRepairSemanticPreset.entries.joinToString("/") { it.name }} 或中文 label）"
+            )
+        }
+        val customInstruction = args.optionalStr("instruction").trim()
+        val instruction = customInstruction.ifEmpty { preset.instruction }
+        val useAutoMask = args.bool("use_auto_mask") ?: true
+
+        val creationContext = loadCreationContextMaps(args, context, chapter.selectedCharacterNames)
+        val effectiveGate = if (chapter.enableQualityGate) qualityGate ?: ComicQualityGate(llmBackend = null) else null
+
+        context.onStatusUpdate("正在局部重绘《${chapter.title}》第 ${panel.panelIndex + 1} 格（${preset.label}）...")
+
+        var tempMaskFile: File? = null
+        var usedAutoMask = false
+        var maskSource = "disabled"
+        var maskFallbackNote = ""
+        var regionReport: ComicRegionEditReport? = null
+        var updatedChapter: ComicChapter
+        try {
+            var maskFileToUse: File? = null
+            if (useAutoMask) {
+                val srcFile = panel.imagePath.trim().takeIf { it.isNotEmpty() }?.let(::File)
+                if (panel.hasReadableImage() && srcFile != null && srcFile.isFile && srcFile.length() > 0L) {
+                    try {
+                        val detectedFace = ComicBubblePlacement.detectPrimaryFaceBox(srcFile)
+                        val targetBox = preset.resolveBoxAroundFace(detectedFace)
+                        val outMask = File.createTempFile("agent_inpaint_mask_", ".png", srcFile.parentFile)
+                        val rendered = ComicBubblePlacement.renderSemanticMaskPng(srcFile, targetBox, outMask) &&
+                            outMask.isFile && outMask.length() > 0L
+                        if (rendered) {
+                            tempMaskFile = outMask
+                            maskFileToUse = outMask
+                            usedAutoMask = true
+                            maskSource = if (detectedFace != null) "dynamic_face_or_skin" else "default_fallback"
+                        } else {
+                            runCatching { outMask.delete() }
+                            maskSource = "fallback_full_frame"
+                            maskFallbackNote = "语义蒙版渲染失败，已回退为不带蒙版的局部参考重绘"
+                        }
+                    } catch (err: CancellationException) {
+                        throw err
+                    } catch (err: Exception) {
+                        maskSource = "fallback_full_frame"
+                        maskFallbackNote = "生成自动蒙版异常（${sanitizeMessage(err.message.orEmpty().ifBlank { err.javaClass.simpleName })}），已回退为不带蒙版的局部参考重绘"
+                    }
+                } else {
+                    maskSource = "fallback_full_frame"
+                    maskFallbackNote = "分格原图不可读，无法生成自动蒙版，已回退为不带蒙版的局部参考重绘"
+                }
+            }
+
+            updatedChapter = comicGenerationPipeline.generatePanelRegionEdit(
+                projectId = projectId,
+                chapterId = chapter.id,
+                panelId = panel.id,
+                editInstruction = instruction,
+                maskPngFile = maskFileToUse,
+                maskCoverageDescription = if (maskFileToUse != null) {
+                    "${preset.label} (${preset.name}) semantic mask region"
+                } else {
+                    "full-frame targeted refinement (auto mask unavailable): ${preset.label}"
+                },
+                characterPortraitMap = creationContext.characterPortraitMap,
+                sceneReferenceMap = creationContext.sceneReferenceMap,
+                characterAppearanceAnchors = creationContext.characterAppearanceAnchors,
+                seed = chapter.seed,
+                qualityGate = effectiveGate,
+                qualityLlmProfile = visionSlot?.first,
+                qualityApiKey = visionSlot?.second.orEmpty(),
+                expectedChapter = chapter,
+                sceneConsistencyAnchors = creationContext.sceneConsistencyAnchors,
+                referenceContext = ComicRenderReferenceContext.from(creationContext),
+                onRegionEditResolved = { regionReport = it }
+            )
+        } finally {
+            tempMaskFile?.let { runCatching { it.delete() } }
+        }
+
+        val updatedPanel = updatedChapter.panels.firstOrNull { it.id == panel.id }
+            ?: return errorResult("局部重绘后未找到分格 ${panel.id}")
+        val produced = updatedPanel.revision > panel.revision && updatedPanel.hasReadableImage() &&
+            updatedPanel.imagePath != panel.imagePath
+        val awaitingReview = produced && updatedPanel.needsVisionReview()
+        val succeeded = produced && updatedPanel.isUsable() && updatedPanel.failureReason.isBlank() &&
+            regionReport?.succeeded != false
+        if (succeeded || awaitingReview) onEdited(updatedPanel)
+
+        val report = regionReport
+        val reportMessage = report?.message.orEmpty()
+        val payload = buildJsonObject {
+            put("project_id", updatedChapter.projectId)
+            put("chapter_id", updatedChapter.id)
+            put("chapter_number", updatedChapter.chapterNumber)
+            put("title", updatedChapter.title)
+            put("panel_id", updatedPanel.id)
+            put("panel_index", updatedPanel.panelIndex + 1)
+            putChapterProgress(updatedChapter, visionSlot != null)
+            put("repair_preset", preset.name)
+            put("instruction", instruction)
+            put("use_auto_mask", useAutoMask)
+            put("mask_source", maskSource)
+            put("used_auto_mask", usedAutoMask)
+            put("mask_coverage_description", if (usedAutoMask) {
+                "${preset.label} semantic mask"
+            } else "full_frame_fallback")
+            put("applied_to_image_path", true)
+            put("used_candidate", false)
+            if (updatedPanel.historyImagePaths.isNotEmpty()) {
+                put("previous_image_preserved_in_history", true)
+            }
+            put("revision", updatedPanel.revision)
+            put("previous_revision", panel.revision)
+            put("status", updatedPanel.status.name)
+            put("quality_status", updatedPanel.qualityStatus.name)
+            put("visual_prompt", updatedPanel.visualPrompt)
+            put("region_report", buildJsonObject {
+                put("succeeded", report?.succeeded ?: succeeded)
+                put("mode", report?.mode?.name.orEmpty())
+                put("composite_applied", report?.compositeApplied ?: false)
+                put("outside_mask_preserved", report?.outsideMaskPreserved ?: false)
+                put("full_frame_refinement", report?.fullFrameRefinement ?: !usedAutoMask)
+                put("masked_pixel_ratio", report?.maskedPixelRatio ?: 0f)
+                put("message", reportMessage)
+            })
+            if (awaitingReview) put("pending_review_panel_ids", JsonArray(listOf(JsonPrimitive(updatedPanel.id))))
+            else put("image_path", updatedPanel.imagePath)
+            put("inpaint_succeeded", succeeded)
+            if (maskFallbackNote.isNotEmpty()) put("mask_note", maskFallbackNote)
+            if (!succeeded && !awaitingReview) {
+                val errText = updatedPanel.failureReason.ifBlank { updatedPanel.errorMessage }
+                    .ifBlank { reportMessage.ifBlank { "局部重绘未生成新图，原图已保留" } }
+                put("error", sanitizeMessage(errText))
+            }
+        }
+
+        val maskNoteSuffix = if (maskFallbackNote.isNotEmpty()) "（$maskFallbackNote）" else ""
+        val summaryText = when {
+            succeeded -> "《${updatedChapter.title}》第 ${updatedPanel.panelIndex + 1} 格局部重绘完成（${preset.label}，revision=${updatedPanel.revision}），新图已作为当前底图，旧图已保留在历史成图$maskNoteSuffix"
+            awaitingReview -> "《${updatedChapter.title}》第 ${updatedPanel.panelIndex + 1} 格局部重绘已生成底图并保留，请补做视觉质检（inspect_comic_quality）$maskNoteSuffix"
+            else -> {
+                val reason = sanitizeMessage(updatedPanel.failureReason.ifBlank { updatedPanel.errorMessage }
+                    .ifBlank { reportMessage.ifBlank { "局部重绘失败" } })
+                "《${updatedChapter.title}》第 ${updatedPanel.panelIndex + 1} 格局部重绘未成功（已保留原图）：$reason$maskNoteSuffix"
+            }
+        }
+
+        return AgentToolExecutionResult(
+            ok = succeeded || awaitingReview,
+            summary = summaryText,
+            payloadJson = payload.toString(),
+            artifactPaths = if (succeeded && !awaitingReview && updatedPanel.imagePath.isNotBlank()) {
+                listOf(updatedPanel.imagePath)
+            } else emptyList()
+        )
+    }
+
     private suspend fun handleInspectComicQuality(
         args: JsonObject,
         context: ToolExecutionContext,
@@ -2137,132 +2408,8 @@ class NovelAgentComicToolExecutor(
                     args.bool("include_cover_page") ?: chapter.includeCoverPage, chapter))
                 structureResult(updated, action, "已更新封面与署名设置，重新导出即可生效")
             }
-            "update_panel_director" -> {
-                val panel = resolvePanel(chapter, args).getOrThrow()
-                val rawGutter = args.optionalStr("gutter_transition").trim()
-                val parsedGutter = if (rawGutter.isEmpty()) null else {
-                    WebtoonGutterTransition.entries.firstOrNull {
-                        it.name.equals(rawGutter, ignoreCase = true) || it.label == rawGutter || it.shortBadge == rawGutter
-                    } ?: throw IllegalArgumentException("不支持的 gutter_transition：$rawGutter")
-                }
-                val rawComposite = args.optionalStr("composite_layout").trim()
-                val parsedComposite = if (rawComposite.isEmpty()) null else {
-                    WebtoonCompositeLayout.entries.firstOrNull {
-                        it.name.equals(rawComposite, ignoreCase = true) || it.label == rawComposite || it.shortBadge == rawComposite
-                    } ?: throw IllegalArgumentException("不支持的 composite_layout：$rawComposite")
-                }
-                val rawActionBeat = args.optionalStr("action_beat").trim()
-                val parsedActionBeat = if (rawActionBeat.isEmpty()) null else {
-                    WebtoonActionBeat.entries.firstOrNull {
-                        it.name.equals(rawActionBeat, ignoreCase = true) || it.label == rawActionBeat || it.shortBadge == rawActionBeat
-                    } ?: throw IllegalArgumentException("不支持的 action_beat：$rawActionBeat")
-                }
-                val rawEyeLine = args.optionalStr("eye_line").trim()
-                val parsedEyeLine = if (rawEyeLine.isEmpty()) null else {
-                    WebtoonEyeLine.entries.firstOrNull {
-                        it.name.equals(rawEyeLine, ignoreCase = true) || it.label == rawEyeLine || it.shortBadge == rawEyeLine
-                    } ?: throw IllegalArgumentException("不支持的 eye_line：$rawEyeLine")
-                }
-                val gutterMult = args.optionalDouble("gutter_height_multiplier")?.toFloat()
-                    ?.takeIf { it.isFinite() }?.coerceIn(0.2f, 5.0f)
-                val rawCharWardrobeMap = (args["character_wardrobe_states"] as? kotlinx.serialization.json.JsonObject)
-                    ?.entries?.mapNotNull { (k, v) ->
-                        val name = k.trim()
-                        val st = (v as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.uppercase().orEmpty()
-                        if (name.isEmpty() || st.isEmpty()) null else name to st
-                    }?.toMap()
-                fun optUpper(key: String): String? =
-                    if (key in args) args.optionalStr(key).trim().uppercase() else null
-                val updated = checkNotNull(
-                    comicBookStore.updatePanel(projectId, chapter.id, panel.id, chapter.createdAtMs) { cur ->
-                        val baseDir = cur.director ?: com.huangguo.drama.domain.model.ComicDirectorSnapshot()
-                        val nextDir = baseDir.copy(
-                            shotAngle = optUpper("shot_angle") ?: baseDir.shotAngle,
-                            panelRhythm = optUpper("panel_rhythm") ?: baseDir.panelRhythm,
-                            lightingPreset = optUpper("lighting_preset") ?: baseDir.lightingPreset,
-                            twoShotStaging = optUpper("two_shot_staging") ?: baseDir.twoShotStaging,
-                            dominantCharacterName = if ("dominant_character" in args) args.optionalStr("dominant_character").trim() else baseDir.dominantCharacterName,
-                            spatialAnchor = optUpper("spatial_anchor") ?: baseDir.spatialAnchor,
-                            heightContrast = optUpper("height_contrast") ?: baseDir.heightContrast,
-                            wardrobeState = optUpper("wardrobe_state") ?: baseDir.wardrobeState,
-                            characterWardrobeStates = rawCharWardrobeMap ?: baseDir.characterWardrobeStates,
-                            microExpression = optUpper("micro_expression") ?: baseDir.microExpression,
-                            detailInsertFocus = optUpper("detail_insert_focus") ?: baseDir.detailInsertFocus,
-                            triadLayering = optUpper("triad_layering") ?: baseDir.triadLayering,
-                            povMode = optUpper("pov_mode") ?: baseDir.povMode,
-                            bubbleStyle = optUpper("bubble_style") ?: baseDir.bubbleStyle
-                        ).takeIf { it.hasAnyDirective() }
-                        cur.copy(
-                            gutterTransition = parsedGutter ?: cur.gutterTransition,
-                            gutterHeightMultiplier = gutterMult ?: cur.gutterHeightMultiplier,
-                            compositeLayout = parsedComposite ?: cur.compositeLayout,
-                            insetFocusPrompt = if ("inset_focus_prompt" in args) args.optionalStr("inset_focus_prompt").trim() else cur.insetFocusPrompt,
-                            actionBeat = parsedActionBeat ?: cur.actionBeat,
-                            eyeLine = parsedEyeLine ?: cur.eyeLine,
-                            poseTemplateTag = if ("pose_template_tag" in args) args.optionalStr("pose_template_tag").trim() else cur.poseTemplateTag,
-                            accentColorHint = if ("accent_color_hint" in args) args.optionalStr("accent_color_hint").trim() else cur.accentColorHint,
-                            modelOverride = if ("model_override" in args) args.optionalStr("model_override").trim() else cur.modelOverride,
-                            director = nextDir
-                        )
-                    }
-                ) { "漫画或分格已删除" }
-                // Optional chapter-level warm glow bloom intensity (0 API cost).
-                val warmGlowArg = args.optionalDouble("warm_glow_strength")?.toFloat()
-                    ?.takeIf { it.isFinite() }?.coerceIn(0f, 0.6f)
-                if (warmGlowArg != null) {
-                    val baseTone = updated.tonePostProcess ?: com.huangguo.drama.comic.ComicTonePostProcess(contrast = 1.0f)
-                    comicBookStore.saveChapter(updated.copy(tonePostProcess = baseTone.copy(warmGlowStrength = warmGlowArg)))
-                }
-                // Optional project-level safety tier & tone harmonization toggles (0 API cost).
-                val rawSafety = if ("cloud_safety_tier" in args) args.optionalStr("cloud_safety_tier").trim().uppercase() else null
-                val harmonizeToggle = args.bool("harmonize_same_scene_tone")
-                if (rawSafety != null || harmonizeToggle != null) {
-                    val bibleStore = ComicBibleStore(comicBookStore.rootFilesDir)
-                    val curBible = bibleStore.loadBible(projectId) ?: com.huangguo.drama.comic.ComicBibleState(projectId)
-                    val nextTier = when (rawSafety) {
-                        null -> curBible.cloudSafetyTier
-                        "", "NONE", "OFF" -> null
-                        else -> com.huangguo.drama.domain.model.WebtoonCloudSafetyTier.entries.firstOrNull {
-                            it.name.equals(rawSafety, ignoreCase = true) || it.label == rawSafety || it.shortBadge == rawSafety
-                        } ?: throw IllegalArgumentException("不支持的 cloud_safety_tier：$rawSafety")
-                    }
-                    bibleStore.saveBible(
-                        curBible.copy(
-                            cloudSafetyTier = nextTier,
-                            harmonizeSameSceneTone = harmonizeToggle ?: curBible.harmonizeSameSceneTone
-                        )
-                    )
-                }
-                val updatedPanel = updated.panels.firstOrNull { it.id == panel.id } ?: panel
-                AgentToolExecutionResult(
-                    ok = true,
-                    summary = "已更新第 ${panel.panelIndex + 1} 格 V2 导演参数（0 API 费用）",
-                    payloadJson = buildJsonObject {
-                        put("project_id", updated.projectId)
-                        put("chapter_id", updated.id)
-                        put("chapter_number", updated.chapterNumber)
-                        put("action", action)
-                        put("panel_id", updatedPanel.id)
-                        put("gutter_transition", updatedPanel.gutterTransition?.name.orEmpty())
-                        put("gutter_height_multiplier", updatedPanel.gutterHeightMultiplier)
-                        put("composite_layout", updatedPanel.compositeLayout?.name.orEmpty())
-                        put("inset_focus_prompt", updatedPanel.insetFocusPrompt)
-                        put("action_beat", updatedPanel.actionBeat.name)
-                        put("eye_line", updatedPanel.eyeLine.name)
-                        put("pose_template_tag", updatedPanel.poseTemplateTag)
-                        put("accent_color_hint", updatedPanel.accentColorHint)
-                        put("model_override", updatedPanel.modelOverride)
-                        put("warm_glow_strength", warmGlowArg ?: updated.tonePostProcess?.warmGlowStrength ?: 0f)
-                        put("wardrobe_state", updatedPanel.director?.wardrobeState.orEmpty())
-                        put("two_shot_staging", updatedPanel.director?.twoShotStaging.orEmpty())
-                        put("lighting_preset", updatedPanel.director?.lightingPreset.orEmpty())
-                        put("micro_expression", updatedPanel.director?.microExpression.orEmpty())
-                        put("spatial_anchor", updatedPanel.director?.spatialAnchor.orEmpty())
-                        put("height_contrast", updatedPanel.director?.heightContrast.orEmpty())
-                        put("dominant_character", updatedPanel.director?.dominantCharacterName.orEmpty())
-                    }.toString()
-                )
-            }
+            "update_panel_director" -> handleUpdatePanelDirector(projectId, chapter, args, action)
+            "update_project_render_policy" -> handleUpdateProjectRenderPolicy(projectId, chapter, args, action)
             "prepare_panel_repair" -> {
                 val panel = resolvePanel(chapter, args).getOrThrow()
                 val rawPreset = args.optionalStr("repair_preset").trim()
@@ -2312,6 +2459,314 @@ class NovelAgentComicToolExecutor(
             else -> errorResult(
                 "参数校验失败：不支持的 action '$action'，请使用工具声明中的结构编辑动作"
             )
+        }
+    }
+
+    private fun resolveDirectorPanelTargets(chapter: ComicChapter, args: JsonObject): List<ComicPanel> {
+        val idsElement = args["panel_ids"]
+        if (idsElement != null && idsElement !is JsonNull) {
+            val arr = idsElement as? JsonArray ?: throw IllegalArgumentException("panel_ids 必须是字符串数组")
+            val ids = arr.map { el ->
+                require(el is JsonPrimitive && el.isString && el.content.isNotBlank()) { "panel_ids 必须是非空字符串数组" }
+                el.content.trim()
+            }.distinct()
+            if (ids.isNotEmpty()) {
+                val resolved = ids.map { id ->
+                    chapter.panels.singleOrNull { it.id == id }
+                        ?: throw IllegalArgumentException("章节 ${chapter.id} 中未找到分格 panel_id=$id")
+                }
+                return resolved.sortedBy { it.panelIndex }
+            }
+        }
+        val indexesElement = args["panel_indexes"]
+        if (indexesElement != null && indexesElement !is JsonNull) {
+            val arr = indexesElement as? JsonArray ?: throw IllegalArgumentException("panel_indexes 必须是整数数组")
+            val indexes = arr.map { el ->
+                require(el is JsonPrimitive && !el.isString && el.intOrNull != null && el.intOrNull!! >= 1) {
+                    "panel_indexes 必须是大于等于 1 的整数数组（1-based）"
+                }
+                el.intOrNull!!
+            }.distinct()
+            if (indexes.isNotEmpty()) {
+                return indexes.map { idx -> resolvePanel(chapter, buildJsonObject { put("panel_index", idx) }).getOrThrow() }
+                    .sortedBy { it.panelIndex }
+            }
+        }
+        return listOf(resolvePanel(chapter, args).getOrThrow())
+    }
+
+    private fun normalizeDirectorEnumValue(
+        key: String,
+        raw: String,
+        allowedNames: List<String>,
+        labelToName: Map<String, String>
+    ): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val upper = trimmed.uppercase(Locale.ROOT)
+        val matched = allowedNames.firstOrNull { it.equals(upper, ignoreCase = true) }
+            ?: labelToName[trimmed]
+        require(matched != null) {
+            "$key 取值 '$raw' 不合法，可选：${allowedNames.joinToString(" / ")}" +
+                labelToName.entries.joinToString("") { (label, name) -> "$name=$label " }.let { hints -> if (hints.isBlank()) "" else "；中文别名：${hints.trim()}" }
+        }
+        return matched
+    }
+
+    private fun isValidModelOverride(value: String): Boolean =
+        value.isEmpty() || (value.length <= 120 && MODEL_OVERRIDE_PATTERN.matches(value))
+
+    private suspend fun handleUpdatePanelDirector(
+        projectId: String,
+        chapter: ComicChapter,
+        args: JsonObject,
+        action: String
+    ): AgentToolExecutionResult {
+        return try {
+            val targetPanels = resolveDirectorPanelTargets(chapter, args)
+
+            val rawGutter = args.optionalStr("gutter_transition").trim()
+            val parsedGutter = if (rawGutter.isEmpty()) null else {
+                WebtoonGutterTransition.entries.firstOrNull {
+                    it.name.equals(rawGutter, ignoreCase = true) || it.label == rawGutter || it.shortBadge == rawGutter
+                } ?: throw IllegalArgumentException("不支持的 gutter_transition：$rawGutter")
+            }
+            val rawComposite = args.optionalStr("composite_layout").trim()
+            val parsedComposite = if (rawComposite.isEmpty()) null else {
+                WebtoonCompositeLayout.entries.firstOrNull {
+                    it.name.equals(rawComposite, ignoreCase = true) || it.label == rawComposite || it.shortBadge == rawComposite
+                } ?: throw IllegalArgumentException("不支持的 composite_layout：$rawComposite")
+            }
+            val rawActionBeat = args.optionalStr("action_beat").trim()
+            val parsedActionBeat = if (rawActionBeat.isEmpty()) null else {
+                WebtoonActionBeat.entries.firstOrNull {
+                    it.name.equals(rawActionBeat, ignoreCase = true) || it.label == rawActionBeat || it.shortBadge == rawActionBeat
+                } ?: throw IllegalArgumentException("不支持的 action_beat：$rawActionBeat")
+            }
+            val rawEyeLine = args.optionalStr("eye_line").trim()
+            val parsedEyeLine = if (rawEyeLine.isEmpty()) null else {
+                WebtoonEyeLine.entries.firstOrNull {
+                    it.name.equals(rawEyeLine, ignoreCase = true) || it.label == rawEyeLine || it.shortBadge == rawEyeLine
+                } ?: throw IllegalArgumentException("不支持的 eye_line：$rawEyeLine")
+            }
+            val gutterMult = args.optionalDouble("gutter_height_multiplier")?.toFloat()
+                ?.takeIf { it.isFinite() }?.coerceIn(0.2f, 5.0f)
+
+            // Pre-validate every enum-like director field BEFORE writing any panel (atomic batch guarantee).
+            val directorOverrides = linkedMapOf<String, String?>()
+            fun validateEnumField(key: String, entries: List<Enum<*>>, labels: List<String>, extraLabels: Map<String, String> = emptyMap()) {
+                if (key !in args) return
+                val labelMap = labels.zip(entries.map { it.name }).toMap() + extraLabels
+                directorOverrides[key] = normalizeDirectorEnumValue(key, args.optionalStr(key), entries.map { it.name }, labelMap)
+            }
+            validateEnumField("shot_angle", ShotCameraAngle.entries, ShotCameraAngle.entries.map { it.label })
+            validateEnumField("panel_rhythm", WebtoonPanelRhythm.entries, WebtoonPanelRhythm.entries.map { it.label })
+            validateEnumField("lighting_preset", WebtoonLightingPreset.entries, WebtoonLightingPreset.entries.map { it.label })
+            validateEnumField("two_shot_staging", TwoShotStaging.entries, TwoShotStaging.entries.map { it.label })
+            validateEnumField("spatial_anchor", TwoShotSpatialAnchor.entries, TwoShotSpatialAnchor.entries.map { it.label })
+            validateEnumField("height_contrast", TwoShotHeightContrast.entries, TwoShotHeightContrast.entries.map { it.label })
+            validateEnumField("wardrobe_state", WardrobeDishevelment.entries, WardrobeDishevelment.entries.map { it.label })
+            validateEnumField("micro_expression", WebtoonMicroExpression.entries, WebtoonMicroExpression.entries.map { it.label })
+            validateEnumField("detail_insert_focus", DetailInsertFocus.entries, DetailInsertFocus.entries.map { it.label })
+            validateEnumField("triad_layering", TriadSceneLayering.entries, TriadSceneLayering.entries.map { it.label })
+            validateEnumField("pov_mode", ShotPovMode.entries, ShotPovMode.entries.map { it.label })
+            validateEnumField("bubble_style", WebtoonBubbleStyle.entries, WebtoonBubbleStyle.entries.map { it.label })
+
+            val wardrobeLabels = WardrobeDishevelment.entries.map { it.label }
+            val wardrobeNames = WardrobeDishevelment.entries.map { it.name }
+            val wardrobeLabelMap = wardrobeLabels.zip(wardrobeNames).toMap()
+            val rawCharWardrobeMap: Map<String, String>? = if ("character_wardrobe_states" in args) {
+                val obj = args["character_wardrobe_states"]
+                if (obj == null || obj is JsonNull) null else {
+                    val jsonObj = obj as? JsonObject ?: throw IllegalArgumentException("character_wardrobe_states 必须是对象（角色名 -> 着装枚举）")
+                    buildMap {
+                        jsonObj.forEach { (k, v) ->
+                            val name = k.trim()
+                            if (name.isEmpty()) return@forEach
+                            require(v is JsonPrimitive && v.isString) { "character_wardrobe_states[$name] 必须是字符串" }
+                            val stRaw = v.content.trim()
+                            if (stRaw.isEmpty()) return@forEach
+                            val normalized = normalizeDirectorEnumValue(
+                                "character_wardrobe_states[$name]", stRaw, wardrobeNames, wardrobeLabelMap
+                            )
+                            put(name, normalized)
+                        }
+                    }
+                }
+            } else null
+
+            val modelOverride: String? = if ("model_override" in args) {
+                val ov = args.optionalStr("model_override").trim()
+                require(isValidModelOverride(ov)) {
+                    "model_override 不合法：须为空串（清除覆盖）或长度 ≤120 且仅含字母、数字、. _ - / : 的模型 ID（如 gpt-image-2.6-sunburst / agnes-image-2.5-flash）"
+                }
+                ov
+            } else null
+
+            currentCoroutineContext()[ComicCallBudget]?.verify()
+            var updated: ComicChapter? = null
+            for (target in targetPanels) {
+                val saved = comicBookStore.updatePanel(projectId, chapter.id, target.id, chapter.createdAtMs) { cur ->
+                    val baseDir = cur.director ?: ComicDirectorSnapshot()
+                    val nextDir = baseDir.copy(
+                        shotAngle = directorOverrides["shot_angle"] ?: baseDir.shotAngle,
+                        panelRhythm = directorOverrides["panel_rhythm"] ?: baseDir.panelRhythm,
+                        lightingPreset = directorOverrides["lighting_preset"] ?: baseDir.lightingPreset,
+                        twoShotStaging = directorOverrides["two_shot_staging"] ?: baseDir.twoShotStaging,
+                        dominantCharacterName = if ("dominant_character" in args) args.optionalStr("dominant_character").trim() else baseDir.dominantCharacterName,
+                        spatialAnchor = directorOverrides["spatial_anchor"] ?: baseDir.spatialAnchor,
+                        heightContrast = directorOverrides["height_contrast"] ?: baseDir.heightContrast,
+                        wardrobeState = directorOverrides["wardrobe_state"] ?: baseDir.wardrobeState,
+                        characterWardrobeStates = rawCharWardrobeMap ?: baseDir.characterWardrobeStates,
+                        microExpression = directorOverrides["micro_expression"] ?: baseDir.microExpression,
+                        detailInsertFocus = directorOverrides["detail_insert_focus"] ?: baseDir.detailInsertFocus,
+                        triadLayering = directorOverrides["triad_layering"] ?: baseDir.triadLayering,
+                        povMode = directorOverrides["pov_mode"] ?: baseDir.povMode,
+                        bubbleStyle = directorOverrides["bubble_style"] ?: baseDir.bubbleStyle
+                    ).takeIf { it.hasAnyDirective() }
+                    cur.copy(
+                        gutterTransition = parsedGutter ?: cur.gutterTransition,
+                        gutterHeightMultiplier = gutterMult ?: cur.gutterHeightMultiplier,
+                        compositeLayout = parsedComposite ?: cur.compositeLayout,
+                        insetFocusPrompt = if ("inset_focus_prompt" in args) args.optionalStr("inset_focus_prompt").trim() else cur.insetFocusPrompt,
+                        actionBeat = parsedActionBeat ?: cur.actionBeat,
+                        eyeLine = parsedEyeLine ?: cur.eyeLine,
+                        poseTemplateTag = if ("pose_template_tag" in args) args.optionalStr("pose_template_tag").trim() else cur.poseTemplateTag,
+                        accentColorHint = if ("accent_color_hint" in args) args.optionalStr("accent_color_hint").trim() else cur.accentColorHint,
+                        modelOverride = modelOverride ?: cur.modelOverride,
+                        director = nextDir
+                    )
+                }
+                updated = saved ?: throw IllegalStateException("漫画或分格 ${target.id} 已删除，批量更新中止")
+            }
+            val finalChapter = comicBookStore.loadChapter(projectId, chapter.id) ?: updated!!
+            val updatedIds = targetPanels.map { it.id }
+            val firstUpdated = finalChapter.panels.firstOrNull { it.id == updatedIds.first() } ?: targetPanels.first()
+
+            val ignoredGlobalParams = listOf("cloud_safety_tier", "harmonize_same_scene_tone", "warm_glow_strength")
+                .filter { it in args && args[it] !is JsonNull }
+            val ignoreNotice = if (ignoredGlobalParams.isNotEmpty()) {
+                "；注意：全局/章节级色调与安全档位（${ignoredGlobalParams.joinToString("、")}）请使用 update_project_render_policy（本次未修改）"
+            } else ""
+
+            val panelSummary = if (updatedIds.size == 1) {
+                "第 ${firstUpdated.panelIndex + 1} 格"
+            } else {
+                "共 ${updatedIds.size} 格（panel_index=${targetPanels.joinToString(",") { (it.panelIndex + 1).toString() }}）"
+            }
+
+            AgentToolExecutionResult(
+                ok = true,
+                summary = "已成功更新 ${updatedIds.size} 格（$panelSummary）V2 导演参数（0 API 费用）$ignoreNotice",
+                payloadJson = buildJsonObject {
+                    put("project_id", finalChapter.projectId)
+                    put("chapter_id", finalChapter.id)
+                    put("chapter_number", finalChapter.chapterNumber)
+                    put("action", action)
+                    put("panel_id", firstUpdated.id)
+                    put("updated_panel_ids", JsonArray(updatedIds.map { JsonPrimitive(it) }))
+                    put("updated_count", updatedIds.size)
+                    put("gutter_transition", firstUpdated.gutterTransition?.name.orEmpty())
+                    put("gutter_height_multiplier", firstUpdated.gutterHeightMultiplier)
+                    put("composite_layout", firstUpdated.compositeLayout?.name.orEmpty())
+                    put("inset_focus_prompt", firstUpdated.insetFocusPrompt)
+                    put("action_beat", firstUpdated.actionBeat.name)
+                    put("eye_line", firstUpdated.eyeLine.name)
+                    put("pose_template_tag", firstUpdated.poseTemplateTag)
+                    put("accent_color_hint", firstUpdated.accentColorHint)
+                    put("model_override", firstUpdated.modelOverride)
+                    put("warm_glow_strength", finalChapter.tonePostProcess?.warmGlowStrength ?: 0f)
+                    put("wardrobe_state", firstUpdated.director?.wardrobeState.orEmpty())
+                    put("two_shot_staging", firstUpdated.director?.twoShotStaging.orEmpty())
+                    put("lighting_preset", firstUpdated.director?.lightingPreset.orEmpty())
+                    put("micro_expression", firstUpdated.director?.microExpression.orEmpty())
+                    put("spatial_anchor", firstUpdated.director?.spatialAnchor.orEmpty())
+                    put("height_contrast", firstUpdated.director?.heightContrast.orEmpty())
+                    put("dominant_character", firstUpdated.director?.dominantCharacterName.orEmpty())
+                }.toString()
+            )
+        } catch (err: IllegalArgumentException) {
+            errorResult("参数校验失败：${sanitizeMessage(err.message.orEmpty())}")
+        } catch (err: IllegalStateException) {
+            errorResult("更新分格导演参数失败：${sanitizeMessage(err.message.orEmpty())}")
+        }
+    }
+
+    private suspend fun handleUpdateProjectRenderPolicy(
+        projectId: String,
+        chapter: ComicChapter,
+        args: JsonObject,
+        action: String
+    ): AgentToolExecutionResult {
+        return try {
+            val hasSafety = "cloud_safety_tier" in args
+            val hasHarmonize = "harmonize_same_scene_tone" in args
+            val hasWarmGlow = "warm_glow_strength" in args
+            if (!hasSafety && !hasHarmonize && !hasWarmGlow) {
+                return errorResult("参数校验失败：update_project_render_policy 需要至少提供 cloud_safety_tier、harmonize_same_scene_tone 或 warm_glow_strength 之一")
+            }
+
+            val rawSafety = if (hasSafety) args.optionalStr("cloud_safety_tier").trim() else null
+            val nextTier: WebtoonCloudSafetyTier? = when {
+                !hasSafety -> null
+                rawSafety.isNullOrBlank() || rawSafety.equals("NONE", ignoreCase = true) || rawSafety.equals("OFF", ignoreCase = true) -> null
+                else -> WebtoonCloudSafetyTier.entries.firstOrNull {
+                    it.name.equals(rawSafety, ignoreCase = true) || it.label == rawSafety || it.shortBadge == rawSafety
+                } ?: return errorResult(
+                    "参数校验失败：不支持的 cloud_safety_tier：$rawSafety（可选 NONE / ${WebtoonCloudSafetyTier.entries.joinToString(" / ") { it.name }} 或中文 label）"
+                )
+            }
+            val harmonizeToggle = if (hasHarmonize) args.bool("harmonize_same_scene_tone") else null
+            val warmGlowArg = if (hasWarmGlow) {
+                val w = args.optionalDouble("warm_glow_strength")
+                if (w != null) require(w.isFinite() && w in 0.0..0.6) { "warm_glow_strength 必须在 0.0 到 0.6 之间" }
+                w?.toFloat()
+            } else null
+
+            var savedBible: com.huangguo.drama.comic.ComicBibleState? = null
+            if (hasSafety || hasHarmonize) {
+                val bibleStore = ComicBibleStore(comicBookStore.rootFilesDir)
+                val curBible = bibleStore.loadBible(projectId) ?: com.huangguo.drama.comic.ComicBibleState(projectId)
+                savedBible = bibleStore.saveBible(
+                    curBible.copy(
+                        cloudSafetyTier = if (hasSafety) nextTier else curBible.cloudSafetyTier,
+                        harmonizeSameSceneTone = harmonizeToggle ?: curBible.harmonizeSameSceneTone
+                    )
+                )
+            }
+
+            var finalChapter = comicBookStore.loadChapter(projectId, chapter.id) ?: chapter
+            if (warmGlowArg != null) {
+                // Always base tone changes on the latest chapter read from disk, never a stale snapshot.
+                val liveChapter = comicBookStore.loadChapter(projectId, chapter.id)
+                    ?: return errorResult("章节 ${chapter.id} 已删除，无法更新色调")
+                val baseTone = liveChapter.tonePostProcess ?: com.huangguo.drama.comic.ComicTonePostProcess(contrast = 1.0f)
+                finalChapter = runCatching {
+                    comicBookStore.saveChapter(liveChapter.copy(tonePostProcess = baseTone.copy(warmGlowStrength = warmGlowArg)))
+                }.getOrElse { err ->
+                    return errorResult("更新章节柔光强度失败（章节可能已被并发修改）：${sanitizeMessage(err.message.orEmpty())}")
+                }
+            }
+
+            val effectiveBible = savedBible ?: ComicBibleStore(comicBookStore.rootFilesDir).loadBible(projectId)
+            val tierName = effectiveBible?.cloudSafetyTier?.name ?: "NONE"
+            val harmonize = effectiveBible?.harmonizeSameSceneTone ?: false
+            val warm = finalChapter.tonePostProcess?.warmGlowStrength ?: 0f
+            AgentToolExecutionResult(
+                ok = true,
+                summary = "已更新项目级渲染策略：cloud_safety_tier=$tierName，harmonize_same_scene_tone=$harmonize，章节 warm_glow_strength=$warm（0 API 费用）",
+                payloadJson = buildJsonObject {
+                    put("project_id", projectId)
+                    put("chapter_id", finalChapter.id)
+                    put("chapter_number", finalChapter.chapterNumber)
+                    put("action", action)
+                    put("cloud_safety_tier", if (effectiveBible?.cloudSafetyTier != null) tierName else "NONE")
+                    put("harmonize_same_scene_tone", harmonize)
+                    put("warm_glow_strength", warm)
+                }.toString()
+            )
+        } catch (err: IllegalArgumentException) {
+            errorResult("参数校验失败：${sanitizeMessage(err.message.orEmpty())}")
         }
     }
 
@@ -2862,6 +3317,7 @@ class NovelAgentComicToolExecutor(
 
     companion object {
         private val SAFE_ID_PATTERN = Regex("^[A-Za-z0-9._-]+$")
+        private val MODEL_OVERRIDE_PATTERN = Regex("^[A-Za-z0-9._\\-/:]{1,120}$")
         private val API_KEY_PATTERN = Regex(
             pattern = """(sk-[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{12,}|Bearer\s+[A-Za-z0-9._\-+/=]{8,}|(?:x-api-key|x-goog-api-key)\s*[:=]\s*[^\s,;"'&]+|[?&]key=[^\s&"']+|"(?:api[_-]?key|token|secret)"\s*:\s*"[^"]+")""",
             option = RegexOption.IGNORE_CASE

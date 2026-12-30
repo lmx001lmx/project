@@ -24,6 +24,7 @@ class AgentComicSkillTest {
         "inspect_comic_quality",
         "edit_comic_panel_bubbles",
         "regenerate_comic_panel",
+        "inpaint_comic_panel",
         "edit_comic_structure",
         "delete_comic_chapter",
         "export_comic_chapter",

@@ -1472,6 +1472,7 @@ class NovelAgentCore(
         appendLine("   - 门控 A：调用 generate_character_portraits 后，若工具返回等待角色定妆审批（CHARACTER_PORTRAITS），系统会自动暂停；用户确认通过后继续，若用户给出修改意见则立即按反馈重绘定妆照。")
         appendLine("   - 费用仅用于统计，无需请求预算审批。覆盖或删除漫画仍需按工具要求确认。")
         appendLine("6. 推荐使用标准漫画流水线：import_novel_text -> build_story_bible -> generate_character_portraits -> (用户确认角色定妆) -> adapt_comic_chapter -> render_comic_panels -> inspect_comic_quality -> export_comic_chapter（多章合订时调用 export_comic_omnibus）。")
+        appendLine("   - 局部修复与分格导演：修脸/修眼神/修手/局部瑕疵用付费工具 inpaint_comic_panel（会走预算与防重复提交门控，需目标分格已有底图；勿与 regenerate_comic_panel 整格重绘混用）。批量设置分格 model_override 或导演字段用 edit_comic_structure 的 update_panel_director（支持 panel_ids 或 panel_indexes 批量，参数非法会整批拒绝且不部分写入）。项目级 cloud_safety_tier、harmonize_same_scene_tone 与章节级 warm_glow_strength 只能用 edit_comic_structure 的 update_project_render_policy 修改（update_panel_director 会忽略这些全局参数）。")
         val stepLimitHint = if (maxToolIterations > 0) {
             "达到本轮工具步数上限时，说明已完成与待覆盖的范围，等待用户回复「继续」后再推进。"
         } else {
