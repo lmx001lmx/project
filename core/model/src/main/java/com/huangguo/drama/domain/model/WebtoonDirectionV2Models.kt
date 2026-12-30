@@ -372,9 +372,9 @@ enum class WebtoonCloudSafetyTier(
             Regex("性交|做爱|交合|抽插|欢好|肉体纠缠|床戏|高潮迭起|泄出|精液|爱液|淫水") to "暗室逆光下紧拥交叠的剪影与急促呼吸",
             Regex("捆绑|强暴|强奸|侵犯|迷药|催情|凌辱|舔舐下身") to "压迫对峙的戏剧张力构图与阴影特写",
             Regex("淫荡|骚货|呻吟浪叫|娇喘连连") to "眼神迷离、唇瓣微启与急促呼吸氛围",
-            Regex("""\b(?:nude|naked|fully\s+nude|completely\s+naked|bare\s+breasts?|breasts?|nipples?|areola|genitals?|penis|vagina|pussy|dick|cock|explicit\s+sex|intercourse|penetration|orgasm|cum|semen|nsfw|erotic\s+nudity|topless|bottomless)\b""", RegexOption.IGNORE_CASE) to
+            Regex("""(?<![A-Za-z])(?:nude|naked|fully\s+nude|completely\s+naked|bare\s+breasts?|breasts?|nipples?|areola|genitals?|penis|vagina|pussy|dick|cock|explicit\s+sex|intercourse|penetration|orgasm|cum|semen|nsfw|erotic\s+nudity|topless|bottomless)(?![A-Za-z])""", RegexOption.IGNORE_CASE) to
                 "tastefully draped in soft sheets with warm rim lighting and shallow depth of field",
-            Regex("""\b(?:bondage|rape|non-consensual|sexual\s+assault|fetish\s+restraint)\b""", RegexOption.IGNORE_CASE) to
+            Regex("""(?<![A-Za-z])(?:bondage|rape|non-consensual|sexual\s+assault|fetish\s+restraint)(?![A-Za-z])""", RegexOption.IGNORE_CASE) to
                 "dramatic tense webtoon confrontation in moody shadow lighting"
         )
         for ((regex, replacement) in replacements) {

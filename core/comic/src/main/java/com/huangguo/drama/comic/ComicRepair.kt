@@ -105,7 +105,7 @@ object ComicRepair {
             }
         }.distinct()
         val core = if (fixes.isNotEmpty()) fixes.joinToString("；") else "仅修复遮罩区域内存在的局部画面瑕疵"
-        val preserveClause = "严格保持遮罩外原有构图、人物表情、动作姿态、光影与180°轴线完全不变，不新增无关肢体或衣物"
+        val preserveClause = "严格保持原有构图（遮罩外区域完全不动）、人物表情、动作姿态、光影与180°轴线不变，不新增无关肢体或衣物"
         return "$core。$preserveClause"
     }
 
