@@ -469,6 +469,24 @@ data class ComicPanelCandidate(
 )
 
 @Serializable
+enum class ComicOcclusionStyle(val label: String) {
+    NONE("无遮挡"),
+    LIGHT_BEAM("圣光"),
+    STEAM_MIST("水雾蒸汽"),
+    MOSAIC("马赛克")
+}
+
+@Serializable
+data class ComicOcclusionRegion(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val style: ComicOcclusionStyle = ComicOcclusionStyle.STEAM_MIST,
+    val intensity: Float = 0.82f
+)
+
+@Serializable
 data class ComicPanel(
     val id: String,
     val panelIndex: Int,
@@ -518,6 +536,7 @@ data class ComicPanel(
     val eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
     val poseTemplateTag: String = "",
     val director: com.huangguo.drama.domain.model.ComicDirectorSnapshot? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val occlusionRegions: List<ComicOcclusionRegion> = emptyList(),
     // Request-only: the project lock replaces the built-in style prefix, never the no-text constraint.
     @kotlinx.serialization.Transient val customStyleApplied: Boolean = false
 ) {

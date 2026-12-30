@@ -134,7 +134,9 @@ internal fun sanitizeNegativeForNaturalLanguageCloud(modelName: String, negative
 }
 
 /**
- * 为云端自然语言模型精简超长提示词（保留主体画面、导演构图、光影、角色锚点与无文字约束，裁剪过长重复设定段）。
+ * 为云端自然语言模型精简超长提示词：
+ * 优先保留核心主体、导演机位、褪衣/着装锁、光影与无文字约束，仅按需压缩背景/Story Bible/重复说明段，
+ * 避免中英文混排 prompt 被从尾部硬截断导致关键指令丢失。
  */
 internal fun compactPromptForNaturalLanguageCloud(
     prompt: String,
@@ -145,30 +147,45 @@ internal fun compactPromptForNaturalLanguageCloud(
     val safeBase = safetyTier?.sanitizeCloudVisualPrompt(prompt) ?: prompt
     val normalized = safeBase.replace(Regex("""\s{2,}"""), " ").trim()
     if (!isNaturalLanguageCloudModel(modelName) || normalized.length <= maxChars) return normalized
-    val segments = normalized.split(Regex("""[。；;]\s*"""))
-        .map { it.trim() }
+    val segments = normalized.split(Regex("""(?<=[。；;])\s*|\s*\.\s+(?=[A-Za-z\u4e00-\u9fa5])"""))
+        .map { it.trim().trimEnd('。', '；', ';') }
         .filter { it.isNotEmpty() }
         .distinct()
-    val condensed = mutableListOf<String>()
-    var length = 0
+    fun isCritical(seg: String): Boolean {
+        val l = seg.lowercase()
+        return l.contains("wardrobe state") || l.contains("严禁画回") || l.contains("camera") ||
+            l.contains("no text") || l.contains("无文字") || l.contains("rim light") ||
+            l.contains("two-shot") || l.contains("character appearance lock")
+    }
+    val critical = segments.filter(::isCritical)
+    val regular = segments.filterNot(::isCritical)
     val budget = maxChars.coerceAtLeast(320)
-    for (seg in segments) {
+    val selected = linkedSetOf<String>()
+    var length = 0
+    // Reserve budget for critical directives + subject lead first.
+    regular.firstOrNull()?.let { lead ->
+        val clippedLead = lead.take((budget * 0.42f).toInt().coerceAtLeast(120))
+        selected += clippedLead
+        length += clippedLead.length + 2
+    }
+    for (seg in critical) {
+        val clipped = seg.take(180)
+        if (length + clipped.length + 2 <= budget || selected.size <= 1) {
+            selected += clipped
+            length += clipped.length + 2
+        }
+    }
+    for (seg in regular.drop(1)) {
         val clipped = when {
-            seg.startsWith("全书美术与时代设定锚点") || seg.startsWith("【Story Bible】") -> seg.take(180)
-            seg.startsWith("连续性约束") || seg.startsWith("【跨镜连续性") -> seg.take(200)
-            else -> seg
+            seg.startsWith("全书美术与时代设定锚点") || seg.startsWith("【Story Bible】") -> seg.take(160)
+            seg.startsWith("连续性约束") || seg.startsWith("【跨镜连续性") -> seg.take(180)
+            else -> seg.take(220)
         }
-        if (length + clipped.length + 2 > budget && condensed.isNotEmpty()) {
-            // Always preserve mandatory no-text tail if present.
-            if (clipped.contains("no text", ignoreCase = true) || clipped.contains("无文字")) {
-                condensed += "no text, no speech bubbles, no watermark"
-            }
-            continue
-        }
-        condensed += clipped
+        if (length + clipped.length + 2 > budget) continue
+        selected += clipped
         length += clipped.length + 2
     }
-    return condensed.joinToString("。").ifBlank { normalized.take(budget) }
+    return selected.joinToString(". ").ifBlank { normalized.take(budget) }
 }
 
 private val HEAD_ONLY_WARDROBE_STATES = setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")

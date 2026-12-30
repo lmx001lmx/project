@@ -35,7 +35,11 @@ data class ComicCharacterBibleEntry(
     val sidePortraitPath: String = "",
     val backPortraitPath: String = "",
     val pinnedSeed: Long? = null,
-    val locked: Boolean = true
+    val locked: Boolean = true,
+    /** 独立头部肖像槽位（专供半褪/全褪镜头防全身穿衣定妆照压过提示词）。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val headshotImagePath: String = "",
+    /** 独立居家/睡衣参考槽位（供 OUTERWEAR_REMOVED / 居家亲密场次优先匹配）。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val loungewearPortraitPath: String = ""
 ) {
     fun activeOutfit(): ComicCharacterOutfit? =
         outfits.firstOrNull { it.id == activeOutfitId } ?: outfits.firstOrNull()
@@ -61,9 +65,35 @@ data class ComicCharacterBibleEntry(
     }.distinct()
 
     /**
+     * 按褪衣/居家状态智能优选参考图槽位：
+     * - 半褪/全褪优先返回独立 headshotImagePath，阻断穿衣全身立绘污染；
+     * - OUTERWEAR_REMOVED / 居家场次优先返回 loungewearPortraitPath。
+     */
+    fun preferredReferencePaths(
+        wardrobeState: String = "",
+        isLoungewearContext: Boolean = false
+    ): List<String> {
+        val ws = wardrobeState.trim().uppercase()
+        val head = headshotImagePath.trim()
+        val lounge = loungewearPortraitPath.trim()
+        if (ws == "INNERWEAR_HALF_OFF" || ws == "FULLY_UNDRESSED_DRAPED") {
+            if (head.isNotEmpty()) return listOf(head)
+        }
+        if ((ws == "OUTERWEAR_REMOVED" || isLoungewearContext) && lounge.isNotEmpty()) {
+            return buildList {
+                add(lounge)
+                if (head.isNotEmpty()) add(head)
+            }.distinct()
+        }
+        return allReferencePaths()
+    }
+
+    /**
      * All stored media paths used for retention/protection, including every outfit and portrait.
      */
     fun allStoredReferencePaths(): List<String> = buildList {
+        headshotImagePath.trim().takeIf { it.isNotEmpty() }?.let(::add)
+        loungewearPortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
         activeOutfit()?.referenceImagePath?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
         frontPortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)
         sidePortraitPath.trim().takeIf { it.isNotEmpty() }?.let(::add)

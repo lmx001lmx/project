@@ -87,6 +87,60 @@ object DialogueProofreader {
         return "【角色说话指纹与口癖约束（严禁千人一面 AI 腔）】\n${lines.joinToString("\n")}"
     }
 
+    /**
+     * 将直出漫画话次（ComicChapter）桥接至校对引擎，复用跨话敬语/称谓防回退、说话指纹与超长气泡检查。
+     */
+    fun proofreadComicChapter(
+        chapter: com.huangguo.drama.comic.ComicChapter,
+        characters: List<CharacterAsset> = emptyList(),
+        characterProfiles: Map<String, CharacterContinuityProfile> = emptyMap(),
+        priorCarryover: EpisodeContinuityCarryover? = null,
+        maxBubbleChars: Int = DEFAULT_MAX_WEBTOON_BUBBLE_CHARS
+    ): List<ProofreadDialogueLine> {
+        val ep = Episode(
+            id = chapter.id,
+            projectId = chapter.projectId,
+            episodeNumber = chapter.chapterNumber,
+            title = chapter.title,
+            synopsis = chapter.title
+        )
+        val charIdByName = characters.associate { it.name.trim().lowercase() to it.id }
+        val shots = chapter.panels.sortedBy { it.panelIndex }.map { panel ->
+            val dialogueLines = panel.bubbles
+                .filter { it.type == com.huangguo.drama.comic.ComicBubbleType.SPEECH ||
+                    it.type == com.huangguo.drama.comic.ComicBubbleType.WHISPER ||
+                    it.type == com.huangguo.drama.comic.ComicBubbleType.SHOUT }
+                .joinToString("\n") { b ->
+                    val sp = b.speaker.trim()
+                    if (sp.isNotEmpty()) "$sp：${b.text.trim()}" else b.text.trim()
+                }
+            val narrationLines = panel.bubbles
+                .filter { it.type == com.huangguo.drama.comic.ComicBubbleType.NARRATION }
+                .joinToString("\n") { it.text.trim() }
+            StoryboardShot(
+                id = panel.id,
+                episodeId = chapter.id,
+                shotIndex = panel.panelIndex + 1,
+                scale = com.huangguo.drama.domain.model.ShotScale.MS,
+                characterIds = panel.characterNames.mapNotNull { charIdByName[it.trim().lowercase()] },
+                sceneId = panel.sceneName,
+                visualPrompt = panel.visualPrompt,
+                narration = narrationLines,
+                dialogue = dialogueLines,
+                durationSeconds = 3
+            )
+        }
+        return proofreadChapter(
+            episode = ep,
+            shots = shots,
+            characters = characters,
+            characterProfiles = characterProfiles,
+            resolvedByShotIndex = emptyMap(),
+            maxBubbleChars = maxBubbleChars,
+            priorCarryover = priorCarryover
+        )
+    }
+
     fun proofreadChapter(
         episode: Episode,
         shots: List<StoryboardShot>,

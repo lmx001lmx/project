@@ -114,7 +114,8 @@ object ComicToneHarmonizer {
     }
 
     /**
-     * 判断两格是否适合进行同场景色调统一（避免跨场景或高调/暗调反转被误拉平）。
+     * 判断两格是否适合进行同场景色调统一（同时校验场景名、lightingKey 与 director.lightingPreset，
+     * 避免把 DARK_ROOM_RIM / CURTAIN_BACKLIGHT / FLUSHED_CLOSEUP 等氛围格强行拉平）。
      */
     fun canHarmonizePair(reference: ComicPanel, target: ComicPanel): Boolean {
         if (reference.id == target.id) return false
@@ -123,7 +124,40 @@ object ComicToneHarmonizer {
         if (reference.lightingKey != null && target.lightingKey != null && reference.lightingKey != target.lightingKey) {
             return false
         }
+        val refPreset = reference.director?.lightingPreset?.trim()?.uppercase().orEmpty()
+        val tgtPreset = target.director?.lightingPreset?.trim()?.uppercase().orEmpty()
+        val moodPresets = setOf("DARK_ROOM_RIM", "CURTAIN_BACKLIGHT", "FLUSHED_CLOSEUP")
+        if (tgtPreset in moodPresets && tgtPreset != refPreset) return false
+        if (refPreset in moodPresets && refPreset != tgtPreset) return false
         return true
+    }
+
+    /**
+     * 非破坏性对齐：生成独立色调统一副本文件（保留原图文件不被覆写），
+     * 返回实际写出的文件；无需调整或失败时返回 null。
+     */
+    fun harmonizeFileToReferenceCopy(
+        targetFile: File,
+        referenceFile: File,
+        outputFile: File? = null,
+        strength: Float = 0.45f
+    ): File? {
+        if (!targetFile.isFile || !referenceFile.isFile || targetFile.canonicalPath == referenceFile.canonicalPath) {
+            return null
+        }
+        val dest = outputFile ?: File(
+            targetFile.parentFile ?: return null,
+            "${targetFile.nameWithoutExtension}_harmonized.png"
+        )
+        if (dest.canonicalPath != targetFile.canonicalPath) {
+            targetFile.copyTo(dest, overwrite = true)
+        }
+        val applied = harmonizeFileToReference(dest, referenceFile, strength)
+        if (!applied) {
+            if (dest.canonicalPath != targetFile.canonicalPath) runCatching { dest.delete() }
+            return null
+        }
+        return dest
     }
 
     /**

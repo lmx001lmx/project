@@ -452,6 +452,22 @@ object NovelAgentComicTools {
                     "eye_line": { "type": "string", "description": "update_panel_director 可选，视线引导：${WebtoonEyeLine.entries.joinToString(" / ") { it.name }}" },
                     "pose_template_tag": { "type": "string", "description": "update_panel_director 可选，姿势模板匹配标签" },
                     "accent_color_hint": { "type": "string", "description": "update_panel_director 可选，强调色氛围提示" },
+                    "shot_angle": { "type": "string", "description": "update_panel_director 可选，机位视角：EYE_LEVEL / HIGH_ANGLE / LOW_ANGLE / POV / DETAIL_INSERT" },
+                    "panel_rhythm": { "type": "string", "description": "update_panel_director 可选，单格高度节奏：COMPACT_BEAT / STANDARD / LONG_EMOTION / FULL_BLEED_HERO" },
+                    "lighting_preset": { "type": "string", "description": "update_panel_director 可选，顶通光影预设：AUTO / TOPTOON_SOFT_GLOW / DARK_ROOM_RIM / CURTAIN_BACKLIGHT / FLUSHED_CLOSEUP" },
+                    "two_shot_staging": { "type": "string", "description": "update_panel_director 可选，双人压迫互动站位：NONE / OVER_DOMINANT / WALL_PIN / BACK_HUG / FACE_TO_FACE_CLOSE" },
+                    "dominant_character": { "type": "string", "description": "update_panel_director 可选，双人构图主导角色名" },
+                    "spatial_anchor": { "type": "string", "description": "update_panel_director 可选，空间方位锁定：AUTO / DOMINANT_TOP_RECEPTIVE_BOTTOM / DOMINANT_LEFT_RECEPTIVE_RIGHT / DOMINANT_RIGHT_RECEPTIVE_LEFT / DOMINANT_BACK_RECEPTIVE_FRONT" },
+                    "height_contrast": { "type": "string", "description": "update_panel_director 可选，体型身高差：AUTO / TALL_DOMINANT_PETITE_RECEPTIVE / MODERATE_CONTRAST / EQUAL_EYE_LEVEL" },
+                    "wardrobe_state": { "type": "string", "description": "update_panel_director 可选，7 阶着装凌乱度：NEAT / SLIGHTLY_LOOSE / DISHEVELED_FLUSHED / HEAVY_TENSION / OUTERWEAR_REMOVED / INNERWEAR_HALF_OFF / FULLY_UNDRESSED_DRAPED" },
+                    "character_wardrobe_states": { "type": "object", "description": "update_panel_director 可选，双人着装不对称时按角色名映射上述 7 阶着装枚举" },
+                    "micro_expression": { "type": "string", "description": "update_panel_director 可选，微表情：NONE / RESTRAINED_BLUSH / WATERY_UNFOCUSED / BITING_LIP_TENSE / SWEAT_FLUSHED_BREATH / AFTERGLOW_SOFT" },
+                    "detail_insert_focus": { "type": "string", "description": "update_panel_director 可选，局部特写聚焦：NONE / HANDS_WRIST_GRIP / NECK_COLLARBONE / WAIST_FABRIC_DRAPE / SHOES_FLOOR_PROPS" },
+                    "triad_layering": { "type": "string", "description": "update_panel_director 可选，三人修罗场层次：NONE / FOREGROUND_INTIMATE_BG_OBLIVIOUS / DOORWAY_EAVESDROP / UNDER_TABLE_COVERT" },
+                    "pov_mode": { "type": "string", "description": "update_panel_director 可选，视角模式：NONE / FIRST_PERSON_SUBJECTIVE / OVER_SHOULDER_INTIMATE / THIRD_PERSON_OBSERVER" },
+                    "bubble_style": { "type": "string", "description": "update_panel_director 可选，气泡氛围：STANDARD / WHISPER_FLOATING / MONOLOGUE_GRADIENT / TREMBLING_EMOTION" },
+                    "cloud_safety_tier": { "type": "string", "description": "update_panel_director 可选，更新项目级云端安全视觉转译档位：NONE / ROMANTIC_TENSION / CLASSIC_IMPLIED / SILHOUETTE_MIST" },
+                    "harmonize_same_scene_tone": { "type": "boolean", "description": "update_panel_director 可选，开关项目级同场景温和色调统一" },
                     "repair_preset": { "type": "string", "description": "prepare_panel_repair 可选，语义修补预设：${WebtoonRepairSemanticPreset.entries.joinToString(" / ") { it.name }} 或中文别名，默认 FACE_EYES" }
                   },
                   "required": ["action"]
@@ -2108,8 +2124,33 @@ class NovelAgentComicToolExecutor(
                 }
                 val gutterMult = args.optionalDouble("gutter_height_multiplier")?.toFloat()
                     ?.takeIf { it.isFinite() }?.coerceIn(0.2f, 5.0f)
+                val rawCharWardrobeMap = (args["character_wardrobe_states"] as? kotlinx.serialization.json.JsonObject)
+                    ?.entries?.mapNotNull { (k, v) ->
+                        val name = k.trim()
+                        val st = (v as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()?.uppercase().orEmpty()
+                        if (name.isEmpty() || st.isEmpty()) null else name to st
+                    }?.toMap()
+                fun optUpper(key: String): String? =
+                    if (key in args) args.optionalStr(key).trim().uppercase() else null
                 val updated = checkNotNull(
                     comicBookStore.updatePanel(projectId, chapter.id, panel.id, chapter.createdAtMs) { cur ->
+                        val baseDir = cur.director ?: com.huangguo.drama.domain.model.ComicDirectorSnapshot()
+                        val nextDir = baseDir.copy(
+                            shotAngle = optUpper("shot_angle") ?: baseDir.shotAngle,
+                            panelRhythm = optUpper("panel_rhythm") ?: baseDir.panelRhythm,
+                            lightingPreset = optUpper("lighting_preset") ?: baseDir.lightingPreset,
+                            twoShotStaging = optUpper("two_shot_staging") ?: baseDir.twoShotStaging,
+                            dominantCharacterName = if ("dominant_character" in args) args.optionalStr("dominant_character").trim() else baseDir.dominantCharacterName,
+                            spatialAnchor = optUpper("spatial_anchor") ?: baseDir.spatialAnchor,
+                            heightContrast = optUpper("height_contrast") ?: baseDir.heightContrast,
+                            wardrobeState = optUpper("wardrobe_state") ?: baseDir.wardrobeState,
+                            characterWardrobeStates = rawCharWardrobeMap ?: baseDir.characterWardrobeStates,
+                            microExpression = optUpper("micro_expression") ?: baseDir.microExpression,
+                            detailInsertFocus = optUpper("detail_insert_focus") ?: baseDir.detailInsertFocus,
+                            triadLayering = optUpper("triad_layering") ?: baseDir.triadLayering,
+                            povMode = optUpper("pov_mode") ?: baseDir.povMode,
+                            bubbleStyle = optUpper("bubble_style") ?: baseDir.bubbleStyle
+                        ).takeIf { it.hasAnyDirective() }
                         cur.copy(
                             gutterTransition = parsedGutter ?: cur.gutterTransition,
                             gutterHeightMultiplier = gutterMult ?: cur.gutterHeightMultiplier,
@@ -2118,10 +2159,31 @@ class NovelAgentComicToolExecutor(
                             actionBeat = parsedActionBeat ?: cur.actionBeat,
                             eyeLine = parsedEyeLine ?: cur.eyeLine,
                             poseTemplateTag = if ("pose_template_tag" in args) args.optionalStr("pose_template_tag").trim() else cur.poseTemplateTag,
-                            accentColorHint = if ("accent_color_hint" in args) args.optionalStr("accent_color_hint").trim() else cur.accentColorHint
+                            accentColorHint = if ("accent_color_hint" in args) args.optionalStr("accent_color_hint").trim() else cur.accentColorHint,
+                            director = nextDir
                         )
                     }
                 ) { "漫画或分格已删除" }
+                // Optional project-level safety tier & tone harmonization toggles (0 API cost).
+                val rawSafety = if ("cloud_safety_tier" in args) args.optionalStr("cloud_safety_tier").trim().uppercase() else null
+                val harmonizeToggle = args.bool("harmonize_same_scene_tone")
+                if (rawSafety != null || harmonizeToggle != null) {
+                    val bibleStore = ComicBibleStore(comicBookStore.rootFilesDir)
+                    val curBible = bibleStore.loadBible(projectId) ?: com.huangguo.drama.comic.ComicBibleState(projectId)
+                    val nextTier = when (rawSafety) {
+                        null -> curBible.cloudSafetyTier
+                        "", "NONE", "OFF" -> null
+                        else -> com.huangguo.drama.domain.model.WebtoonCloudSafetyTier.entries.firstOrNull {
+                            it.name.equals(rawSafety, ignoreCase = true) || it.label == rawSafety || it.shortBadge == rawSafety
+                        } ?: throw IllegalArgumentException("不支持的 cloud_safety_tier：$rawSafety")
+                    }
+                    bibleStore.saveBible(
+                        curBible.copy(
+                            cloudSafetyTier = nextTier,
+                            harmonizeSameSceneTone = harmonizeToggle ?: curBible.harmonizeSameSceneTone
+                        )
+                    )
+                }
                 val updatedPanel = updated.panels.firstOrNull { it.id == panel.id } ?: panel
                 AgentToolExecutionResult(
                     ok = true,
@@ -2140,6 +2202,13 @@ class NovelAgentComicToolExecutor(
                         put("eye_line", updatedPanel.eyeLine.name)
                         put("pose_template_tag", updatedPanel.poseTemplateTag)
                         put("accent_color_hint", updatedPanel.accentColorHint)
+                        put("wardrobe_state", updatedPanel.director?.wardrobeState.orEmpty())
+                        put("two_shot_staging", updatedPanel.director?.twoShotStaging.orEmpty())
+                        put("lighting_preset", updatedPanel.director?.lightingPreset.orEmpty())
+                        put("micro_expression", updatedPanel.director?.microExpression.orEmpty())
+                        put("spatial_anchor", updatedPanel.director?.spatialAnchor.orEmpty())
+                        put("height_contrast", updatedPanel.director?.heightContrast.orEmpty())
+                        put("dominant_character", updatedPanel.director?.dominantCharacterName.orEmpty())
                     }.toString()
                 )
             }

@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.agent.ComicStyleExtractionDraft
 import com.huangguo.drama.comic.ComicBibleState
+import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
 import com.huangguo.drama.comic.ComicCharacterBibleEntry
 import com.huangguo.drama.comic.ComicCharacterOutfit
 import com.huangguo.drama.comic.ComicSceneBibleEntry
@@ -283,6 +284,45 @@ fun ComicBibleSheet(
                         }
                         Text("新话开篇自动参考上一话尾格锚点图，并注入角色服装/伤势/情绪/持物与场景光影快照，避免跨话断裂。",
                             fontSize = 12.sp, color = HuangguoColors.TextMuted)
+                    }
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("同场景温和统一色调", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                            Switch(
+                                checked = state.harmonizeSameSceneTone,
+                                onCheckedChange = { state = state.copy(harmonizeSameSceneTone = it) }
+                            )
+                        }
+                        Text("混用 gpt-image 与 agnes-image 时自动对齐同场景同光影基准格的肤色冷暖与亮度（保留原图备份，不改动暗室/逆光预设）。",
+                            fontSize = 12.sp, color = HuangguoColors.TextMuted)
+                    }
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("云端安全视觉转译档位", fontWeight = FontWeight.Bold)
+                            Text("控制编剧与云端生图将高张力桥段自动转译为含蓄借位/剪影水雾，减少审核拒图。",
+                                fontSize = 12.sp, color = HuangguoColors.TextMuted)
+                            val options = listOf<WebtoonCloudSafetyTier?>(null) + WebtoonCloudSafetyTier.entries
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                options.forEach { tier ->
+                                    val selected = state.cloudSafetyTier == tier
+                                    val label = tier?.shortBadge ?: "关闭"
+                                    OutlinedButton(
+                                        onClick = { state = state.copy(cloudSafetyTier = tier) },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = if (selected) HuangguoColors.MangoGold.copy(alpha = 0.2f) else Color.Transparent,
+                                            contentColor = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextMuted
+                                        )
+                                    ) {
+                                        Text(label, fontSize = 11.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
                     }
                     item {
                         val currentLimit = state.effectiveMaxReferenceImages()

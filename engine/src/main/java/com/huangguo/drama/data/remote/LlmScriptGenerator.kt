@@ -642,7 +642,8 @@ class LlmScriptGenerator(
         targetShotCount: Int = 0,
         tensionArcPreset: WebtoonTensionArcPreset = WebtoonTensionArcPreset.AUTO,
         relationshipContext: String = "",
-        characterVoiceContext: String = ""
+        characterVoiceContext: String = "",
+        cloudSafetyTier: WebtoonCloudSafetyTier? = null
     ): GeneratedScriptResult {
         val nextEpisodeNumber = (previousEpisodes.maxOfOrNull { it.episodeNumber } ?: 0).coerceAtLeast(0) + 1
         val sortedPrev = previousEpisodes.sortedBy { it.episodeNumber }
@@ -670,7 +671,8 @@ class LlmScriptGenerator(
                 budgetGate = budgetGate,
                 tensionArcPreset = tensionArcPreset,
                 relationshipContext = relationshipContext,
-                characterVoiceContext = characterVoiceContext
+                characterVoiceContext = characterVoiceContext,
+                cloudSafetyTier = cloudSafetyTier
             )
         }
 
@@ -734,7 +736,7 @@ class LlmScriptGenerator(
             $PANEL_RULES
             ${ToptoonScriptRules.buildSharedWebtoonPromptBlock(
                 enableToptoonRules = true,
-                cloudSafetyTier = null,
+                cloudSafetyTier = cloudSafetyTier,
                 tensionArcGuidance = tensionArcPreset.promptGuidance,
                 tensionArcLabel = tensionArcPreset.label,
                 relationshipContext = relationshipContext,
@@ -1093,7 +1095,8 @@ class LlmScriptGenerator(
                 budgetGate = budgetGate,
                 tensionArcPreset = tensionArcPreset,
                 relationshipContext = relationshipContext,
-                characterVoiceContext = characterVoiceContext
+                characterVoiceContext = characterVoiceContext,
+                cloudSafetyTier = cloudSafetyTier
             )
         }
     }

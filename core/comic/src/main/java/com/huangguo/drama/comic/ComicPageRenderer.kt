@@ -51,6 +51,8 @@ import kotlin.math.sqrt
 
 private const val MAX_BITMAP_SIDE = 8192
 private const val MAX_BITMAP_PIXELS = 1080 * MAX_BITMAP_SIDE
+private const val MAX_STRIP_SIDE = 16384
+private const val MAX_STRIP_PIXELS = 1080 * MAX_STRIP_SIDE
 private fun ComicPage.outerMargin(width: Int) = if (borderless || bleedOut) 0f else
     (width * 0.032f).coerceIn(28f, 64f) * marginScale.coerceIn(0f, 2.5f)
 
@@ -1317,7 +1319,7 @@ class ComicPageRenderer {
         val bottomPaddingPx = if (authorWatermark.isNotBlank()) 64 else 48
 
         require(maxStripHeightPx > 0) { "条漫高度必须为正数" }
-        val safeMaxStripH = min(maxStripHeightPx, min(MAX_BITMAP_SIDE, MAX_BITMAP_PIXELS / safeWidth))
+        val safeMaxStripH = min(maxStripHeightPx, min(MAX_STRIP_SIDE, MAX_STRIP_PIXELS / safeWidth))
         val maxContentHeight = safeMaxStripH - headerHeightPx - bottomPaddingPx - gutterPx
         require(maxContentHeight >= 120) { "条漫限高不足以容纳标题与分格" }
         val panelHeights = orderedPanels.map { panel ->
@@ -1457,6 +1459,14 @@ class ComicPageRenderer {
                             height = panelBitmap.height.toFloat(),
                             forceSrgb = forceSrgb
                         )
+                        if (panel.occlusionRegions.isNotEmpty()) {
+                            drawOcclusionRegions(
+                                canvas = canvas,
+                                regions = panel.occlusionRegions,
+                                panelRect = RectF(drawLeft, panelTopF, drawLeft + width.toFloat(), panelTopF + panelBitmap.height.toFloat()),
+                                sourceBitmap = panelBitmap
+                            )
+                        }
                         // 副格/插格独立气泡：绘制在复合覆盖层之上，并严格约束于副格区域内
                         val compLayout = panel.compositeLayout
                         if (compLayout != null && compLayout != WebtoonCompositeLayout.NONE) {
@@ -2516,7 +2526,7 @@ class ComicPageRenderer {
     }
 
     /**
-     * 无框贴肤气音小字底晕（柔白雾化光晕 + 无硬边框，贴合韩漫暧昧低语氛围）。
+     * 无框贴肤气音小字底晕（多段柔白雾化背板，保证在暗室/复杂背景下仍清晰可读）。
      */
     private fun drawBorderlessWhisperMist(
         canvas: Canvas,
@@ -2525,25 +2535,25 @@ class ComicPageRenderer {
     ) {
         val cx = rect.centerX
         val cy = rect.centerY
-        val radius = max(rect.width, rect.height) * 0.56f
+        val radius = max(rect.width, rect.height) * 0.62f
         val mistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.FILL
             shader = RadialGradient(
-                cx, cy, radius.coerceAtLeast(12f),
+                cx, cy, radius.coerceAtLeast(14f),
                 intArrayOf(
-                    Color.argb(215, 255, 252, 253),
-                    Color.argb(120, 255, 240, 246),
+                    Color.argb(242, 255, 252, 254),
+                    Color.argb(192, 255, 244, 248),
+                    Color.argb(65, 255, 240, 246),
                     Color.argb(0, 255, 255, 255)
                 ),
-                floatArrayOf(0f, 0.58f, 1f),
+                floatArrayOf(0f, 0.50f, 0.78f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
         canvas.drawOval(RectF(rect.left, rect.top, rect.right, rect.bottom), mistPaint)
-        // Subtle hairline underline shimmer instead of heavy bubble outline.
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(85, Color.red(style.whisperInk), Color.green(style.whisperInk), Color.blue(style.whisperInk))
-            strokeWidth = 1.4f
+            color = Color.argb(105, Color.red(style.whisperInk), Color.green(style.whisperInk), Color.blue(style.whisperInk))
+            strokeWidth = 1.6f
             pathEffect = DashPathEffect(floatArrayOf(5f, 6f), 0f)
         }
         canvas.drawLine(rect.left + rect.width * 0.18f, rect.bottom - rect.height * 0.08f, rect.right - rect.width * 0.18f, rect.bottom - rect.height * 0.08f, linePaint)
@@ -2580,6 +2590,80 @@ class ComicPageRenderer {
     }
 
     /**
+     * 绘制可选本地合规遮挡层（圣光 / 水雾蒸汽 / 马赛克），用于发行前快速打码而不必返工重绘底图。
+     */
+    internal fun drawOcclusionRegions(
+        canvas: Canvas,
+        regions: List<ComicOcclusionRegion>,
+        panelRect: RectF,
+        sourceBitmap: Bitmap? = null
+    ) {
+        if (regions.isEmpty() || panelRect.width() <= 1f || panelRect.height() <= 1f) return
+        for (region in regions) {
+            if (region.style == ComicOcclusionStyle.NONE) continue
+            val l = panelRect.left + region.left.coerceIn(0f, 1f) * panelRect.width()
+            val t = panelRect.top + region.top.coerceIn(0f, 1f) * panelRect.height()
+            val r = panelRect.left + region.right.coerceIn(region.left.coerceIn(0f, 1f), 1f) * panelRect.width()
+            val b = panelRect.top + region.bottom.coerceIn(region.top.coerceIn(0f, 1f), 1f) * panelRect.height()
+            if (r - l < 2f || b - t < 2f) continue
+            val alpha = (region.intensity.coerceIn(0.25f, 1f) * 255f).roundToInt()
+            val rf = RectF(l, t, r, b)
+            when (region.style) {
+                ComicOcclusionStyle.LIGHT_BEAM -> {
+                    val beamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = RadialGradient(
+                            rf.centerX(), rf.centerY(), max(rf.width(), rf.height()) * 0.65f,
+                            intArrayOf(Color.argb(alpha, 255, 255, 255), Color.argb((alpha * 0.65f).roundToInt(), 255, 252, 240), Color.argb(0, 255, 255, 255)),
+                            floatArrayOf(0f, 0.55f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    canvas.drawOval(rf, beamPaint)
+                }
+                ComicOcclusionStyle.STEAM_MIST -> {
+                    val mistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = RadialGradient(
+                            rf.centerX(), rf.centerY(), max(rf.width(), rf.height()) * 0.60f,
+                            intArrayOf(Color.argb(alpha, 246, 247, 250), Color.argb((alpha * 0.72f).roundToInt(), 238, 240, 245), Color.argb(0, 238, 240, 245)),
+                            floatArrayOf(0f, 0.58f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    canvas.drawOval(rf, mistPaint)
+                }
+                ComicOcclusionStyle.MOSAIC -> {
+                    val block = max(8f, min(rf.width(), rf.height()) / 8f)
+                    val mosaicPaint = Paint().apply { style = Paint.Style.FILL }
+                    var y = t
+                    var rowIdx = 0
+                    while (y < b) {
+                        var x = l
+                        var colIdx = 0
+                        while (x < r) {
+                            val color = if (sourceBitmap != null && !sourceBitmap.isRecycled) {
+                                val sx = (((x + block * 0.5f - panelRect.left) / panelRect.width()) * sourceBitmap.width).toInt().coerceIn(0, sourceBitmap.width - 1)
+                                val sy = (((y + block * 0.5f - panelRect.top) / panelRect.height()) * sourceBitmap.height).toInt().coerceIn(0, sourceBitmap.height - 1)
+                                val p = sourceBitmap.getPixel(sx, sy)
+                                Color.argb(alpha, Color.red(p), Color.green(p), Color.blue(p))
+                            } else {
+                                val v = if ((rowIdx + colIdx) % 2 == 0) 212 else 188
+                                Color.argb(alpha, v, v, v)
+                            }
+                            mosaicPaint.color = color
+                            canvas.drawRect(x, y, min(x + block, r), min(y + block, b), mosaicPaint)
+                            x += block
+                            colIdx++
+                        }
+                        y += block
+                        rowIdx++
+                    }
+                }
+                ComicOcclusionStyle.NONE -> Unit
+            }
+        }
+    }
+
+    /**
      * 情感装饰（红晕斜线 / 水滴 / 心跳线），增强顶通氛围气泡表现力。
      */
     private fun drawEmotionDecorationsIfNeeded(
@@ -2591,7 +2675,9 @@ class ComicPageRenderer {
     ) {
         val hasHeartbeat = text.contains("扑通") || text.contains("心跳") || text.contains("♡") || text.contains("❤")
         val hasDrop = text.contains("呜") || text.contains("泪") || text.contains("汗") || text.contains("喘") || text.contains("哈啊")
-        val hasBlush = text.contains("…") || text.contains("别看") || text.contains("唔")
+        // 避免普通省略号 `…` 误触发粉色腮红线，仅在明确害羞/脸红情绪线索时绘制。
+        val hasBlush = text.contains("红晕") || text.contains("脸红") || text.contains("害羞") ||
+            text.contains("别看") || text.contains("唔") || text.contains("///") || text.contains("blush", ignoreCase = true)
         if (!hasHeartbeat && !hasDrop && !hasBlush) return
         val accent = if (monochrome) style.ink else 0xFFE86A8D.toInt()
         if (hasBlush) {

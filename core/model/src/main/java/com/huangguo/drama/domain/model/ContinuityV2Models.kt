@@ -76,7 +76,8 @@ enum class ContinuityV2Category {
     LOCATION_STATE,
     ARENA_DESTRUCTION,    // 长线Boss战场地破损阶梯（0完好 -> 1龟裂 -> 2坍塌废墟）
     AGE_STAGE,
-    RELATIONSHIP_ADDRESS  // 二维称呼矩阵（slotSuffix = "targetCharId"）
+    RELATIONSHIP_ADDRESS, // 二维称呼矩阵（slotSuffix = "targetCharId"）
+    INTIMATE_RESIDUE      // 亲密残留态（湿发/微汗/红痕/咬痕/余韵绯红，slotSuffix = 部位或类型）
 }
 
 @Serializable

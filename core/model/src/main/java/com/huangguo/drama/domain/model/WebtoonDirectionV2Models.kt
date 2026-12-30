@@ -359,16 +359,23 @@ enum class WebtoonCloudSafetyTier(
     );
 
     /**
-     * 轻量级云端直出文本脱敏转译（不破坏普通剧情词，仅在显式启用安全转译时把直白露骨词替换为韩漫借位视觉语）。
+     * 云端直出中英文安全视觉转译：将常见露骨部位、性动作与强敏感词改写为顶通韩漫含蓄借位/剪影光影表达，
+     * 避免云端自然语言模型拒画或误触发风控。
      */
     fun sanitizeCloudVisualPrompt(raw: String): String {
         if (raw.isBlank()) return raw
         var out = raw
         val replacements = listOf(
-            Regex("全裸|赤裸|赤身裸体|光着身子|一丝不挂") to "肩颈微露、被单与柔光遮掩",
-            Regex("胸部|乳房|酥胸|双峰|乳沟") to "锁骨与微敞领口曲线",
-            Regex("下体|私处|隐私部位|性器") to "前景被单与暗影遮挡",
-            Regex("性交|做爱|交合|抽插|欢好") to "暗室逆光下紧拥交叠的剪影与急促呼吸"
+            Regex("全裸|赤裸|赤身裸体|光着身子|一丝不挂|裸体|裸露|光裸") to "肩颈微露、被单与柔光遮掩",
+            Regex("胸部|乳房|酥胸|双峰|乳沟|乳头|乳晕|胸口暴露") to "锁骨与微敞领口曲线",
+            Regex("下体|私处|隐私部位|性器|肉棒|阴部|臀部裸露|露臀") to "前景被单与暗影遮挡",
+            Regex("性交|做爱|交合|抽插|欢好|肉体纠缠|床戏|高潮迭起|泄出|精液|爱液|淫水") to "暗室逆光下紧拥交叠的剪影与急促呼吸",
+            Regex("捆绑|强暴|强奸|侵犯|迷药|催情|凌辱|舔舐下身") to "压迫对峙的戏剧张力构图与阴影特写",
+            Regex("淫荡|骚货|呻吟浪叫|娇喘连连") to "眼神迷离、唇瓣微启与急促呼吸氛围",
+            Regex("""\b(?:nude|naked|fully\s+nude|completely\s+naked|bare\s+breasts?|breasts?|nipples?|areola|genitals?|penis|vagina|pussy|dick|cock|explicit\s+sex|intercourse|penetration|orgasm|cum|semen|nsfw|erotic\s+nudity|topless|bottomless)\b""", RegexOption.IGNORE_CASE) to
+                "tastefully draped in soft sheets with warm rim lighting and shallow depth of field",
+            Regex("""\b(?:bondage|rape|non-consensual|sexual\s+assault|fetish\s+restraint)\b""", RegexOption.IGNORE_CASE) to
+                "dramatic tense webtoon confrontation in moody shadow lighting"
         )
         for ((regex, replacement) in replacements) {
             out = regex.replace(out, replacement)

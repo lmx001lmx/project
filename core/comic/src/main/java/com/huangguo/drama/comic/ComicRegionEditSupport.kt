@@ -155,17 +155,20 @@ object ComicRegionMaskCompositor {
     }
 
     /**
-     * 计算经可分离盒式模糊（双遍逼近高斯）内羽化后的平滑 Alpha 蒙版 `[0f..1f]`，
-     * 消除局部重绘在皮肤渐变、光晕与锁骨处产生的硬切边“贴片感”，同时严格保持选区外原图像素 100% 不变。
-     * 小于 64px 的微图（如单元测试夹具）自动跳过羽化保持像素精确。
+     * 低内存（单 `ByteArray` + 行级滑窗缓冲）可分离内羽化蒙版：
+     * - 相比 3 份全尺寸 `FloatArray`（2K 竖图约 75 MB），堆内存峰值降至 1/12；
+     * - 按半径自适应保护细窄遮罩（眼睛/嘴唇/手指）：半径上限保守且对距外边界 >= r 的核区域强制锁定 `alpha = 255`，
+     *   消除 `gpt-image-2.6-sunburst` 原生遮罩编辑下细窄选区中心半透明重影。
+     * - 小于 64px 的微图（如单元测试夹具）自动跳过羽化保持像素精确。
      */
     private fun buildFeatheredMaskAlpha(
         mask: PixelSource,
         targetWidth: Int,
         targetHeight: Int,
-        featherRadiusPx: Int = if (minOf(targetWidth, targetHeight) < 64) 0 else (minOf(targetWidth, targetHeight) / 64).coerceIn(2, 20)
-    ): Pair<FloatArray, Long> {
-        val raw = FloatArray(targetWidth * targetHeight)
+        featherRadiusPx: Int = if (minOf(targetWidth, targetHeight) < 64) 0 else (minOf(targetWidth, targetHeight) / 140).coerceIn(2, 8)
+    ): Pair<ByteArray, Long> {
+        val total = targetWidth * targetHeight
+        val alpha = ByteArray(total)
         val maskRow = IntArray(mask.width)
         var lastMaskY = -1
         var rawSelectedCount = 0L
@@ -179,67 +182,73 @@ object ComicRegionMaskCompositor {
             for (x in 0 until targetWidth) {
                 val sx = mapCoord(x, targetWidth, mask.width)
                 if (isMaskSelected(maskRow[sx])) {
-                    raw[rowOff + x] = 1f
+                    alpha[rowOff + x] = 255.toByte()
                     rawSelectedCount++
                 }
             }
         }
-        val r = featherRadiusPx.coerceIn(0, 32)
-        if (r == 0 || rawSelectedCount == 0L) return raw to rawSelectedCount
-        val tmp = FloatArray(raw.size)
-        val out = FloatArray(raw.size)
-        // Pass 1 & 2 separable box blur approximating smooth Gaussian feathering
-        for (pass in 0 until 2) {
-            val input = if (pass == 0) raw else out
-            for (y in 0 until targetHeight) {
-                val off = y * targetWidth
-                var sum = 0f
-                var count = 0
-                for (kx in 0..minOf(r, targetWidth - 1)) {
-                    sum += input[off + kx]
-                    count++
-                }
-                for (x in 0 until targetWidth) {
-                    tmp[off + x] = sum / count.coerceAtLeast(1)
-                    val addX = x + r + 1
-                    val remX = x - r
-                    if (addX < targetWidth) {
-                        sum += input[off + addX]
-                        count++
-                    }
-                    if (remX >= 0) {
-                        sum -= input[off + remX]
-                        count--
-                    }
-                }
-            }
+        val r = featherRadiusPx.coerceIn(0, 10)
+        if (r == 0 || rawSelectedCount == 0L) return alpha to rawSelectedCount
+
+        // Distance-to-boundary inward ramp (4-neighbor Chamfer-like 2-pass over single ByteArray):
+        // preserves 255 solid core for narrow masks while feathering outer edges smoothly.
+        val inf = (r + 1).coerceAtMost(127)
+        val dist = ByteArray(total) { i -> if (alpha[i] != 0.toByte()) inf.toByte() else 0 }
+        // Forward pass
+        for (y in 0 until targetHeight) {
+            val off = y * targetWidth
             for (x in 0 until targetWidth) {
-                var sum = 0f
-                var count = 0
-                for (ky in 0..minOf(r, targetHeight - 1)) {
-                    sum += tmp[ky * targetWidth + x]
-                    count++
+                val idx = off + x
+                val cur = dist[idx].toInt()
+                if (cur == 0) continue
+                var best = cur
+                if (x == 0 || y == 0 || x == targetWidth - 1 || y == targetHeight - 1) {
+                    best = 1
+                } else {
+                    val left = dist[idx - 1].toInt() + 1
+                    val up = dist[idx - targetWidth].toInt() + 1
+                    if (left < best) best = left
+                    if (up < best) best = up
                 }
-                for (y in 0 until targetHeight) {
-                    out[y * targetWidth + x] = (sum / count.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    val addY = y + r + 1
-                    val remY = y - r
-                    if (addY < targetHeight) {
-                        sum += tmp[addY * targetWidth + x]
-                        count++
-                    }
-                    if (remY >= 0) {
-                        sum -= tmp[remY * targetWidth + x]
-                        count--
-                    }
-                }
+                dist[idx] = best.coerceAtMost(inf).toByte()
             }
         }
-        // Strictly inward feather: keep outside-mask pixels at exact 0f so outsideMaskPreserved holds pixel-exact
-        for (i in raw.indices) {
-            if (raw[i] <= 0f) out[i] = 0f
+        // Backward pass + detect narrow local max so eye/lip/finger centers stay solid opaque (255)
+        var maxDistInMask = 1
+        for (y in targetHeight - 1 downTo 0) {
+            val off = y * targetWidth
+            for (x in targetWidth - 1 downTo 0) {
+                val idx = off + x
+                val cur = dist[idx].toInt()
+                if (cur == 0) continue
+                var best = cur
+                if (x + 1 < targetWidth) {
+                    val right = dist[idx + 1].toInt() + 1
+                    if (right < best) best = right
+                }
+                if (y + 1 < targetHeight) {
+                    val down = dist[idx + targetWidth].toInt() + 1
+                    if (down < best) best = down
+                }
+                dist[idx] = best.coerceAtMost(inf).toByte()
+                if (best > maxDistInMask) maxDistInMask = best
+            }
         }
-        return out to rawSelectedCount
+        val effectiveRamp = maxDistInMask.coerceIn(1, r).toFloat()
+        for (i in 0 until total) {
+            val d = dist[i].toInt()
+            if (d == 0) {
+                alpha[i] = 0
+            } else if (d >= effectiveRamp || (maxDistInMask <= 3 && d >= maxDistInMask)) {
+                alpha[i] = 255.toByte()
+            } else {
+                // Smoothstep curve for natural skin/edge blend without erasing narrow mask cores
+                val t = (d.toFloat() / effectiveRamp).coerceIn(0f, 1f)
+                val smooth = t * t * (3f - 2f * t)
+                alpha[i] = (smooth * 255f).toInt().coerceIn(1, 255).toByte()
+            }
+        }
+        return alpha to rawSelectedCount
     }
 
     fun blendArgbWithAlpha(orig: Int, edited: Int, alpha: Float): Int {
@@ -286,7 +295,7 @@ object ComicRegionMaskCompositor {
                 val rowOff = y * width
                 var rowModified = false
                 for (x in 0 until width) {
-                    val alpha = featheredAlpha[rowOff + x]
+                    val alpha = (featheredAlpha[rowOff + x].toInt() and 0xFF) / 255f
                     if (alpha > 0.004f) {
                         if (!rowModified) {
                             original.readRow(y, origRow)
@@ -337,7 +346,7 @@ object ComicRegionMaskCompositor {
                 var cursor = 1
                 for (x in 0 until width) {
                     val originalPixel = origRow[x]
-                    val alpha = featheredAlpha[rowOff + x]
+                    val alpha = (featheredAlpha[rowOff + x].toInt() and 0xFF) / 255f
                     val outPixel = if (alpha > 0.004f) {
                         val gy = mapCoord(y, height, generated.height)
                         if (gy != lastGenY) {

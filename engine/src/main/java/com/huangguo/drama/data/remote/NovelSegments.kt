@@ -39,27 +39,33 @@ internal object NovelSegments {
 
     fun quotes(text: String): List<IntRange> = NovelQuotes.scan(text).ranges
 
+    private val NEGATED_TENSION_REGEX = Regex(
+        """(?:并不|毫不|毫无|没有|未曾|并非|不是|算不上|谈不上|不再|毫无半点)\s*.{0,3}(?:吻|唇|贴近|喘|呼吸|心跳|拥抱|暧昧|脸红|潮红|绯红|发烫|低喘|紧张|拉扯|对峙|泪|崩溃|窒息)"""
+    )
+
     /**
-     * 评估段落的条漫节奏权重：
-     * - 暧昧/亲密/情绪高潮段加权（最高 1.85x），分配更多慢镜头微动作分镜；
-     * - 纯过渡/日常铺垫段降权（最低 0.65x），压缩成少数快切格。
+     * 评估段落的条漫节奏权重（含否定语境过滤）：
+     * - 过滤“并不暧昧 / 毫无喘息 / 没有亲密”等否定句避免误判高张力；
+     * - 暧昧/亲密/情绪高潮段加权（最高 2.0x），分配更多慢镜头微动作分镜；
+     * - 纯过渡/日常铺垫段降权（最低 0.60x），压缩成少数快切格。
      */
     fun pacingWeight(chunk: String): Double {
         if (chunk.isBlank()) return 1.0
-        val tensionHits = TENSION_CUES_REGEX.findAll(chunk).count()
-        val transitionHits = TRANSITION_CUES_REGEX.findAll(chunk).count()
+        val sanitized = NEGATED_TENSION_REGEX.replace(chunk, "")
+        val tensionHits = TENSION_CUES_REGEX.findAll(sanitized).count()
+        val transitionHits = TRANSITION_CUES_REGEX.findAll(sanitized).count()
         val quoteCount = quotes(chunk).size
         val emotionPunctHits = EMOTION_PUNCT_REGEX.findAll(chunk).count()
 
         if (tensionHits >= 2 || (tensionHits >= 1 && (quoteCount >= 2 || emotionPunctHits >= 2))) {
-            val tensionBoost = (tensionHits * 0.16).coerceAtMost(0.55)
-            val dialogueBoost = if (quoteCount >= 3) 0.15 else if (quoteCount >= 1) 0.06 else 0.0
+            val tensionBoost = (tensionHits * 0.18).coerceAtMost(0.65)
+            val dialogueBoost = if (quoteCount >= 3) 0.18 else if (quoteCount >= 1) 0.08 else 0.0
             val punctBoost = if (emotionPunctHits >= 3) 0.15 else if (emotionPunctHits >= 1) 0.05 else 0.0
-            return (1.10 + tensionBoost + dialogueBoost + punctBoost).coerceIn(1.15, 1.85)
+            return (1.12 + tensionBoost + dialogueBoost + punctBoost).coerceIn(1.18, 2.0)
         }
         if (tensionHits == 0 && quoteCount <= 1 && transitionHits >= 1) {
-            val compression = (transitionHits * 0.12).coerceAtMost(0.35)
-            return (0.95 - compression).coerceIn(0.65, 0.85)
+            val compression = (transitionHits * 0.13).coerceAtMost(0.38)
+            return (0.94 - compression).coerceIn(0.60, 0.85)
         }
         return 1.0
     }
@@ -173,8 +179,9 @@ internal object NovelSegments {
     ): List<Int> {
         require(total >= chunks.size) { "正文需分 ${chunks.size} 段，请将分镜目标提高到至少 ${chunks.size} 镜，或先拆成多章" }
         val weights = chunks.map { chunk ->
-            val baseLen = chunk.length.coerceAtLeast(1).toDouble()
-            if (weightByTension) baseLen * pacingWeight(chunk) else baseLen
+            // Use sublinear sqrt(length) so short high-tension intimacy beats aren't drowned out by verbose exposition paragraphs.
+            val baseLen = kotlin.math.sqrt(chunk.length.coerceAtLeast(1).toDouble())
+            if (weightByTension) baseLen * pacingWeight(chunk) else chunk.length.coerceAtLeast(1).toDouble()
         }
         val totalWeight = weights.sum().coerceAtLeast(1.0)
         val extraPool = total - chunks.size

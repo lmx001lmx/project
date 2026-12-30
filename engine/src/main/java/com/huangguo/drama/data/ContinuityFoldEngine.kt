@@ -47,7 +47,8 @@ object ContinuitySlotKey {
             ContinuityV2Category.LOCATION_STATE -> true
             ContinuityV2Category.PROP,
             ContinuityV2Category.INJURY_MAKEUP,
-            ContinuityV2Category.RELATIONSHIP_ADDRESS -> false
+            ContinuityV2Category.RELATIONSHIP_ADDRESS,
+            ContinuityV2Category.INTIMATE_RESIDUE -> false
         }
         val cleanSuffix = if (isSingleSlot) "" else slotSuffix.trim().lowercase().replace(WHITESPACE_REGEX, "_")
         return "${category.name}|$cleanSubject|$cleanSuffix"
@@ -574,7 +575,8 @@ object ContinuityFoldEngine {
         ContinuityV2Category.DAMAGE_TIER,
         ContinuityV2Category.PROP,
         ContinuityV2Category.AGE_STAGE,
-        ContinuityV2Category.RELATIONSHIP_ADDRESS -> true
+        ContinuityV2Category.RELATIONSHIP_ADDRESS,
+        ContinuityV2Category.INTIMATE_RESIDUE -> true
 
         ContinuityV2Category.WEATHER_TIME,
         ContinuityV2Category.LOCATION_STATE,
@@ -663,7 +665,8 @@ object ContinuityFoldEngine {
                         if (state.scope == PersistenceScope.SCENE) null else state
                 }
 
-                ContinuityV2Category.INJURY_MAKEUP ->
+                ContinuityV2Category.INJURY_MAKEUP,
+                ContinuityV2Category.INTIMATE_RESIDUE ->
                     if (state.scope == PersistenceScope.SCENE) null else state
 
                 ContinuityV2Category.DAMAGE_TIER,
@@ -689,6 +692,9 @@ object ContinuityFoldEngine {
 
                 ContinuityV2Category.INJURY_MAKEUP ->
                     if (state.scope == PersistenceScope.ARC) state else null
+
+                ContinuityV2Category.INTIMATE_RESIDUE ->
+                    if (state.scope == PersistenceScope.ARC || state.scope == PersistenceScope.PERMANENT) state else null
 
                 ContinuityV2Category.DAMAGE_TIER,
                 ContinuityV2Category.ARENA_DESTRUCTION -> null
@@ -722,6 +728,9 @@ object ContinuityFoldEngine {
                     } else {
                         null
                     }
+
+                ContinuityV2Category.INTIMATE_RESIDUE ->
+                    if (state.scope == PersistenceScope.PERMANENT) state else null
 
                 ContinuityV2Category.DAMAGE_TIER,
                 ContinuityV2Category.ARENA_DESTRUCTION -> null

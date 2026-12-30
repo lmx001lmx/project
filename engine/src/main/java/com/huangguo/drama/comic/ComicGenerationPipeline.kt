@@ -465,9 +465,18 @@ class ComicGenerationPipeline(
             val baseContinuity = previousChapterContext.trim()
                 .ifBlank { resolvePreviousChapterContinuity(comicStore, projectId, parentChapterNumber ?: chapterNumber, subEpisodeIndex) }
             val paidScript = llmBackend != null && billableScript(llmProfile, apiKey)
-            val chunks = ComicScriptAdapter.completeChunks(chapterText)
+            val safetyTierForScript = runCatching {
+                ComicBibleStore(comicStore.rootFilesDir).loadBible(projectId)?.cloudSafetyTier
+            }.getOrNull()
+            val commercialPlan = if (
+                format == ComicFormat.WEBTOON_STRIP &&
+                targetPanelCount > com.huangguo.drama.domain.model.ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS
+            ) {
+                ComicScriptAdapter.planCommercialLongChapterChunks(chapterText, targetPanelCount)
+            } else emptyList()
+            val chunks = if (commercialPlan.isNotEmpty()) commercialPlan.map { it.first } else ComicScriptAdapter.completeChunks(chapterText)
             val chunkRanges = ComicSourceMap.locateParts(chapterText, chunks)
-            val counts = ComicScriptAdapter.panelTargets(chunks, targetPanelCount)
+            val counts: List<Int?> = if (commercialPlan.isNotEmpty()) commercialPlan.map { it.second } else ComicScriptAdapter.panelTargets(chunks, targetPanelCount)
             // Earlier automatic multi-part jobs used a fixed total. Accept only an exact old
             // request AND per-part prompt match; all new calls use the current plan.
             val legacyCounts = if (chunks.size > 1 && targetPanelCount <= 0)
@@ -479,7 +488,7 @@ class ComicGenerationPipeline(
                 projectId, chapterId, chapterNumber.toString(), chapterTitle, chapterText, sourceCharRangeLabel,
                 parentChapterNumber?.toString(), subEpisodeIndex?.toString(), subEpisodeTotal?.toString(),
                 artStyle.name, format.name, readingDirection.name, aspectOverride?.name, Json.encodeToString(plan),
-                Json.encodeToString(selectedCharacterNames), baseContinuity, llmProfile?.providerKind?.name,
+                Json.encodeToString(selectedCharacterNames), baseContinuity, safetyTierForScript?.name.orEmpty(), llmProfile?.providerKind?.name,
                 llmProfile?.baseUrl, llmProfile?.modelName, llmProfile?.temperature?.toString(),
                 llmProfile?.maxTokens?.toString(), llmProfile?.thinkingEnabled?.toString(), llmProfile?.thinkingEffort?.name
             )
@@ -495,9 +504,6 @@ class ComicGenerationPipeline(
             val (tensionGuidance, relationshipBlock, voiceBlock) = budgetRepository?.let { repo ->
                 runCatching { repo.readComicScriptDirectorContext(projectId, effectiveChars) }.getOrNull()
             } ?: Triple("", "", "")
-            val safetyTierForScript = runCatching {
-                ComicBibleStore(comicStore.rootFilesDir).loadBible(projectId)?.cloudSafetyTier
-            }.getOrNull()
             val parts = mutableListOf<ComicChapter>()
             for ((index, text) in chunks.withIndex()) {
                 currentCoroutineContext().ensureActive()
@@ -1437,11 +1443,32 @@ class ComicGenerationPipeline(
                                 visual.bible, chapter.selectedCharacterNames, referenceContext)
                             val bindings = applyPipelineReferenceBudget(rawBindings, bible, config)
                             val references = bindings.map { it.path }
-                            val referenceDigests = withContext(Dispatchers.IO) {
-                                references.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
+                            // 非直传路径（图床 URL）同样在半褪/全褪镜头预先裁切角色纯头部肖像再上传，防止全身穿衣照压过提示词。
+                            val headCropTemps = mutableListOf<File>()
+                            val uploadPaths = if (useLocalAssets) references else withContext(Dispatchers.IO) {
+                                bindings.map { b ->
+                                    val needsCrop = b.kind == ComicReferenceKind.CHARACTER &&
+                                        seededPending.director?.effectiveWardrobeStateFor(b.subject) in
+                                        setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED") &&
+                                        !isRemoteHttpUrl(b.path)
+                                    if (needsCrop) {
+                                        val srcFile = File(b.path.removePrefix("file://"))
+                                        ComicBubblePlacement.cropCharacterHeadPortrait(srcFile, dir)
+                                            ?.also { headCropTemps += it }?.absolutePath ?: b.path
+                                    } else {
+                                        b.path
+                                    }
+                                }
                             }
-                            val refs = if (useLocalAssets) references else uploads.resolveAll(references, expectedDigests = referenceDigests) {
-                                comicStore.verifyPanel(task, original)
+                            val referenceDigests = withContext(Dispatchers.IO) {
+                                uploadPaths.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
+                            }
+                            val refs = try {
+                                if (useLocalAssets) references else uploads.resolveAll(uploadPaths, expectedDigests = referenceDigests) {
+                                    comicStore.verifyPanel(task, original)
+                                }
+                            } finally {
+                                headCropTemps.forEach { runCatching { it.delete() } }
                             }
                             generateCandidate(task, dir, original, seededPending, config, refs, bindings, anchors, retries, gate,
                                 profile, key, heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
@@ -1575,7 +1602,9 @@ class ComicGenerationPipeline(
                     input.drawnStyle?.loraName.orEmpty(),
                     input.drawnStyle?.loraWeight?.toString().orEmpty(),
                     input.drawnStyle?.styleWeight?.toString().orEmpty(),
-                    panel.revision.toString(), panel.seed?.toString(), referenceRequestKey(referenceDigests, bindings, config),
+                    panel.revision.toString(), panel.seed?.toString(),
+                    visual.bible?.cloudSafetyTier?.name.orEmpty(),
+                    referenceRequestKey(referenceDigests, bindings, config),
                     config?.providerType?.id, config?.modelName, config?.baseUrl, config?.size,
                     activeRegionEdit?.instruction, activeRegionEdit?.regionSummary,
                     activeRegionEdit?.maskFile?.let { ComicPublishManifest.sha256Hex(it) })
@@ -1679,17 +1708,20 @@ class ComicGenerationPipeline(
                         it.hasReadableImage() &&
                         ComicToneHarmonizer.canHarmonizePair(it, firstBaseRaw)
                 }
-            if (sceneRefPanel != null) {
+            val harmonizedFile = sceneRefPanel?.let { ref ->
                 runCatching {
                     withContext(Dispatchers.IO) {
-                        ComicToneHarmonizer.harmonizeFileToReference(
+                        ComicToneHarmonizer.harmonizeFileToReferenceCopy(
                             targetFile = File(firstBaseRaw.imagePath),
-                            referenceFile = File(sceneRefPanel.imagePath)
+                            referenceFile = File(ref.imagePath)
                         )
                     }
-                }
+                }.getOrNull()
             }
-            firstBaseRaw
+            if (harmonizedFile != null) {
+                reviewFiles[firstBaseRaw.imagePath]?.let { rf -> reviewFiles[harmonizedFile.absolutePath] = rf }
+                firstBaseRaw.copy(imagePath = harmonizedFile.absolutePath)
+            } else firstBaseRaw
         } else {
             firstBaseRaw
         }
@@ -2292,7 +2324,13 @@ class ComicGenerationPipeline(
                 if (allowedCharacters != null && lower !in allowedCharacters) continue
                 val keepBaseWardrobe = panel.director?.suppressesBaseWardrobeFor(name) != true
                 val bibleEntry = bibleCharsByName[lower]?.takeIf { it.locked }
-                val bibleRefs = bibleEntry?.allReferencePaths().orEmpty()
+                val charWardrobe = panel.director?.effectiveWardrobeStateFor(name).orEmpty()
+                val loungeCtx = Regex("卧室|居家|客厅|浴室|睡衣|浴袍|床上|套房|lounge|bedroom|pajama|robe", RegexOption.IGNORE_CASE)
+                    .containsMatchIn("${panel.sceneName} ${panel.visualPrompt}")
+                val bibleRefs = bibleEntry?.preferredReferencePaths(
+                    wardrobeState = charWardrobe,
+                    isLoungewearContext = loungeCtx
+                ).orEmpty()
                 if (bibleRefs.isNotEmpty()) {
                     // Locked current outfit/portrait references supersede stale base asset portraits.
                     bibleRefs.forEachIndexed { idx, path ->

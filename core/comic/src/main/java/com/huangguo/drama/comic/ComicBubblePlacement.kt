@@ -291,6 +291,43 @@ object ComicBubblePlacement {
         return NormalizedMaskBox(l, t, r, b)
     }
 
+    /**
+     * 脱卸/半褪镜头动态裁剪纯头部肖像 PNG，供 ComfyUI 与云端图床非直传路径共用，阻断全身穿衣定妆照泄露。
+     */
+    fun cropCharacterHeadPortrait(sourceFile: File, outputDir: File): File? = runCatching {
+        if (!sourceFile.isFile || sourceFile.length() == 0L) return@runCatching null
+        val opts = android.graphics.BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        val src = android.graphics.BitmapFactory.decodeFile(sourceFile.absolutePath, opts) ?: return@runCatching null
+        try {
+            if (src.width < 64 || src.height < 64) return@runCatching null
+            val detected = detectPrimaryFaceBox(src)
+            val (left, top, cropW, cropH) = if (detected != null) {
+                val fw = (detected.right - detected.left) * src.width
+                val fh = (detected.bottom - detected.top) * src.height
+                val l = (detected.left * src.width - fw * 0.28f).toInt().coerceIn(0, src.width - 32)
+                val t = (detected.top * src.height - fh * 0.35f).toInt().coerceIn(0, src.height - 32)
+                val r = (detected.right * src.width + fw * 0.28f).toInt().coerceIn(l + 32, src.width)
+                val b = (detected.bottom * src.height + fh * 0.20f).toInt().coerceIn(t + 32, src.height)
+                listOf(l, t, r - l, b - t)
+            } else {
+                val cw = (src.width * 0.70f).toInt().coerceIn(32, src.width)
+                val ch = (src.height * 0.42f).toInt().coerceIn(32, src.height)
+                listOf(((src.width - cw) / 2).coerceAtLeast(0), 0, cw, ch)
+            }
+            val cropped = Bitmap.createBitmap(src, left, top, cropW, cropH)
+            try {
+                outputDir.mkdirs()
+                val out = File.createTempFile(".head_crop_", ".png", outputDir)
+                out.outputStream().use { fos -> cropped.compress(Bitmap.CompressFormat.PNG, 95, fos) }
+                out
+            } finally {
+                if (cropped !== src && !cropped.isRecycled) cropped.recycle()
+            }
+        } finally {
+            if (!src.isRecycled) src.recycle()
+        }
+    }.getOrNull()
+
     /** 将归一化语义修图框导出为匹配原图尺寸的透明底红色选区 PNG 遮罩。 */
     fun renderSemanticMaskPng(imageFile: File, box: NormalizedMaskBox, outputFile: File): Boolean = runCatching {
         val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }

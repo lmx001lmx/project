@@ -7,8 +7,12 @@ object ComicRepair {
     private enum class Rule(val keywords: Regex, val positive: String, val negative: String) {
         TEXT(Regex("文字|乱码|字幕|气泡|水印|签名|标语|logo|text|watermark|caption|bubble|gibberish"),
             "纯净画面，招牌与留白区域保持空白", "gibberish, lettering, logos, signatures, speech bubbles, watermark"),
-        IDENTITY(Regex("服饰|衣着|服装|发色|发型|撞脸|五官|外貌|串脸|换脸|人物漂移|角色漂移|outfit|costume|clothing|identity|face|hair"),
-            "面部标记、发型、服饰款式和主色与各自角色设定一致", "face swap, inconsistent clothing, merged identities"),
+        ANTI_RECLOTHING(Regex("穿回|穿衣|自动穿|画回衣服|多穿|自主和谐|完整西装|完整外衣|reclothed|clothed again|fully clothed|put clothes back|censored outfit"),
+            "保持当前褪衣/半褪状态，仅依据头部特征锁定五官与发型，严禁画回外套/西装/完整衬衫", "fully clothed, suit jacket, buttoned shirt, outerwear"),
+        FACE_HAIR(Regex("发色|发型|撞脸|五官|外貌|串脸|换脸|人物漂移|角色漂移|identity|face|hair"),
+            "面部标记、五官神态与发型和各自角色设定一致", "face swap, merged identities"),
+        WARDROBE(Regex("服饰|衣着|服装|outfit|costume|clothing"),
+            "服饰款式和主色与各自角色当前设定一致", "inconsistent clothing"),
         ARMS(Regex("手臂|胳膊|多手|多了?一只手|\\barms?\\b"),
             "肩、肘、腕自然相连，左右手臂各自归属清晰", "extra arms, duplicate hands, disconnected limbs"),
         HANDS(Regex("手指|多指|手部|手掌|finger|hand"),
@@ -24,11 +28,16 @@ object ComicRepair {
     fun prompt(panel: ComicPanel, report: ComicPanelQualityReport): String {
         val diagnosis = (report.issues + report.summary).joinToString(" ").lowercase(Locale.ROOT)
         val names = panel.characterNames.filter { it.isNotBlank() && it.lowercase(Locale.ROOT) in diagnosis }.distinct()
+        val suppressesWardrobe = panel.director?.anyWardrobeSuppressesBase() == true
         val parts = mutableListOf(panel.visualPrompt.substringBefore(". Quality fix: ").trim())
         for (rule in Rule.entries) {
-            if (!rule.keywords.containsMatchIn(diagnosis) || rule.positive in parts.first()) continue
+            // 褪衣态严禁在返修时强注“服饰款式与设定一致”，防止云端模型把衣服穿回去。
+            if (rule == Rule.WARDROBE && suppressesWardrobe) continue
+            val matched = rule.keywords.containsMatchIn(diagnosis) ||
+                (rule == Rule.ANTI_RECLOTHING && suppressesWardrobe && ComicDefectCategory.RECLOTHED_REGRESSION in report.defectCategories)
+            if (!matched || rule.positive in parts.first()) continue
             val subject = when (rule) {
-                Rule.IDENTITY, Rule.ARMS, Rule.HANDS, Rule.BODY -> names.joinToString("、")
+                Rule.ANTI_RECLOTHING, Rule.FACE_HAIR, Rule.WARDROBE, Rule.ARMS, Rule.HANDS, Rule.BODY -> names.joinToString("、")
                 Rule.SCENE -> panel.sceneName
                 else -> ""
             }
@@ -44,7 +53,7 @@ object ComicRepair {
         "图片路径为空|图片文件不存在|无法解码|占位图|大面积死黑|过曝泛白|亮度跳变|反差跳变"
     )
 
-    /** 仅当失败属于 1~3 项局部穿帮（文字/服化道/手部/肢体/背景细节）时路由至局部重绘，保留构图与 180° 轴线。 */
+    /** 仅当失败属于 1~3 项局部穿帮（文字/五官/手部/肢体/背景细节）时路由至局部重绘，保留构图与 180° 轴线。 */
     fun isLocalizedDefect(report: ComicPanelQualityReport): Boolean {
         if (report.passed || report.status == ComicQualityStatus.VISION_ERROR || report.status == ComicQualityStatus.NOT_CHECKED) {
             return false
@@ -57,27 +66,52 @@ object ComicRepair {
         if (diagnosis.isBlank() || GLOBAL_FAILURE_KEYWORDS.containsMatchIn(diagnosis)) return false
         if (Rule.STYLE.keywords.containsMatchIn(diagnosis)) return false
         return Rule.TEXT.keywords.containsMatchIn(diagnosis) ||
-            Rule.IDENTITY.keywords.containsMatchIn(diagnosis) ||
+            Rule.FACE_HAIR.keywords.containsMatchIn(diagnosis) ||
+            Rule.WARDROBE.keywords.containsMatchIn(diagnosis) ||
             Rule.ARMS.keywords.containsMatchIn(diagnosis) ||
             Rule.HANDS.keywords.containsMatchIn(diagnosis) ||
             Rule.BODY.keywords.containsMatchIn(diagnosis) ||
             Rule.SCENE.keywords.containsMatchIn(diagnosis)
     }
 
-    /** 生成用于 `ComicRegionEditElement` 的局部修补指令，明确要求保持构图、表情与 180° 轴线。 */
+    /**
+     * 生成用于局部遮罩重绘的聚焦修补指令：
+     * 不再把整格 `panel.visualPrompt` 塞进遮罩编辑请求（避免诱导模型重画人物或溢出遮罩边界），
+     * 仅输出针对性的修复指令与边缘保持约束。
+     */
     fun localizedRegionEditInstruction(panel: ComicPanel, report: ComicPanelQualityReport): String {
-        val base = prompt(panel, report)
-        val targeted = when (report.recommendedRepairAction) {
-            ComicRepairAction.INPAINT_HANDS_OR_BODY -> "重点修正手部指节与双人肢体穿模遮挡层次"
-            ComicRepairAction.REDRAW_STRICT_NO_TEXT -> "彻底移除底图中误绘的对白/乱码文字并还原干净背景"
-            else -> ""
-        }
-        val preserveClause = "保持原有构图、人物表情、动作姿态与180°轴线不变，仅局部修正上述穿帮细节"
-        val combined = listOf(base, targeted).filter { it.isNotBlank() }.joinToString("。")
-        return if (preserveClause in combined) combined else "$combined。$preserveClause"
+        val diagnosis = (report.issues + report.summary).joinToString(" ").lowercase(Locale.ROOT)
+        val suppressesWardrobe = panel.director?.anyWardrobeSuppressesBase() == true
+        val fixes = buildList {
+            if (Rule.TEXT.keywords.containsMatchIn(diagnosis) || report.recommendedRepairAction == ComicRepairAction.REDRAW_STRICT_NO_TEXT) {
+                add("彻底移除遮罩区域内的对白/乱码文字/水印，并用周围干净背景纹理自然无缝补全")
+            }
+            if (Rule.HANDS.keywords.containsMatchIn(diagnosis)) {
+                add("仅修正遮罩内手部指节数量与自然握姿，确保五指清晰不粘连")
+            }
+            if (Rule.ARMS.keywords.containsMatchIn(diagnosis) || Rule.BODY.keywords.containsMatchIn(diagnosis) ||
+                report.recommendedRepairAction == ComicRepairAction.INPAINT_HANDS_OR_BODY
+            ) {
+                add("仅修正遮罩内肢体关节与双人穿模遮挡层次，消除多余肢体")
+            }
+            if (Rule.FACE_HAIR.keywords.containsMatchIn(diagnosis)) {
+                add("仅精修遮罩内五官比例、眼神高光与发型细节，严禁改动画风与构图")
+            }
+            if (Rule.WARDROBE.keywords.containsMatchIn(diagnosis) && !suppressesWardrobe) {
+                add(Rule.WARDROBE.positive)
+            }
+            if (Rule.SCENE.keywords.containsMatchIn(diagnosis)) {
+                add(Rule.SCENE.positive)
+            }
+        }.distinct()
+        val core = if (fixes.isNotEmpty()) fixes.joinToString("；") else "仅修复遮罩区域内存在的局部画面瑕疵"
+        val preserveClause = "严格保持遮罩外原有构图、人物表情、动作姿态、光影与180°轴线完全不变，不新增无关肢体或衣物"
+        return "$core。$preserveClause"
     }
 
     // 固定的画面约束随分格保存，恢复任务和重算请求摘要时能得到相同的负向词。
     internal fun negatives(panel: ComicPanel): List<String> = Rule.entries
-        .filter { it.positive in panel.visualPrompt }.map { it.negative }
+        .filter { !(it == Rule.WARDROBE && panel.director?.anyWardrobeSuppressesBase() == true) }
+        .filter { it.positive in panel.visualPrompt }
+        .map { it.negative }
 }
