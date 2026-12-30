@@ -151,31 +151,41 @@ internal fun compactPromptForNaturalLanguageCloud(
         .map { it.trim().trimEnd('。', '；', ';') }
         .filter { it.isNotEmpty() }
         .distinct()
+    val subjectLead = segments.first()
+    val tailSegments = segments.drop(1)
+    fun isHardLock(seg: String): Boolean {
+        val l = seg.lowercase()
+        return l.contains("wardrobe state") || l.contains("严禁画回") ||
+            l.contains("no text") || l.contains("无文字")
+    }
     fun isCritical(seg: String): Boolean {
         val l = seg.lowercase()
-        return l.contains("wardrobe state") || l.contains("严禁画回") || l.contains("camera") ||
-            l.contains("no text") || l.contains("无文字") || l.contains("rim light") ||
-            l.contains("two-shot") || l.contains("character appearance lock")
+        return isHardLock(seg) || l.contains("camera") ||
+            l.contains("rim light") || l.contains("two-shot") ||
+            l.contains("character appearance lock")
     }
-    val critical = segments.filter(::isCritical)
-    val regular = segments.filterNot(::isCritical)
+    val hardLocks = tailSegments.filter(::isHardLock).map { it.take(140) }
+    val softCritical = tailSegments.filter { isCritical(it) && !isHardLock(it) }.map { it.take(140) }
+    val rest = tailSegments.filterNot(::isCritical)
     val budget = maxChars.coerceAtLeast(320)
+    val hardLockCost = hardLocks.sumOf { it.length + 2 }
+    val leadMax = ((budget - hardLockCost) * 0.65f).toInt().coerceIn(80, (budget * 0.45f).toInt().coerceAtLeast(80))
     val selected = linkedSetOf<String>()
     var length = 0
-    // Reserve budget for critical directives + subject lead first.
-    regular.firstOrNull()?.let { lead ->
-        val clippedLead = lead.take((budget * 0.42f).toInt().coerceAtLeast(120))
-        selected += clippedLead
-        length += clippedLead.length + 2
+    val clippedLead = subjectLead.take(leadMax)
+    selected += clippedLead
+    length += clippedLead.length + 2
+    for (seg in hardLocks) {
+        selected += seg
+        length += seg.length + 2
     }
-    for (seg in critical) {
-        val clipped = seg.take(180)
-        if (length + clipped.length + 2 <= budget || selected.size <= 1) {
-            selected += clipped
-            length += clipped.length + 2
+    for (seg in softCritical) {
+        if (length + seg.length + 2 <= budget) {
+            selected += seg
+            length += seg.length + 2
         }
     }
-    for (seg in regular.drop(1)) {
+    for (seg in rest) {
         val clipped = when {
             seg.startsWith("全书美术与时代设定锚点") || seg.startsWith("【Story Bible】") -> seg.take(160)
             seg.startsWith("连续性约束") || seg.startsWith("【跨镜连续性") -> seg.take(180)
