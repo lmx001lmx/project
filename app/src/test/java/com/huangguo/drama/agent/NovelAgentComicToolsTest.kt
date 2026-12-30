@@ -718,8 +718,8 @@ class NovelAgentComicToolsTest {
         val inspectOnlyPayload = json.parseToJsonElement(inspectOnly.payloadJson).jsonObject
         assertEquals(false, inspectOnlyPayload["passed"]?.jsonPrimitive?.booleanOrNull)
         val advice = inspectOnlyPayload["text_advice"]!!.jsonArray
-        assertTrue(advice.isEmpty())
-        assertEquals(0, inspectOnlyPayload["text_advice_count"]?.jsonPrimitive?.intOrNull)
+        assertTrue("恢复内容风控预检后应检出斩首/喷血建议: $advice", advice.isNotEmpty())
+        assertEquals(advice.size, inspectOnlyPayload["text_advice_count"]?.jsonPrimitive?.intOrNull)
         assertTrue("chapter_pacing_advice" in inspectOnlyPayload)
         val failedPanels = inspectOnlyPayload["failed_panels"]!!.jsonArray
         assertEquals(1, failedPanels.size)
