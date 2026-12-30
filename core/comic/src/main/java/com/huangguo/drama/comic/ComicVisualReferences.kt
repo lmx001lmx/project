@@ -318,14 +318,18 @@ fun applyModelAwareReferenceLimit(
     modelName: String,
     configuredLimit: Int
 ): List<ComicImageBinding> {
+    return bindings.applyReferenceBudget(modelAwareReferenceLimit(configuredLimit, modelName)).bindings
+}
+
+/** `agnes-image` / `flash` 对多参考图的身份分离能力较弱，收敛至最多 4 张以防串脸。 */
+fun modelAwareReferenceLimit(configuredLimit: Int, modelName: String): Int {
     val safeConfigured = configuredLimit.coerceAtLeast(0)
     val lower = modelName.trim().lowercase()
-    val effectiveLimit = if (lower.contains("agnes-image") || lower.contains("flash")) {
+    return if (lower.contains("agnes-image") || lower.contains("flash")) {
         minOf(safeConfigured, 4)
     } else {
         safeConfigured
     }
-    return bindings.applyReferenceBudget(effectiveLimit).bindings
 }
 
 /** The target is always first. Prefer one angle per actor and one image per other category. */

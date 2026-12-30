@@ -285,13 +285,22 @@ object ComicScriptAdapter {
                     .thenBy { it }
             )
             var cursor = 0
-            while (leftover < 0 && cursor < order.size * 2) {
+            while (leftover < 0 && cursor < order.size * 4) {
                 val idx = order[cursor % order.size]
                 if (shares[idx] > safeMin) {
                     shares[idx]--
                     leftover++
                 }
                 cursor++
+            }
+            if (leftover < 0) {
+                for (idx in shares.indices) {
+                    if (leftover >= 0) break
+                    if (shares[idx] > 1) {
+                        shares[idx]--
+                        leftover++
+                    }
+                }
             }
         }
         return shares.toList()

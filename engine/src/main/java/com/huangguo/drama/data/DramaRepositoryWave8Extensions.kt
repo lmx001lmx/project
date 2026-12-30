@@ -2,10 +2,14 @@ package com.huangguo.drama.data
 
 import com.huangguo.drama.agent.AgentQualityInspector
 import com.huangguo.drama.data.local.toDomain
+import com.huangguo.drama.comic.ComicBibleStore
 import com.huangguo.drama.data.remote.ShotRewriteContext
+import com.huangguo.drama.data.remote.ShotRewriteProposal
+import com.huangguo.drama.data.WebtoonMicroExpression
 import com.huangguo.drama.data.remote.SingleShotAiRewriter
 import com.huangguo.drama.data.remote.SlowMotionBeatItem
 import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
 import java.util.UUID
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -96,7 +100,8 @@ suspend fun DramaRepository.applySingleShotRewrite(
     narration: String? = null,
     innerMonologue: String? = null,
     sfxText: String? = null,
-    extraBubbles: List<WebtoonExtraBubble>? = null
+    extraBubbles: List<WebtoonExtraBubble>? = null,
+    proposal: ShotRewriteProposal? = null
 ): Result<StoryboardShot> = runWave8Catching {
     val cleanShotId = shotId.trim()
     require(cleanShotId.isNotEmpty()) { "分镜 ID 不能为空" }
@@ -124,13 +129,24 @@ suspend fun DramaRepository.applySingleShotRewrite(
             saved to StoryboardEditStep("AI 改写分镜 #${existing.shotIndex}", before, after)
         }
     }
-    if (!sfxText.isNullOrBlank() || !extraBubbles.isNullOrEmpty() || !innerMonologue.isNullOrBlank()) {
+    if (!sfxText.isNullOrBlank() || !extraBubbles.isNullOrEmpty() || !innerMonologue.isNullOrBlank() || proposal != null) {
         runCatching {
             val prevSettings = readShotImageSettings(saved)
             val mergedSettings = prevSettings.copy(
                 innerMonologue = innerMonologue?.trim()?.takeIf { it.isNotEmpty() } ?: prevSettings.innerMonologue,
                 sfxText = sfxText?.trim()?.takeIf { it.isNotEmpty() } ?: prevSettings.sfxText,
-                extraBubbles = extraBubbles?.filter { it.text.isNotBlank() }?.takeIf { it.isNotEmpty() } ?: prevSettings.extraBubbles
+                extraBubbles = extraBubbles?.filter { it.text.isNotBlank() }?.takeIf { it.isNotEmpty() } ?: prevSettings.extraBubbles,
+                microExpression = proposal?.microExpression ?: prevSettings.microExpression,
+                detailInsertFocus = proposal?.detailInsertFocus ?: prevSettings.detailInsertFocus,
+                spatialAnchor = proposal?.spatialAnchor ?: prevSettings.spatialAnchor,
+                heightContrast = proposal?.heightContrast ?: prevSettings.heightContrast,
+                wardrobeState = proposal?.wardrobeState ?: prevSettings.wardrobeState,
+                povMode = proposal?.povMode ?: prevSettings.povMode,
+                actionBeat = proposal?.actionBeat ?: prevSettings.actionBeat,
+                eyeLine = proposal?.eyeLine ?: prevSettings.eyeLine,
+                poseTemplateTag = proposal?.poseTemplateTag ?: prevSettings.poseTemplateTag,
+                compositeLayout = proposal?.compositeLayout ?: prevSettings.compositeLayout,
+                gutterTransition = proposal?.gutterTransition ?: prevSettings.gutterTransition
             )
             if (mergedSettings != prevSettings) {
                 writeShotImageSettings(saved, mergedSettings)
@@ -204,6 +220,15 @@ suspend fun DramaRepository.applySlowMotionExpansion(
                 sfxText = beat.sfxText.trim(),
                 innerMonologue = beat.innerMonologue.trim(),
                 povMode = beat.povMode,
+                microExpression = beat.microExpression,
+                detailInsertFocus = beat.detailInsertFocus,
+                spatialAnchor = beat.spatialAnchor,
+                heightContrast = beat.heightContrast,
+                actionBeat = beat.actionBeat,
+                eyeLine = beat.eyeLine,
+                poseTemplateTag = beat.poseTemplateTag.ifBlank { baseSettings.poseTemplateTag },
+                compositeLayout = beat.compositeLayout,
+                gutterTransition = beat.gutterTransition,
                 chainPreviousKeyframe = if (beatIdx > 0) true else baseSettings.chainPreviousKeyframe,
                 denoiseStrength = if (beatIdx > 0) (baseSettings.denoiseStrength ?: 0.55f) else baseSettings.denoiseStrength,
                 keyframeHistory = if (beatIdx == 0) baseSettings.keyframeHistory else emptyList()
@@ -253,18 +278,33 @@ suspend fun DramaRepository.expandShotToSlowMotionBeats(
         poseTemplateTag = targetSettings?.poseTemplateTag.orEmpty(),
         compositeLayout = targetSettings?.compositeLayout ?: com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE,
         gutterTransition = targetSettings?.gutterTransition ?: com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT,
-        tensionArcGuidance = scriptState?.tensionArcPreset?.takeIf { it != WebtoonTensionArcPreset.AUTO }?.let { "${it.label}：${it.promptGuidance}" }.orEmpty()
+        tensionArcGuidance = scriptState?.tensionArcPreset?.takeIf { it != WebtoonTensionArcPreset.AUTO }?.let { "${it.label}：${it.promptGuidance}" }.orEmpty(),
+        microExpression = targetSettings?.microExpression ?: WebtoonMicroExpression.NONE,
+        detailInsertFocus = targetSettings?.detailInsertFocus ?: DetailInsertFocus.NONE,
+        spatialAnchor = targetSettings?.spatialAnchor ?: TwoShotSpatialAnchor.AUTO,
+        heightContrast = targetSettings?.heightContrast ?: TwoShotHeightContrast.AUTO,
+        wardrobeState = targetSettings?.wardrobeState ?: WardrobeDishevelment.NEAT,
+        povMode = targetSettings?.povMode ?: ShotPovMode.NONE
     )
+    val targetModelName = withContext(Dispatchers.IO) {
+        runCatching { configStore.imageConfigForShot(targetSettings?.profileId.orEmpty()).modelName }.getOrNull()
+    }.orEmpty()
+    val cloudSafetyTier = withContext(Dispatchers.IO) {
+        runCatching { ComicBibleStore(sidecarRootDir).loadBible(project.id)?.cloudSafetyTier }.getOrNull()
+    }
     val proposal = withScriptBilling(project.id) {
         val llmCfg = resolveLlmConfigForProject(project.id)
         rewriter.expandShotToSlowMotionBeats(
             config = llmCfg,
             context = context,
             beatCount = safeCount,
-            customInstruction = customInstruction
-        ) { amount, label ->
-            assertWithinBudget(project.id, amount, label)
-        }.getOrThrow()
+            customInstruction = customInstruction,
+            targetModelName = targetModelName,
+            cloudSafetyTier = cloudSafetyTier,
+            budgetGate = { amount, label ->
+                assertWithinBudget(project.id, amount, label)
+            }
+        ).getOrThrow()
     }
     val inserted = applySlowMotionExpansion(
         shotId = target.id,
@@ -528,3 +568,22 @@ private inline fun <T> runWave8Catching(block: () -> T): Result<T> =
     } catch (t: Throwable) {
         Result.failure(t)
     }
+
+/**
+ * 解析单格改写/慢动作扩镜所需的生图模型名与云端安全档位（用于自然语言生图模型的安全转译）。
+ */
+suspend fun DramaRepository.resolveShotRewriteModelContext(
+    shotId: String
+): Pair<String, WebtoonCloudSafetyTier?> = withContext(Dispatchers.IO) {
+    val cleanId = shotId.trim()
+    if (cleanId.isEmpty()) return@withContext "" to null
+    val shot = dao.getShot(cleanId)?.toDomain() ?: return@withContext "" to null
+    val settings = runCatching { readShotImageSettings(shot) }.getOrNull()
+    val modelName = runCatching {
+        configStore.imageConfigForShot(settings?.profileId.orEmpty()).modelName
+    }.getOrNull().orEmpty()
+    val safetyTier = runCatching {
+        ComicBibleStore(sidecarRootDir).loadBible(shot.projectId)?.cloudSafetyTier
+    }.getOrNull()
+    modelName to safetyTier
+}

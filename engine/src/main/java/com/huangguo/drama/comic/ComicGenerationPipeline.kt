@@ -256,6 +256,9 @@ internal fun fallbackImageCallCostCny(config: ImageModelConfig): Double {
  * 分格级模型覆盖：跨模型家族（如从 gpt-image-2.6-sunburst 切到 agnes-image-2.5-flash）时，
  * 自动剥离 OpenAI 专属参数（quality / outputFormat / inputFidelity），避免跨引擎 HTTP 400 拒收。
  */
+private suspend fun DramaRepository.resolvePanelImageConfig(base: ImageModelConfig, modelOverride: String): ImageModelConfig =
+    runCatching { resolveImageConfigForPanelOverride(modelOverride, base) }.getOrDefault(applyPanelModelOverride(base, modelOverride))
+
 internal fun applyPanelModelOverride(base: ImageModelConfig, modelOverride: String): ImageModelConfig {
     val ov = modelOverride.trim()
     if (ov.isEmpty() || base.providerType != ImageProviderType.OPENAI_COMPAT) return base
@@ -364,7 +367,7 @@ class ComicGenerationPipeline(
                     error.rethrowComicStop()
                     throw BudgetExceededException("无法核实当前生图模型")
                 }
-                val expectedLive = if (panelModelOverride.isBlank()) live else applyPanelModelOverride(live, panelModelOverride)
+                val expectedLive = if (panelModelOverride.isBlank()) live else repository.resolvePanelImageConfig(live, panelModelOverride)
                 if (!expectedLive.sameBillingRoute(config)) throw BudgetExceededException("生图模型已变化，请重新核对模型")
             }
             verifyTarget()
@@ -967,7 +970,7 @@ class ComicGenerationPipeline(
                 characterAppearanceAnchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors))
             val rawBindings = visual.bindings + resolveReferenceBindings(template, characterPortraitMap, sceneReferenceMap,
                 visual.bible, chapter.selectedCharacterNames, referenceContext)
-            val effectiveCandConfigGlobal = config?.let { applyPanelModelOverride(it, template.modelOverride) }
+            val effectiveCandConfigGlobal = config?.let { budgetRepository?.resolvePanelImageConfig(it, template.modelOverride) ?: applyPanelModelOverride(it, template.modelOverride) }
             val bindings = applyPipelineReferenceBudget(rawBindings, bible, effectiveCandConfigGlobal)
             val references = bindings.map { it.path }
             val useLocalAssets = effectiveCandConfigGlobal?.usesLocalAssetUpload() == true
@@ -1207,7 +1210,7 @@ class ComicGenerationPipeline(
             val selectedRatio = localMaskFile?.let {
                 requireNotNull(ComicRegionMaskCompositor.maskSelectionRatio(it)) { "蒙版缺失或损坏，请重新涂抹" }
             } ?: 0f
-            val effectiveRegionConfig = config?.let { applyPanelModelOverride(it, original.modelOverride) }
+            val effectiveRegionConfig = config?.let { budgetRepository?.resolvePanelImageConfig(it, original.modelOverride) ?: applyPanelModelOverride(it, original.modelOverride) }
             val useLocalAssets = effectiveRegionConfig?.usesLocalAssetUpload() == true
             val nativeMaskPotential = (
                 (effectiveRegionConfig?.providerType == ImageProviderType.OPENAI_COMPAT &&
@@ -1441,7 +1444,7 @@ class ComicGenerationPipeline(
                     hasSameSceneToneDep
                 )
             suspend fun render(source: ComicPanel) {
-                val panelModelName = config?.let { applyPanelModelOverride(it, source.modelOverride).modelName }
+                val panelModelName = config?.let { (budgetRepository?.resolvePanelImageConfig(it, source.modelOverride) ?: applyPanelModelOverride(it, source.modelOverride)).modelName }
                     ?: source.modelOverride
                 val panelModelLower = panelModelName.trim().lowercase(Locale.ROOT)
                 val panelSemaphore = if (panelModelLower.contains("sunburst") || panelModelLower.contains("gpt-image")) {
@@ -1524,7 +1527,7 @@ class ComicGenerationPipeline(
                             val visual = bible.referencesFor(liveChapter, seededPending, previousChapter)
                             val rawBindings = visual.bindings + resolveReferenceBindings(seededPending, portraits, scenes,
                                 visual.bible, chapter.selectedCharacterNames, referenceContext)
-                            val effectivePanelConfig = config?.let { applyPanelModelOverride(it, seededPending.modelOverride) }
+                            val effectivePanelConfig = config?.let { budgetRepository?.resolvePanelImageConfig(it, seededPending.modelOverride) ?: applyPanelModelOverride(it, seededPending.modelOverride) }
                             val bindings = applyPipelineReferenceBudget(rawBindings, bible, effectivePanelConfig)
                             val references = bindings.map { it.path }
                             // 非直传路径（图床 URL）同样在半褪/全褪镜头预先裁切角色纯头部肖像再上传，防止全身穿衣照压过提示词。
@@ -1683,7 +1686,7 @@ class ComicGenerationPipeline(
                 baseInput
             }
             val extraDirectorNegative = directorOverlay?.second.orEmpty()
-            val effectiveConfig = config?.let { applyPanelModelOverride(it, panel.modelOverride) }
+            val effectiveConfig = config?.let { budgetRepository?.resolvePanelImageConfig(it, panel.modelOverride) ?: applyPanelModelOverride(it, panel.modelOverride) }
             val requestDigest = withContext(Dispatchers.IO) {
                 comicRequestDigest(projectId, chapter.id, panel.id, chapter.createdAtMs.toString(),
                     original.revision.toString(), original.imagePath.takeIf { File(it).isFile }?.let {
@@ -1825,13 +1828,16 @@ class ComicGenerationPipeline(
         }
         suspend fun harmonizeToneIfEnabled(panel: ComicPanel): ComicPanel {
             if (panel.status != ComicPanelStatus.READY || visual.bible?.harmonizeSameSceneTone != true) return panel
-            val sceneRefPanel = comicStore.current(task).panels
+            val candidates = comicStore.current(task).panels
                 .sortedBy { it.panelIndex }
-                .firstOrNull {
+                .filter {
                     it.panelIndex < panel.panelIndex &&
                         it.hasReadableImage() &&
                         ComicToneHarmonizer.canHarmonizePair(it, panel)
                 }
+            val sceneRefPanel = candidates.getOrNull(
+                ComicToneHarmonizer.selectBestReferencePanelIndex(candidates, fallbackIndex = candidates.lastIndex)
+            )
             val harmonizedFile = sceneRefPanel?.let { ref ->
                 runCatching {
                     withContext(Dispatchers.IO) {
@@ -1881,7 +1887,7 @@ class ComicGenerationPipeline(
                     compositeLayout = com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE,
                     visualPrompt = "$focusText；呼应主图场景：${firstBase.visualPrompt.take(120)}"
                 )
-                val effectiveSecConfig = config?.let { applyPanelModelOverride(it, secInput.modelOverride) }
+                val effectiveSecConfig = config?.let { budgetRepository?.resolvePanelImageConfig(it, secInput.modelOverride) ?: applyPanelModelOverride(it, secInput.modelOverride) }
                 val secAmount = if (effectiveSecConfig == null) 0.15
                 else budgetRepository?.estimateImageCallCostCny(effectiveSecConfig)
                     ?: fallbackImageCallCostCny(effectiveSecConfig)
@@ -3065,9 +3071,10 @@ class ComicGenerationPipeline(
 
         private fun pipelineReferenceLimit(bible: ComicBibleState?, config: ImageModelConfig?): Int {
             val bibleLimit = bible?.effectiveMaxReferenceImages() ?: ComicBibleState.DEFAULT_MAX_REFERENCE_IMAGES
-            return if (config != null && config.providerType != ImageProviderType.LOCAL_KEYFRAME) {
+            val base = if (config != null && config.providerType != ImageProviderType.LOCAL_KEYFRAME) {
                 minOf(bibleLimit, config.effectiveReferenceLimit())
             } else bibleLimit
+            return if (config != null) modelAwareReferenceLimit(base, config.modelName) else base
         }
 
         private fun checkRemoteProvider(config: ImageModelConfig) {

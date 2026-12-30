@@ -12,6 +12,7 @@ import com.huangguo.drama.comic.ComicPublishPreferencesStore
 import com.huangguo.drama.comic.ComicReferenceKind
 import com.huangguo.drama.comic.ComicToneHarmonizer
 import com.huangguo.drama.comic.applyModelAwareReferenceLimit
+import com.huangguo.drama.comic.modelAwareReferenceLimit
 import com.huangguo.drama.comic.applyPanelModelOverride
 import com.huangguo.drama.comic.fallbackImageCallCostCny
 import com.huangguo.drama.comic.primaryDefectCropHint
@@ -787,5 +788,95 @@ class WebtoonDualModelAuditFixesTest {
             isLastChunk = true
         ).joinToString("\n") { it.content.orEmpty() }
         assertTrue("最后一批应启用付费卡点指引", lastMsg.contains("付费卡点") && !midMsg.contains("付费卡点"))
+    }
+
+    @Test
+    fun batch2Integration_slowMotionAndRewritePreserveAllSevenWardrobeAndV2Fields() {
+        val rewriter = com.huangguo.drama.data.remote.SingleShotAiRewriter()
+        val shot = com.huangguo.drama.domain.model.StoryboardShot(
+            id = "s1",
+            projectId = "p",
+            episodeId = "e1",
+            shotIndex = 3,
+            scale = com.huangguo.drama.domain.model.ShotScale.MS,
+            visualPrompt = "她靠在窗边，外衣半褪",
+            dialogue = "别走…",
+            emotionMood = "羞涩",
+            characterIds = listOf("c1")
+        )
+        val ctx = com.huangguo.drama.data.remote.ShotRewriteContext(
+            projectTitle = "t",
+            episodeTitle = "ep1",
+            previousShot = null,
+            currentShot = shot,
+            nextShot = null,
+            characterNotes = "",
+            wardrobeState = WardrobeDishevelment.INNERWEAR_HALF_OFF,
+            microExpression = WebtoonMicroExpression.SWEAT_FLUSHED_BREATH
+        )
+        val raw = """
+            {"visualPrompt":"近距离特写","dialogue":"嗯…","wardrobeState":"FULLY_UNDRESSED_DRAPED",
+             "povMode":"FIRST_PERSON_SUBJECTIVE","actionBeat":"PEAK","eyeLine":"AVERTED_SHY","detailInsertFocus":"HANDS_WRIST_GRIP"}
+        """.trimIndent()
+        val proposal = rewriter.parseRewriteResponse(
+            rawContent = raw,
+            fallbackShot = shot,
+            fallbackContext = ctx,
+            targetModelName = "agnes-image-2.5-flash",
+            cloudSafetyTier = WebtoonCloudSafetyTier.ROMANTIC_TENSION
+        ).getOrThrow()
+        assertEquals(WardrobeDishevelment.FULLY_UNDRESSED_DRAPED, proposal.wardrobeState)
+        assertEquals(WebtoonMicroExpression.SWEAT_FLUSHED_BREATH, proposal.microExpression)
+        assertEquals(DetailInsertFocus.HANDS_WRIST_GRIP, proposal.detailInsertFocus)
+        assertEquals(com.huangguo.drama.data.ShotPovMode.FIRST_PERSON_SUBJECTIVE, proposal.povMode)
+
+        // Trailing lambda binds to budgetGate now (last parameter)
+        val modelCtx = com.huangguo.drama.data.remote.SingleShotAiRewriter.parseSlowMotionExpansionResponse(
+            rawContent = """{"beats":[{"visualPrompt":"v1","wardrobeState":"DISHEVELED_FLUSHED"},{"visualPrompt":"v2","wardrobeState":"HEAVY_TENSION"}],"rationale":"ok"}""",
+            fallbackShot = shot,
+            targetBeatCount = 3,
+            fallbackContext = ctx
+        ).getOrThrow()
+        assertEquals(WardrobeDishevelment.DISHEVELED_FLUSHED, modelCtx.beats[0].wardrobeState)
+        assertEquals(WardrobeDishevelment.HEAVY_TENSION, modelCtx.beats[1].wardrobeState)
+
+        val fallbackSlow = kotlinx.coroutines.runBlocking {
+            rewriter.expandShotToSlowMotionBeats(
+                config = com.huangguo.drama.domain.model.LlmModelConfig(),
+                context = ctx,
+                beatCount = 4
+            ).getOrThrow()
+        }
+        assertTrue(fallbackSlow.beats.isNotEmpty())
+        assertTrue(fallbackSlow.beats.all { it.wardrobeState.ordinal >= WardrobeDishevelment.INNERWEAR_HALF_OFF.ordinal })
+        assertTrue(fallbackSlow.beats.none { it.sfxText == "哈啊…" })
+    }
+
+    @Test
+    fun batch2Integration_chunkSharesSumToTotalAndRespectQuoteBoundaries() {
+        val dialogue = "“第一段很长的对白" + "啊".repeat(250) + "”"
+        val text = (1..12).joinToString("\n\n") { idx ->
+            if (idx % 4 == 0) dialogue else "第${idx}段日常过渡。" + "路边行人匆匆回家，夜色平静。".repeat(45)
+        }
+        val chunks = ComicScriptAdapter.planCommercialLongChapterChunks(text, requestedTotalPanels = 60)
+        assertTrue(chunks.size >= 3)
+        assertEquals(60, chunks.sumOf { it.second })
+        assertTrue(chunks.all { it.second >= 1 })
+
+        assertEquals(4, modelAwareReferenceLimit(10, "agnes-image-2.5-flash"))
+        assertEquals(10, modelAwareReferenceLimit(10, "gpt-image-2.6-sunburst"))
+
+        val cards = listOf(
+            WebtoonRelationshipCard(
+                projectId = "p",
+                characterAName = "林夏",
+                characterBName = "江叙",
+                intimacyStage = RelationshipIntimacyStage.DEEP_ENTANGLEMENT,
+                powerDynamic = RelationshipPowerDynamic.A_DOMINANT
+            )
+        )
+        val directives = formatRelationshipVisualDirectives(cards, listOf("林夏", "江叙"))
+        assertTrue(directives.contains("关系站位(林夏×江叙)"))
+        assertTrue(formatRelationshipVisualDirectives(cards, listOf("林夏")).isEmpty())
     }
 }

@@ -218,9 +218,9 @@ class SingleShotAiRewriter(
         context: ShotRewriteContext,
         preset: ShotRewritePreset,
         customInstruction: String = "",
-        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
         targetModelName: String = "",
-        cloudSafetyTier: WebtoonCloudSafetyTier? = null
+        cloudSafetyTier: WebtoonCloudSafetyTier? = null,
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): Result<ShotRewriteProposal> {
         if (config.apiKey.isBlank() || config.baseUrl.isBlank()) {
             return Result.failure(
@@ -374,9 +374,9 @@ class SingleShotAiRewriter(
         context: ShotRewriteContext,
         beatCount: Int = 4,
         customInstruction: String = "",
-        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
         targetModelName: String = "",
-        cloudSafetyTier: WebtoonCloudSafetyTier? = null
+        cloudSafetyTier: WebtoonCloudSafetyTier? = null,
+        budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null
     ): Result<SlowMotionExpansionProposal> {
         val safeCount = beatCount.coerceIn(3, 5)
         if (config.apiKey.isBlank() || config.baseUrl.isBlank()) {

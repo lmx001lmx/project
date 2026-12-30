@@ -1336,6 +1336,10 @@ class DramaRepository(
         return configStore.getImageConfig()
     }
 
+    suspend fun resolveImageConfigForPanelOverride(modelOverride: String, fallback: ImageModelConfig): ImageModelConfig {
+        return configStore.resolveImageConfigForOverride(modelOverride, fallback)
+    }
+
     suspend fun generateScriptAndStoryboard(
         projectId: String,
         premise: String,

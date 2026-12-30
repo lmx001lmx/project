@@ -891,9 +891,13 @@ internal suspend fun DramaRepository.readDirectorOverlayForComicPanel(
                 add("${localLayout.promptDirective}$focus")
             }
         }
+        val directRel = runCatching {
+            formatRelationshipVisualDirectives(chapter.projectId, panel.characterNames)
+        }.getOrDefault("")
+        val mergedDirectPos = directPos + listOf(directRel).filter { it.isNotBlank() }
         val directNeg = dir?.toAntiReclothingNegative(panel.characterNames).orEmpty()
-        if (directPos.isEmpty() && directNeg.isBlank()) return@withContext null
-        return@withContext directPos.joinToString("；") to directNeg
+        if (mergedDirectPos.isEmpty() && directNeg.isBlank()) return@withContext null
+        return@withContext mergedDirectPos.joinToString("；") to directNeg
     }
     val sceneAnchor = if (shot.sceneId.isNotBlank() && continuityV2Store.hasSnapshot(chapter.projectId)) {
         runCatching {
@@ -934,6 +938,22 @@ internal suspend fun DramaRepository.readDirectorOverlayForComicPanel(
         if (settings.lightingPreset.positiveDirective.isNotBlank()) add(settings.lightingPreset.positiveDirective)
         sceneAnchor?.formatPromptHint()?.takeIf { it.isNotBlank() }?.let(this::add)
         settings.sceneAnchorOverride.trim().takeIf { it.isNotEmpty() }?.let { add("本镜空间锚点覆盖：$it") }
+        val activeCharNames = runCatching {
+            val namesById = dao.getCharacters(chapter.projectId).associate { it.id to it.name }
+            shot.characterIds.mapNotNull { namesById[it] }
+        }.getOrDefault(panel.characterNames)
+        formatRelationshipVisualDirectives(chapter.projectId, activeCharNames)
+            .takeIf { it.isNotBlank() }?.let(this::add)
+        val poseTag = panel.poseTemplateTag.ifBlank { settings.poseTemplateTag }.trim()
+        if (poseTag.isNotBlank() || settings.twoShotStaging != TwoShotStaging.NONE) {
+            val templates = runCatching {
+                val scoped = readPoseTemplateList(poseTemplateManifestFile(chapter.projectId))
+                if (scoped.isNotEmpty()) scoped else listWebtoonPoseTemplates(chapter.projectId)
+            }.getOrDefault(emptyList())
+            findMatchingPoseTemplate(settings.copy(poseTemplateTag = poseTag), templates)
+                ?.formatCloudPoseDirective()
+                ?.takeIf { it.isNotBlank() }?.let(this::add)
+        }
     }
     val negatives = buildList {
         if (settings.negativePreset.negativeTerms.isNotBlank()) add(settings.negativePreset.negativeTerms)

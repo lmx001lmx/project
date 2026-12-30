@@ -20,6 +20,7 @@ import com.huangguo.drama.data.dismissRelationshipProposal
 import com.huangguo.drama.data.expandShotToSlowMotionBeats
 import com.huangguo.drama.data.formatRelationshipCardsForPrompt
 import com.huangguo.drama.data.getProjectWebtoonScriptState
+import com.huangguo.drama.data.resolveShotRewriteModelContext
 import com.huangguo.drama.data.loadCharacterContinuityProfiles
 import com.huangguo.drama.data.loadSceneSpatialAnchors
 import com.huangguo.drama.data.saveCharacterContinuityProfile
@@ -51,6 +52,13 @@ import com.huangguo.drama.domain.model.WebtoonActionBeat
 import com.huangguo.drama.domain.model.WebtoonCompositeLayout
 import com.huangguo.drama.domain.model.WebtoonEyeLine
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
+import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
+import com.huangguo.drama.data.WebtoonMicroExpression
+import com.huangguo.drama.data.DetailInsertFocus
+import com.huangguo.drama.data.TwoShotSpatialAnchor
+import com.huangguo.drama.data.TwoShotHeightContrast
+import com.huangguo.drama.data.WardrobeDishevelment
+import com.huangguo.drama.data.ShotPovMode
 import com.huangguo.drama.data.quickUpdateShotWebtoonPreview
 import com.huangguo.drama.data.saveShotAsWebtoonPoseTemplate
 import com.huangguo.drama.data.selectChapterLightingPreset
@@ -415,6 +423,7 @@ fun Wave8StudioModalHost(
         val sceneAnchorState = remember(project.id, targetShot.id) { mutableStateOf("") }
         val shotSettingsState = remember(project.id, targetShot.id) { mutableStateOf<ShotImageSettings?>(null) }
         val tensionArcGuidanceState = remember(project.id, targetShot.id) { mutableStateOf("") }
+        val rewriteModelContext = remember(project.id, targetShot.id) { mutableStateOf("" to null as WebtoonCloudSafetyTier?) }
         LaunchedEffect(project.id, targetShot.id) {
             val scriptState = runCatching { repo.getProjectWebtoonScriptState(project.id) }.getOrNull()
             relationshipContextState.value = scriptState?.relationships?.let {
@@ -440,6 +449,9 @@ fun Wave8StudioModalHost(
                     ?.formatPromptHint()
                     .orEmpty()
             }.getOrDefault("")
+            rewriteModelContext.value = runCatching {
+                repo.resolveShotRewriteModelContext(targetShot.id)
+            }.getOrDefault("" to null)
         }
         val curSettings = shotSettingsState.value
         val rewriteContext = ShotRewriteContext(
@@ -459,7 +471,13 @@ fun Wave8StudioModalHost(
             poseTemplateTag = curSettings?.poseTemplateTag.orEmpty(),
             compositeLayout = curSettings?.compositeLayout ?: WebtoonCompositeLayout.NONE,
             gutterTransition = curSettings?.gutterTransition ?: WebtoonGutterTransition.DEFAULT,
-            tensionArcGuidance = tensionArcGuidanceState.value
+            tensionArcGuidance = tensionArcGuidanceState.value,
+            microExpression = curSettings?.microExpression ?: WebtoonMicroExpression.NONE,
+            detailInsertFocus = curSettings?.detailInsertFocus ?: DetailInsertFocus.NONE,
+            spatialAnchor = curSettings?.spatialAnchor ?: TwoShotSpatialAnchor.AUTO,
+            heightContrast = curSettings?.heightContrast ?: TwoShotHeightContrast.AUTO,
+            wardrobeState = curSettings?.wardrobeState ?: WardrobeDishevelment.NEAT,
+            povMode = curSettings?.povMode ?: ShotPovMode.NONE
         )
         // Dispose the proposal and its generation scope when any source changes.
         androidx.compose.runtime.key(rewriteContext, llmConfig) {
@@ -474,9 +492,17 @@ fun Wave8StudioModalHost(
                 onGenerateProposal = { preset, instruction ->
                     repo.withScriptBilling(project.id) {
                         val resolved = repo.resolveLlmConfigForProject(project.id)
-                        activeRewriter.rewriteShot(resolved, rewriteContext, preset, instruction) { amount, label ->
-                            repo.assertWithinBudget(project.id, amount, label)
-                        }
+                        activeRewriter.rewriteShot(
+                            config = resolved,
+                            context = rewriteContext,
+                            preset = preset,
+                            customInstruction = instruction,
+                            targetModelName = rewriteModelContext.value.first,
+                            cloudSafetyTier = rewriteModelContext.value.second,
+                            budgetGate = { amount, label ->
+                                repo.assertWithinBudget(project.id, amount, label)
+                            }
+                        )
                     }
                 },
                 onApplyProposal = { proposal: ShotRewriteProposal ->
@@ -494,7 +520,8 @@ fun Wave8StudioModalHost(
                                             narration = proposal.narration,
                                             innerMonologue = proposal.innerMonologue,
                                             sfxText = proposal.sfxText,
-                                            extraBubbles = proposal.extraBubbles
+                                            extraBubbles = proposal.extraBubbles,
+                                            proposal = proposal
                                         ).getOrThrow()
                                     }
                                 }

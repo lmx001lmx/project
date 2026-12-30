@@ -283,6 +283,39 @@ class SecureConfigStore(
         }
     }.flowOn(Dispatchers.IO)
 
+    /**
+     * 解析单格 modelOverride（支持直接填模型档案 ID、档案名称或 modelName）。
+     * 若绘图模型库中存在匹配的 IMAGE 档案（例如为 agnes-image-2.5-flash 与 gpt-image-2.6-sunburst 分别配置了异构网关/双 Key），
+     * 则返回该档案完整解析后的生图配置（网关、Key、画质、直传/图床与参考图上限），避免跨中转网关 401/404；
+     * 未命中档案时回退为仅在当前生图配置上替换 modelName（自动剥离跨引擎专属参数）。
+     */
+    suspend fun resolveImageConfigForOverride(modelOverride: String, fallback: ImageModelConfig): ImageModelConfig {
+        val ov = modelOverride.trim()
+        if (ov.isEmpty()) return fallback
+        val slots = agentSlots ?: return applyModelNameOnlyOverride(fallback, ov)
+        slots.awaitBootstrap()
+        val profiles = slots.registryState.value.profiles.filter { it.supportsSlot(AgentModelSlot.IMAGE) }
+        val matched = profiles.singleOrNull { it.id == ov || it.name.trim() == ov }
+            ?: profiles.singleOrNull { it.modelName.trim().equals(ov, ignoreCase = true) && it.modelName.isNotBlank() }
+        if (matched != null) {
+            val resolved = runCatching { slots.resolveShotProfile(matched.id, fallback) }.getOrNull()
+            if (resolved != null && resolved.isReadyForRemote()) return resolved
+        }
+        return applyModelNameOnlyOverride(fallback, ov)
+    }
+
+    private fun applyModelNameOnlyOverride(base: ImageModelConfig, modelOverride: String): ImageModelConfig {
+        val ov = modelOverride.trim()
+        if (ov.isEmpty() || base.providerType != ImageProviderType.OPENAI_COMPAT) return base
+        val next = base.copy(modelName = ov)
+        val leavingGptImage = base.gptImageGeneration() != null && next.gptImageGeneration() == null
+        return if (leavingGptImage) {
+            next.copy(quality = "", outputFormat = "", inputFidelity = "")
+        } else {
+            next
+        }
+    }
+
     internal suspend fun imageConfigForShot(profileId: String): ImageModelConfig {
         if (profileId.isEmpty()) return getImageConfig()
         val slots = checkNotNull(agentSlots) { "绘图模型库未就绪" }
