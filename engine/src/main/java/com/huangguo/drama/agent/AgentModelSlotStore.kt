@@ -880,15 +880,18 @@ class AgentModelSlotStore(
                 costPerCallCny = imageProfile.imageCostPerCallCny?.takeIf { it.isFinite() && it >= 0.0 }
                     ?: existingImg.comfyUi.costPerCallCny
             )
+            val targetModelName = imageProfile.modelName.ifBlank { targetType.defaultModel }
+            val omitGptDefaults = targetType == ImageProviderType.OPENAI_COMPAT &&
+                targetModelName.lowercase().contains("agnes-image")
             existingImg.copy(
                 providerType = targetType,
                 baseUrl = targetBaseUrl,
-                modelName = imageProfile.modelName.ifBlank { targetType.defaultModel },
+                modelName = targetModelName,
                 apiKey = resolvedKey,
                 size = existingImg.sizeForProfile(imageProfile.imageSize, magpie),
-                quality = imageProfile.imageQuality?.trim() ?: existingImg.quality,
-                outputFormat = imageProfile.imageOutputFormat?.trim() ?: existingImg.outputFormat,
-                inputFidelity = imageProfile.imageInputFidelity?.trim() ?: existingImg.inputFidelity,
+                quality = imageProfile.imageQuality?.trim() ?: if (omitGptDefaults) "" else existingImg.quality,
+                outputFormat = imageProfile.imageOutputFormat?.trim() ?: if (omitGptDefaults) "" else existingImg.outputFormat,
+                inputFidelity = imageProfile.imageInputFidelity?.trim() ?: if (omitGptDefaults) "" else existingImg.inputFidelity,
                 magpieMode = magpie,
                 useImageArray = targetType == ImageProviderType.OPENAI_COMPAT && !directUpload && imageArray,
                 useEditsDirectUpload = targetType == ImageProviderType.OPENAI_COMPAT && directUpload,

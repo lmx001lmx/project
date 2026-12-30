@@ -116,6 +116,45 @@ data class ComicPanelQualityReport(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val rubricScores: Map<String, Int> = emptyMap()
 )
 
+fun ComicPanelQualityReport.primaryDefectCropHint(): String {
+    val box = defectBoxes.firstOrNull {
+        it.x.isFinite() && it.y.isFinite() && it.width.isFinite() && it.height.isFinite() &&
+            it.x < 1f && it.y < 1f && it.width > 0f && it.height > 0f
+    } ?: return ""
+    val x = box.x.coerceIn(0f, 1f)
+    val y = box.y.coerceIn(0f, 1f)
+    val w = box.width.coerceIn(0f, 1f - x)
+    val h = box.height.coerceIn(0f, 1f - y)
+    if (w <= 0f || h <= 0f) return ""
+    val cx = (x + w / 2f).coerceIn(0f, 1f)
+    val cy = (y + h / 2f).coerceIn(0f, 1f)
+    val horiz = when {
+        cx < 0.35f -> "左"
+        cx > 0.65f -> "右"
+        else -> "中"
+    }
+    val vert = when {
+        cy < 0.35f -> "上"
+        cy > 0.65f -> "下"
+        else -> "中"
+    }
+    val region = when {
+        horiz == "中" && vert == "中" -> "中央"
+        horiz == "中" -> "${vert}部"
+        vert == "中" -> "${horiz}侧"
+        else -> "$horiz$vert"
+    }
+    val cleanLabel = box.label.trim()
+    val target = when {
+        cleanLabel.isEmpty() -> "${region}区域"
+        cleanLabel.endsWith("区域") -> "$region/$cleanLabel"
+        else -> "$region/${cleanLabel}区域"
+    }
+    val xPct = (x * 100f).roundToInt().coerceIn(0, 100)
+    val yPct = (y * 100f).roundToInt().coerceIn(0, 100)
+    return "$target (x=${xPct}%, y=${yPct}%)"
+}
+
 @Serializable
 data class ComicChapterQualitySummary(
     val chapterId: String,
@@ -413,6 +452,7 @@ class ComicQualityGate(
                 append("；【专项穿回检查】目标着装已处于褪卸/半褪阶段（$expectedStates），若成图因自主和谐把角色画回完整西装/衬衫/厚外套，必须直接判为不合格并在问题中标注「穿回衣服」。")
             }
             append("重点核查顶通 3 大高频废图：①模型自主和谐导致的「穿回衣服」；②双人贴近时的「肢体穿模/融合/多余肢体/多指畸变」；③底图中误绘的「对白/乱码文字/AI手绘气泡/水印」。同时确保角色外貌一致、画风统一且构图干净。")
+            append("如发现问题，可在 JSON 中可选附加 defect_boxes（归一化 0..1 矩形列表：[{\"label\":\"缺陷位置\",\"x\":0.0,\"y\":0.0,\"width\":0.2,\"height\":0.2}]）与 rubric_scores（0..100 整数分项：anatomy、wardrobe、identity、composition、text_artifact）。")
         }
     }
 

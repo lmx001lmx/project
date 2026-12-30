@@ -132,6 +132,15 @@ internal fun AgentModelProfileEditorDialog(
     var imageSizeText by rememberSaveable(editorId) {
         mutableStateOf(seed?.imageSize.orEmpty())
     }
+    var imageQuality by rememberSaveable(editorId) {
+        mutableStateOf(seed?.imageQuality?.trim()?.takeIf { it.isNotEmpty() })
+    }
+    var imageOutputFormat by rememberSaveable(editorId) {
+        mutableStateOf(seed?.imageOutputFormat?.trim()?.takeIf { it.isNotEmpty() })
+    }
+    var imageInputFidelity by rememberSaveable(editorId) {
+        mutableStateOf(seed?.imageInputFidelity?.trim()?.takeIf { it.isNotEmpty() })
+    }
     var imageMagpieMode by rememberSaveable(editorId) { mutableStateOf(seed?.imageMagpieMode == true) }
     var imageUseEditsDirectUpload by rememberSaveable(editorId) {
         mutableStateOf(imageMagpieMode || seed?.imageUseEditsDirectUpload == true)
@@ -319,6 +328,9 @@ internal fun AgentModelProfileEditorDialog(
                                             imageUseEditsDirectUpload = false
                                             imageUseImageArray = false
                                             imageSizeText = ""
+                                            imageQuality = null
+                                            imageOutputFormat = null
+                                            imageInputFidelity = null
                                             imageMaxReferenceImagesText = ""
                                             imageCostPerCallCnyText = ""
                                             probeResult = null
@@ -771,6 +783,89 @@ internal fun AgentModelProfileEditorDialog(
                                     colors = fieldColors,
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                                if (providerKind == AgentProviderKind.OPENAI_COMPATIBLE) {
+                                    val isSunburstPreset = modelName.trim().equals("gpt-image-2.6-sunburst", ignoreCase = true) &&
+                                        imageQuality.equals("high", ignoreCase = true) &&
+                                        imageOutputFormat.equals("png", ignoreCase = true) &&
+                                        imageInputFidelity.equals("high", ignoreCase = true) &&
+                                        imageSizeText.trim().equals("1024x1536", ignoreCase = true)
+                                    val isFlashPreset = modelName.trim().equals("agnes-image-2.5-flash", ignoreCase = true) &&
+                                        imageQuality == null &&
+                                        imageOutputFormat == null &&
+                                        imageInputFidelity == null &&
+                                        imageSizeText.trim().equals("960x1440", ignoreCase = true)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(HuangguoColors.InsetSurface)
+                                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "双模生图预设（一键填充模型 ID / 分辨率 / 质量参数）",
+                                            color = HuangguoColors.TextSecondary,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            ImageProfileOptionChip(
+                                                label = "Sunburst 预设",
+                                                selected = isSunburstPreset,
+                                                tag = "agentImagePresetSunburst",
+                                                onClick = {
+                                                    modelName = "gpt-image-2.6-sunburst"
+                                                    imageQuality = "high"
+                                                    imageOutputFormat = "png"
+                                                    imageInputFidelity = "high"
+                                                    imageSizeText = "1024x1536"
+                                                }
+                                            )
+                                            ImageProfileOptionChip(
+                                                label = "Flash 预设",
+                                                selected = isFlashPreset,
+                                                tag = "agentImagePresetFlash",
+                                                onClick = {
+                                                    modelName = "agnes-image-2.5-flash"
+                                                    imageQuality = null
+                                                    imageOutputFormat = null
+                                                    imageInputFidelity = null
+                                                    imageSizeText = "960x1440"
+                                                }
+                                            )
+                                        }
+                                        ImageOptionChipRow(
+                                            title = "质量（quality）",
+                                            options = IMAGE_QUALITY_OPTIONS,
+                                            selectedValue = imageQuality,
+                                            tagPrefix = "agentImageQuality",
+                                            onSelect = { imageQuality = it }
+                                        )
+                                        ImageOptionChipRow(
+                                            title = "输出格式（output_format）",
+                                            options = IMAGE_OUTPUT_FORMAT_OPTIONS,
+                                            selectedValue = imageOutputFormat,
+                                            tagPrefix = "agentImageOutputFormat",
+                                            onSelect = { imageOutputFormat = it }
+                                        )
+                                        ImageOptionChipRow(
+                                            title = "参考保真（input_fidelity）",
+                                            options = IMAGE_INPUT_FIDELITY_OPTIONS,
+                                            selectedValue = imageInputFidelity,
+                                            tagPrefix = "agentImageInputFidelity",
+                                            onSelect = { imageInputFidelity = it }
+                                        )
+                                        Text(
+                                            text = "选「默认」时继承全局配置；GPT-Image 推荐 high/png/high，Agnes Flash 建议保持默认",
+                                            color = HuangguoColors.TextMuted,
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                }
                                 OutlinedTextField(
                                     value = imageCostPerCallCnyText,
                                     onValueChange = { imageCostPerCallCnyText = it },
@@ -915,6 +1010,21 @@ internal fun AgentModelProfileEditorDialog(
                                 } else {
                                     seed?.imageSize
                                 },
+                                imageQuality = if (showImageRetryField && providerKind == AgentProviderKind.OPENAI_COMPATIBLE) {
+                                    imageQuality?.trim()?.takeIf { it.isNotEmpty() }
+                                } else {
+                                    seed?.imageQuality
+                                },
+                                imageOutputFormat = if (showImageRetryField && providerKind == AgentProviderKind.OPENAI_COMPATIBLE) {
+                                    imageOutputFormat?.trim()?.takeIf { it.isNotEmpty() }
+                                } else {
+                                    seed?.imageOutputFormat
+                                },
+                                imageInputFidelity = if (showImageRetryField && providerKind == AgentProviderKind.OPENAI_COMPATIBLE) {
+                                    imageInputFidelity?.trim()?.takeIf { it.isNotEmpty() }
+                                } else {
+                                    seed?.imageInputFidelity
+                                },
                                 imageMagpieMode = if (showImageRetryField) {
                                     providerKind == AgentProviderKind.OPENAI_COMPATIBLE && imageMagpieMode
                                 } else seed?.imageMagpieMode == true,
@@ -960,5 +1070,86 @@ internal fun AgentModelProfileEditorDialog(
                 }
             }
         }
+    }
+}
+
+private val IMAGE_QUALITY_OPTIONS: List<Pair<String?, String>> = listOf(
+    null to "默认",
+    "low" to "low",
+    "medium" to "medium",
+    "high" to "high",
+    "auto" to "auto"
+)
+
+private val IMAGE_OUTPUT_FORMAT_OPTIONS: List<Pair<String?, String>> = listOf(
+    null to "默认",
+    "png" to "png",
+    "jpeg" to "jpeg",
+    "webp" to "webp"
+)
+
+private val IMAGE_INPUT_FIDELITY_OPTIONS: List<Pair<String?, String>> = listOf(
+    null to "默认",
+    "low" to "low",
+    "high" to "high"
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ImageOptionChipRow(
+    title: String,
+    options: List<Pair<String?, String>>,
+    selectedValue: String?,
+    tagPrefix: String,
+    onSelect: (String?) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = title,
+            color = HuangguoColors.TextMuted,
+            fontSize = 11.sp
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            options.forEach { (value, label) ->
+                val selected = (selectedValue == null && value == null) ||
+                    (selectedValue != null && value != null && selectedValue.equals(value, ignoreCase = true))
+                ImageProfileOptionChip(
+                    label = label,
+                    selected = selected,
+                    tag = "${tagPrefix}_${value ?: "default"}",
+                    onClick = { onSelect(value) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageProfileOptionChip(
+    label: String,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) HuangguoColors.MangoGold else HuangguoColors.SurfaceCard,
+        border = BorderStroke(
+            1.dp,
+            if (selected) HuangguoColors.MangoGold else HuangguoColors.BorderSubtle
+        ),
+        modifier = Modifier.testTag(tag)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.White else HuangguoColors.TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
     }
 }

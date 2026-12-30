@@ -987,15 +987,18 @@ private fun AgentModelSlotStore.resolveShotProfile(imageProfile: AgentModelProfi
         costPerCallCny = imageProfile.imageCostPerCallCny?.takeIf { it.isFinite() && it >= 0.0 }
             ?: fallback.comfyUi.costPerCallCny
     )
+    val targetModelName = imageProfile.modelName.trim().ifBlank { targetType.defaultModel }
+    val omitGptDefaults = targetType == ImageProviderType.OPENAI_COMPAT &&
+        targetModelName.lowercase().contains("agnes-image")
     return fallback.copy(
         providerType = targetType,
         baseUrl = targetBaseUrl,
-        modelName = imageProfile.modelName.trim().ifBlank { targetType.defaultModel },
+        modelName = targetModelName,
         apiKey = resolvedKey,
         size = fallback.sizeForProfile(imageProfile.imageSize, magpie),
-        quality = imageProfile.imageQuality?.trim() ?: fallback.quality,
-        outputFormat = imageProfile.imageOutputFormat?.trim() ?: fallback.outputFormat,
-        inputFidelity = imageProfile.imageInputFidelity?.trim() ?: fallback.inputFidelity,
+        quality = imageProfile.imageQuality?.trim() ?: if (omitGptDefaults) "" else fallback.quality,
+        outputFormat = imageProfile.imageOutputFormat?.trim() ?: if (omitGptDefaults) "" else fallback.outputFormat,
+        inputFidelity = imageProfile.imageInputFidelity?.trim() ?: if (omitGptDefaults) "" else fallback.inputFidelity,
         magpieMode = magpie,
         useImageArray = targetType == ImageProviderType.OPENAI_COMPAT && !directUpload && imageArray,
         useEditsDirectUpload = targetType == ImageProviderType.OPENAI_COMPAT && directUpload,

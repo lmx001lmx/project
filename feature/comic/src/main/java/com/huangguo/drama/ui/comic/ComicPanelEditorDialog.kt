@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.huangguo.drama.agent.VisionDefectBox
 import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicBubbleAnchor
 import com.huangguo.drama.comic.ComicBubbleType
@@ -467,7 +468,11 @@ fun ComicPanelEditorDialog(
                             Text("确认这张替换图符合描述，转为待检")
                         }
                     }
+                    val recheck = panel.recheckResult
+                    val rubricScores = recheck?.rubricScores.orEmpty()
+                    val defectBoxes = recheck?.defectBoxes.orEmpty()
                     if (panel.qualityStatus != ComicQualityStatus.NOT_CHECKED || panel.failureReason.isNotBlank() ||
+                        rubricScores.isNotEmpty() || defectBoxes.isNotEmpty() ||
                         (panel.status == ComicPanelStatus.READY && !panel.needsRedraw && panel.imagePath.isNotBlank())) {
                         Column(
                             modifier = Modifier
@@ -518,6 +523,64 @@ fun ComicPanelEditorDialog(
                                     fontSize = 11.5.sp,
                                     lineHeight = 16.sp
                                 )
+                            }
+                            if (rubricScores.isNotEmpty()) {
+                                val sortedRubric = rubricScores.entries.sortedWith(
+                                    compareBy<Map.Entry<String, Int>> { it.value }.thenBy { it.key }
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    sortedRubric.forEach { (dimension, score) ->
+                                        val (chipBg, chipInk) = when {
+                                            score < 70 -> HuangguoColors.ErrorSoftBg to HuangguoColors.CrimsonHot
+                                            score < 85 -> HuangguoColors.WarningSoftBg to HuangguoColors.WarningInk
+                                            else -> HuangguoColors.SuccessSoftBg to HuangguoColors.EmeraldDone
+                                        }
+                                        VisionMetaBadge(
+                                            text = "$dimension $score",
+                                            background = chipBg,
+                                            contentColor = chipInk
+                                        )
+                                    }
+                                }
+                            }
+                            if (defectBoxes.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "瑕疵定位（${defectBoxes.size} 处）",
+                                        color = HuangguoColors.TextMuted,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        defectBoxes.forEach { box ->
+                                            VisionMetaBadge(
+                                                text = formatDefectBoxLabel(box),
+                                                background = HuangguoColors.ErrorSoftBg,
+                                                contentColor = HuangguoColors.CrimsonHot
+                                            )
+                                        }
+                                    }
+                                    if (onOpenInpaintOrCandidates != null && panel.imagePath.isNotBlank()) {
+                                        TextButton(
+                                            onClick = { requestSave(PanelPendingAction.OpenInpaint(0)) },
+                                            enabled = !isBusy && !saving,
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "带瑕疵上下文去局部重绘 →",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = HuangguoColors.MangoGold
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             if (onReview != null && (panel.needsVisionReview() ||
                                     panel.qualityStatus == ComicQualityStatus.NOT_CHECKED) &&
@@ -741,6 +804,23 @@ fun ComicPanelEditorDialog(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (trimmedModelOverride.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(HuangguoColors.AccentSoftBg)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = formatModelOverrideBadge(trimmedModelOverride),
+                                        color = HuangguoColors.MangoGold,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                             Icon(
                                 imageVector = if (showMetadataSection) {
                                     Icons.Rounded.KeyboardArrowUp
@@ -844,9 +924,9 @@ fun ComicPanelEditorDialog(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     listOf(
-                                        "" to "跟随全局",
-                                        "gpt-image-2.6-sunburst" to "sunburst 精绘",
-                                        "agnes-image-2.5-flash" to "flash 速出"
+                                        "" to "默认",
+                                        MODEL_OVERRIDE_SUNBURST to "Sunburst",
+                                        MODEL_OVERRIDE_FLASH to "Flash"
                                     ).forEach { (id, label) ->
                                         WarmSelectablePill(
                                             label = label,
@@ -855,6 +935,16 @@ fun ComicPanelEditorDialog(
                                         )
                                     }
                                 }
+                                OutlinedTextField(
+                                    value = modelOverrideDraft,
+                                    onValueChange = { modelOverrideDraft = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    label = { Text("自定义模型 ID（留空跟随全局）") },
+                                    placeholder = { Text("例如 $MODEL_OVERRIDE_SUNBURST") },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = warmPaperFieldColors()
+                                )
 
                                 Text(
                                     text = "格间转场留白带（条漫预演与导出）",
@@ -1255,6 +1345,52 @@ fun ComicPanelEditorDialog(
                     Text(text = "继续编辑", color = HuangguoColors.TextSecondary)
                 }
             }
+        )
+    }
+}
+
+private const val MODEL_OVERRIDE_SUNBURST = "gpt-image-2.6-sunburst"
+private const val MODEL_OVERRIDE_FLASH = "agnes-image-2.5-flash"
+
+private fun formatModelOverrideBadge(raw: String): String = when (raw) {
+    MODEL_OVERRIDE_SUNBURST -> "Sunburst"
+    MODEL_OVERRIDE_FLASH -> "Flash"
+    else -> if (raw.length > 16) "${raw.take(16)}…" else raw
+}
+
+private fun formatDefectBoxLabel(box: VisionDefectBox): String {
+    val label = box.label.trim().ifBlank { "瑕疵" }
+    val rawX = box.x.takeIf { it.isFinite() } ?: 0f
+    val rawY = box.y.takeIf { it.isFinite() } ?: 0f
+    val rawW = box.width.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+    val rawH = box.height.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+    val normalized = rawX <= 1.01f && rawY <= 1.01f && rawW <= 1.01f && rawH <= 1.01f
+    val scale = if (normalized) 100f else 1f
+    val cx = ((rawX + rawW / 2f) * scale).toInt().coerceIn(0, 100)
+    val cy = ((rawY + rawH / 2f) * scale).toInt().coerceIn(0, 100)
+    return "瑕疵框: $label ($cx%,$cy%)"
+}
+
+@Composable
+private fun VisionMetaBadge(
+    text: String,
+    background: Color,
+    contentColor: Color
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(background)
+            .border(1.dp, contentColor.copy(alpha = 0.25f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = text,
+            color = contentColor,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

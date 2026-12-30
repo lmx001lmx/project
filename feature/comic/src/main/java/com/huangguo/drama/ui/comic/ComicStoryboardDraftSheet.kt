@@ -67,21 +67,26 @@ import com.huangguo.drama.comic.ComicPanelAspect
 import com.huangguo.drama.comic.ComicPanelStatus
 import com.huangguo.drama.comic.ComicSourceMap
 import com.huangguo.drama.comic.ComicSpeechBubble
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private val storyboardAspectChoices = listOf(
-    ComicPanelAspect.WIDE_16_9,
-    ComicPanelAspect.ULTRAWIDE_21_9,
-    ComicPanelAspect.PORTRAIT_4_5,
-    ComicPanelAspect.TALL_9_16,
-    ComicPanelAspect.TALL_1_2,
-    ComicPanelAspect.TALL_9_21,
-    ComicPanelAspect.PORTRAIT_2_3,
-    ComicPanelAspect.PORTRAIT_3_4
-)
+private const val STORYBOARD_MODEL_SUNBURST = "gpt-image-2.6-sunburst"
+private const val STORYBOARD_MODEL_FLASH = "agnes-image-2.5-flash"
+
+private fun storyboardModelOverrideBadge(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    return when (trimmed) {
+        STORYBOARD_MODEL_SUNBURST -> "Sunburst"
+        STORYBOARD_MODEL_FLASH -> "Flash"
+        else -> if (trimmed.length > 14) "${trimmed.take(14)}…" else trimmed
+    }
+}
+
+private val storyboardAspectChoices = ComicPanelAspect.entries.toList()
 
 private data class StoryboardPanelStatus(
     val label: String,
@@ -134,6 +139,8 @@ fun ComicStoryboardDraftSheet(
     val modifiedCount = orderedPanels.count { it.needsRedraw }
     val readyCount = orderedPanels.count { !it.needsRedraw && it.status == ComicPanelStatus.READY }
     val pendingCount = orderedPanels.count { !it.needsRedraw && it.status != ComicPanelStatus.READY }
+    val sunburstCount = orderedPanels.count { it.modelOverride.trim() == STORYBOARD_MODEL_SUNBURST }
+    val flashCount = orderedPanels.count { it.modelOverride.trim() == STORYBOARD_MODEL_FLASH }
 
     var editingPanel by remember(chapter.id, chapter.createdAtMs) { mutableStateOf<ComicPanel?>(null) }
     // Keyed by the edited panel so a retry keeps the failure visible, while cancel/reopen clears it.
@@ -144,12 +151,14 @@ fun ComicStoryboardDraftSheet(
     var promptDraft by remember { mutableStateOf("") }
     var aspectDraft by remember { mutableStateOf(ComicPanelAspect.WIDE_16_9) }
     var cameraDraft by remember { mutableStateOf("") }
+    var modelOverrideDraft by remember { mutableStateOf("") }
     fun startEditing(panel: ComicPanel) {
         if (editingPanel != null || submission.busy) return
         editingPanel = panel
         promptDraft = panel.visualPrompt
         aspectDraft = panel.aspect
         cameraDraft = panel.cameraAngle
+        modelOverrideDraft = panel.modelOverride
     }
     var sourcePanel by remember(chapter.id, chapter.createdAtMs, chapter.contentVersion) { mutableStateOf<ComicPanel?>(null) }
     // 拆格/合并会改变分格结构并触发重绘，先二次确认再派发，避免误触直接改动。
@@ -296,6 +305,22 @@ fun ComicStoryboardDraftSheet(
                                 ink = HuangguoColors.EmeraldDone,
                                 background = HuangguoColors.SuccessSoftBg
                             )
+                            if (sunburstCount > 0) {
+                                StoryboardCountChip(
+                                    label = "Sunburst",
+                                    count = sunburstCount,
+                                    ink = HuangguoColors.MangoGold,
+                                    background = HuangguoColors.AccentSoftBg
+                                )
+                            }
+                            if (flashCount > 0) {
+                                StoryboardCountChip(
+                                    label = "Flash",
+                                    count = flashCount,
+                                    ink = HuangguoColors.SkyProcessing,
+                                    background = HuangguoColors.InsetSurface
+                                )
+                            }
                         }
                     }
                     IconButton(onClick = onDismiss, enabled = !saving) {
@@ -384,9 +409,9 @@ fun ComicStoryboardDraftSheet(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
                                         Text(
                                             text = "第 ${idx + 1} 格",
@@ -394,15 +419,61 @@ fun ComicStoryboardDraftSheet(
                                             fontSize = 13.5.sp,
                                             fontWeight = FontWeight.Bold
                                         )
-                                        Text(
-                                            text = "${panel.aspect.ratioLabel} · ${panel.cameraAngle.ifBlank { "中景" }}",
-                                            modifier = Modifier.weight(1f),
-                                            color = HuangguoColors.TextSecondary,
-                                            fontSize = 11.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        storyboardModelOverrideBadge(panel.modelOverride)?.let { modelBadge ->
+                                            val isSunburst = panel.modelOverride.trim() == STORYBOARD_MODEL_SUNBURST
+                                            StoryboardStatusPill(
+                                                label = modelBadge,
+                                                ink = if (isSunburst) HuangguoColors.MangoGold else HuangguoColors.SkyProcessing,
+                                                background = if (isSunburst) HuangguoColors.AccentSoftBg else HuangguoColors.InsetSurface
+                                            )
+                                        }
+                                        panel.gutterTransition?.takeIf { it != WebtoonGutterTransition.DEFAULT }?.let { trans ->
+                                            StoryboardStatusPill(
+                                                label = trans.shortBadge.ifBlank { trans.label },
+                                                ink = HuangguoColors.TextSecondary,
+                                                background = HuangguoColors.SandContainer
+                                            )
+                                        }
                                     }
+                                    Text(
+                                        text = "${panel.aspect.ratioLabel} · ${panel.cameraAngle.ifBlank { "中景" }}",
+                                        color = HuangguoColors.TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onMovePanelUp(panel.id) },
+                                    enabled = idx > 0 && !actionsLocked,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowUp,
+                                        contentDescription = "上移",
+                                        tint = if (idx > 0 && !actionsLocked) {
+                                            HuangguoColors.TextSecondary
+                                        } else {
+                                            HuangguoColors.TextMuted.copy(alpha = 0.35f)
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onMovePanelDown(panel.id) },
+                                    enabled = idx < orderedPanels.lastIndex && !actionsLocked,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "下移",
+                                        tint = if (idx < orderedPanels.lastIndex && !actionsLocked) {
+                                            HuangguoColors.TextSecondary
+                                        } else {
+                                            HuangguoColors.TextMuted.copy(alpha = 0.35f)
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                                 StoryboardStatusPill(
                                     label = status.label,
@@ -511,6 +582,30 @@ fun ComicStoryboardDraftSheet(
                                         }
                                     }
                                 }
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "单格生图模型（双模型分层）",
+                                        color = HuangguoColors.TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        listOf(
+                                            "" to "默认",
+                                            STORYBOARD_MODEL_SUNBURST to "Sunburst",
+                                            STORYBOARD_MODEL_FLASH to "Flash"
+                                        ).forEach { (id, label) ->
+                                            WarmSelectablePill(
+                                                label = label,
+                                                selected = modelOverrideDraft.trim() == id,
+                                                onClick = { if (!saving) modelOverrideDraft = id }
+                                            )
+                                        }
+                                    }
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -537,7 +632,8 @@ fun ComicStoryboardDraftSheet(
                                             val draft = expected.copy(
                                                 visualPrompt = promptDraft.trim().ifBlank { expected.visualPrompt },
                                                 cameraAngle = cameraDraft.trim().ifBlank { expected.cameraAngle },
-                                                aspect = aspectDraft
+                                                aspect = aspectDraft,
+                                                modelOverride = modelOverrideDraft.trim()
                                             )
                                             scope.launch {
                                                 try {

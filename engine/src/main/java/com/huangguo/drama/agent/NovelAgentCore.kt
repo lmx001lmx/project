@@ -60,7 +60,8 @@ class NovelAgentCore(
     initialSession: AgentSessionState? = null,
     private val skillCatalogProvider: (() -> String)? = null,
     private val contextCompactor: ((List<AgentChatMessage>, String) -> List<AgentChatMessage>)? = null,
-    private val budgetRepository: DramaRepository? = null
+    private val budgetRepository: DramaRepository? = null,
+    private val autoCompactThresholdChars: Int = 0
 ) {
     private class PauseRequestedException : CancellationException("用户手动暂停了导演 Agent")
 
@@ -119,6 +120,12 @@ class NovelAgentCore(
 
     private val _streamingAssistantText = MutableStateFlow("")
     val streamingAssistantText: StateFlow<String> = _streamingAssistantText.asStateFlow()
+
+    private val _sessionTokenUsage = MutableStateFlow(AgentTokenUsage())
+    val sessionTokenUsage: StateFlow<AgentTokenUsage> = _sessionTokenUsage.asStateFlow()
+
+    private val _lastTurnTokenUsage = MutableStateFlow<AgentTokenUsage?>(null)
+    val lastTurnTokenUsage: StateFlow<AgentTokenUsage?> = _lastTurnTokenUsage.asStateFlow()
 
     // 仅由本次审批恢复的循环持有，完成、暂停、异常或进入下一个审批时自动失效。
     private class ApprovalGrant(
@@ -560,6 +567,8 @@ class NovelAgentCore(
             pendingMessageQueue.clear()
             _queuedMessageCount.value = 0
             _streamingAssistantText.value = ""
+            _sessionTokenUsage.value = AgentTokenUsage()
+            _lastTurnTokenUsage.value = null
             _sessionState.update { state.copy(approvalPolicy = modelSlotStore.approvalPolicyState.value) }
         }
     }
@@ -590,21 +599,10 @@ class NovelAgentCore(
             }
             val contextHint = current.projectTitle.ifBlank { current.sessionId }
             val requestMessages = requestContextMessages(current)
-            val compacted = try {
-                contextCompactor?.invoke(requestMessages, contextHint)
-                    ?: AgentContextCompactor.compact(
-                        messages = requestMessages,
-                        projectTitle = contextHint,
-                        config = CompactionConfig(
-                            maxTotalChars = modelSlotStore.resolveProfile(AgentModelSlot.DIRECTOR)
-                                ?.manualCompactionMaxChars?.takeIf { it > 0 } ?: CompactionConfig().maxTotalChars
-                        )
-                    ).messages
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                return@withLock false
-            }
+            val targetMaxChars = modelSlotStore.resolveProfile(AgentModelSlot.DIRECTOR)
+                ?.manualCompactionMaxChars?.takeIf { it > 0 } ?: CompactionConfig().maxTotalChars
+            val compacted = compactMessages(requestMessages, contextHint, targetMaxChars)
+                ?: return@withLock false
             if (compacted.isEmpty() || compacted == requestMessages) {
                 return@withLock false
             }
@@ -618,6 +616,56 @@ class NovelAgentCore(
             }
             true
         }
+    }
+
+    private fun compactMessages(
+        requestMessages: List<AgentChatMessage>,
+        contextHint: String,
+        targetMaxChars: Int
+    ): List<AgentChatMessage>? {
+        return try {
+            contextCompactor?.invoke(requestMessages, contextHint)
+                ?: AgentContextCompactor.compact(
+                    messages = requestMessages,
+                    projectTitle = contextHint,
+                    config = CompactionConfig(maxTotalChars = targetMaxChars)
+                ).messages
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private suspend fun maybeAutoCompactForGeneration(
+        runGen: Long,
+        snapshot: AgentSessionState
+    ): AgentSessionState {
+        val threshold = autoCompactThresholdChars
+        if (threshold <= 0 || snapshot.messages.isEmpty() || snapshot.pendingApproval != null) return snapshot
+        if (snapshot.messages.any { msg -> msg.toolInvocations.any { it.status == ToolCallStatus.WAITING_APPROVAL } }) {
+            return snapshot
+        }
+        val requestMessages = requestContextMessages(snapshot)
+        if (AgentContextCompactor.estimateChars(requestMessages) <= threshold) return snapshot
+        val contextHint = snapshot.projectTitle.ifBlank { snapshot.sessionId }
+        val compacted = compactMessages(requestMessages, contextHint, threshold) ?: return snapshot
+        if (compacted.isEmpty() || compacted == requestMessages) return snapshot
+        val updated = updateAndPersistForGeneration(runGen) { state ->
+            if (state.sessionId != snapshot.sessionId || state.messages != snapshot.messages) {
+                state
+            } else {
+                state.copy(
+                    compactedContext = AgentContextView(state.sessionId, state.messages.toList(), compacted),
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
+        }
+        return updated.copy(
+            projectTitle = snapshot.projectTitle,
+            projectAspectRatio = snapshot.projectAspectRatio,
+            approvalPolicy = snapshot.approvalPolicy
+        )
     }
 
     suspend fun sessionHistory(query: String): List<AgentSessionSummary> =
@@ -786,7 +834,9 @@ class NovelAgentCore(
                                 approvalPolicy = modelSlotStore.approvalPolicyState.value
                             )
                             val resumed = resume?.takeIf { iteration == 0 }
-                            val llmMessages = if (resumed == null) buildLlmConversation(snapshot) else emptyList()
+                            val effectiveSnapshot = if (resumed == null) maybeAutoCompactForGeneration(runGen, snapshot) else snapshot
+                            if (!isGenerationActive(runGen)) return@launch
+                            val llmMessages = if (resumed == null) buildLlmConversation(effectiveSnapshot) else emptyList()
                             updateStatusOnlyForGeneration(runGen, "总控导演正在规划第 ${iteration + 1} 步...")
 
                             val repo = budgetRepository
@@ -853,6 +903,15 @@ class NovelAgentCore(
                                 val backoffMs = minOf(2_000L, 250L * (1L shl (consecutiveFailures - 1).coerceAtMost(4)))
                                 delay(backoffMs)
                                 continue
+                            }
+
+                            if (resumed == null) {
+                                turnResult.usage?.let { turnUsage ->
+                                    if (isGenerationActive(runGen)) {
+                                        _lastTurnTokenUsage.value = turnUsage
+                                        _sessionTokenUsage.update { it + turnUsage }
+                                    }
+                                }
                             }
 
                             if (resumed == null && repo != null) {

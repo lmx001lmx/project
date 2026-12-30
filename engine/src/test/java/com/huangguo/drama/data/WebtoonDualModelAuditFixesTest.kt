@@ -2,14 +2,16 @@ package com.huangguo.drama.data
 
 import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.AgentProviderKind
+import com.huangguo.drama.agent.AgentTokenUsage
 import com.huangguo.drama.agent.NovelAgentClient
+import com.huangguo.drama.agent.VisionDefectBox
 import com.huangguo.drama.comic.ComicBookPublishConfig
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicExportFormat
-import com.huangguo.drama.comic.ComicPanelQualityReport
 import com.huangguo.drama.comic.ComicPublishPreferencesStore
 import com.huangguo.drama.comic.applyPanelModelOverride
 import com.huangguo.drama.comic.fallbackImageCallCostCny
+import com.huangguo.drama.comic.primaryDefectCropHint
 import com.huangguo.drama.comic.ComicBubbleAnchor
 import com.huangguo.drama.comic.ComicBubblePlacementZone
 import com.huangguo.drama.comic.ComicBubbleType
@@ -596,5 +598,54 @@ class WebtoonDualModelAuditFixesTest {
         assertEquals("high", roundTripped.imageQuality)
         assertEquals("webp", roundTripped.imageOutputFormat)
         assertEquals("high", roundTripped.imageInputFidelity)
+    }
+
+    @Test
+    fun tokenUsageDefectCropHintAndKoreanProofreader_workAsExpected() {
+        val summed = AgentTokenUsage(promptTokens = Int.MAX_VALUE - 5, completionTokens = -3, totalTokens = 100, reasoningTokens = 12) +
+            AgentTokenUsage(promptTokens = 20, completionTokens = 10, totalTokens = 30, reasoningTokens = 8)
+        assertEquals(Int.MAX_VALUE, summed.promptTokens)
+        assertEquals(10, summed.completionTokens)
+        assertEquals(130, summed.totalTokens)
+        assertEquals(20, summed.reasoningTokens)
+
+        val emptyReport = ComicPanelQualityReport(panelId = "p0", panelIndex = 0, passed = false, score = 50, summary = "x")
+        assertEquals("", emptyReport.primaryDefectCropHint())
+        val boxReport = emptyReport.copy(
+            defectBoxes = listOf(
+                VisionDefectBox(label = "bad", x = Float.NaN, y = 0.2f, width = 0.2f, height = 0.2f),
+                VisionDefectBox(label = "zero", x = 0.1f, y = 0.1f, width = 0f, height = 0.2f),
+                VisionDefectBox(label = "右手", x = 0.6f, y = 0.7f, width = 0.3f, height = 0.2f)
+            )
+        )
+        assertEquals("右下/右手区域 (x=60%, y=70%)", boxReport.primaryDefectCropHint())
+        val dedupReport = emptyReport.copy(defectBoxes = listOf(VisionDefectBox(label = "手部区域", x = 0.05f, y = 0.05f, width = 0.2f, height = 0.2f)))
+        assertEquals("左上/手部区域 (x=5%, y=5%)", dedupReport.primaryDefectCropHint())
+
+        val characters = listOf(
+            CharacterAsset(id = "c1", projectId = "p", name = "서연"),
+            CharacterAsset(id = "c2", projectId = "p", name = "도현")
+        )
+        val koEp1 = Episode(id = "e1", projectId = "p", episodeNumber = 1, title = "1화")
+        val koShots = listOf(
+            StoryboardShot(id = "s1", episodeId = "e1", projectId = "p", shotIndex = 1, visualPrompt = "v", dialogue = "서연：오빠, 왜 그래?"),
+            StoryboardShot(id = "s2", episodeId = "e1", projectId = "p", shotIndex = 2, visualPrompt = "v", dialogue = "서연：대표님, 죄송합니다."),
+            StoryboardShot(id = "s3", episodeId = "e1", projectId = "p", shotIndex = 3, visualPrompt = "v", dialogue = "서연：자기 전에 전화해. [신음]"),
+            StoryboardShot(id = "s4", episodeId = "e1", projectId = "p", shotIndex = 4, visualPrompt = "v", dialogue = "서연：이건 정말 내가 그동안 누구에게도 말하지 못했던 아주 긴 비밀이야 정말로"),
+            StoryboardShot(id = "s5", episodeId = "e1", projectId = "p", shotIndex = 5, visualPrompt = "v", dialogue = "서연：이건 정말 내가 그동안 말하지 못했던 비밀이었어"),
+            StoryboardShot(id = "s6", episodeId = "e1", projectId = "p", shotIndex = 6, visualPrompt = "v", dialogue = "서연：这是一段明显超过二十五个汉字限制的中文长气泡测试句子")
+        )
+        val koIssues = DialogueProofreader.proofreadChapter(
+            episode = koEp1,
+            shots = koShots,
+            characters = characters,
+            characterProfiles = emptyMap(),
+            resolvedByShotIndex = emptyMap()
+        ).flatMap { it.issues }
+        assertTrue("应检出韩文称谓/敬语回退: $koIssues", koIssues.any { it.kind == "KO_HONORIFIC_REGRESSION" })
+        assertTrue("应检出韩文括号音效提示: $koIssues", koIssues.any { it.kind == "KO_BRACKETED_SFX_NOTE" && it.shotIndex == 3 })
+        assertTrue("纯韩语超 36 字应报 LONG_BUBBLE: $koIssues", koIssues.any { it.kind == "LONG_BUBBLE" && it.shotIndex == 4 })
+        assertTrue("纯韩语 26..36 字不应误报 LONG_BUBBLE: $koIssues", koIssues.none { it.kind == "LONG_BUBBLE" && it.shotIndex == 5 })
+        assertTrue("纯中文超长气泡仍应报 LONG_BUBBLE: $koIssues", koIssues.any { it.kind == "LONG_BUBBLE" && it.shotIndex == 6 })
     }
 }

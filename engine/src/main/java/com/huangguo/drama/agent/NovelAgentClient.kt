@@ -1044,6 +1044,7 @@ class NovelAgentClient(
         val toolCallAcc = LinkedHashMap<Int, OpenAiToolCallAccumulator>()
         var sawAnyEvent = false
         var currentEvent = ""
+        var usage: AgentTokenUsage? = null
 
         BoundedSseReader(stream).use { reader ->
             while (true) {
@@ -1072,6 +1073,7 @@ class NovelAgentClient(
                 }
                 if (root == null) continue
                 sawAnyEvent = true
+                parseOpenAiUsage(root["usage"])?.let { usage = it }
                 val firstChoice = root["choices"].asJsonArrayOrNull()?.firstOrNull()?.asJsonObjectOrNull() ?: continue
                 firstChoice["finish_reason"].asStringOrNull()?.takeIf { it.isNotBlank() }?.let {
                     finishReason = it
@@ -1133,7 +1135,8 @@ class NovelAgentClient(
             reasoningContent = reasoning,
             toolCalls = toolCalls,
             nativeReplay = replay,
-            finishReason = if (hasRefusal) "refusal" else finishReason
+            finishReason = if (hasRefusal) "refusal" else finishReason,
+            usage = usage
         )
     }
 
@@ -1146,6 +1149,7 @@ class NovelAgentClient(
         var finishReason = ""
         var sawAnyEvent = false
         var currentEvent = ""
+        var usage: AgentTokenUsage? = null
 
         BoundedSseReader(stream).use { reader ->
             while (true) {
@@ -1175,6 +1179,9 @@ class NovelAgentClient(
                 if (root == null) continue
                 sawAnyEvent = true
                 when (root["type"].asStringOrNull()?.lowercase(Locale.ROOT)) {
+                    "message_start" -> {
+                        usage = parseAnthropicUsage(root["message"].asJsonObjectOrNull()?.get("usage"), usage)
+                    }
                     "message_stop" -> break
                     "content_block_start" -> {
                         val idx = (root["index"] as? JsonPrimitive)?.intOrNull ?: blocks.size
@@ -1235,6 +1242,7 @@ class NovelAgentClient(
                     "message_delta" -> {
                         root["delta"].asJsonObjectOrNull()?.get("stop_reason").asStringOrNull()
                             ?.takeIf { it.isNotBlank() }?.let { finishReason = it }
+                        usage = parseAnthropicUsage(root["usage"], usage)
                     }
                 }
             }
@@ -1299,7 +1307,8 @@ class NovelAgentClient(
             reasoningContent = thinkingParts.joinToString("\n"),
             toolCalls = toolCalls,
             nativeReplay = AgentNativeReplay(AgentProviderKind.ANTHROPIC, contentBlocks),
-            finishReason = finishReason
+            finishReason = finishReason,
+            usage = usage
         )
     }
 
@@ -1309,6 +1318,7 @@ class NovelAgentClient(
         val parts = mutableListOf<JsonObject>()
         var finishReason = ""
         var currentEvent = ""
+        var usage: AgentTokenUsage? = null
         val text = StringBuilder()
         val thinking = StringBuilder()
         BoundedSseReader(stream).use { reader ->
@@ -1324,6 +1334,7 @@ class NovelAgentClient(
                 val root = json.parseToJsonElement(data) as? JsonObject
                     ?: throw IOException("Gemini SSE 数据帧无效")
                 extractSseErrorDetail(currentEvent, data, root)?.let { throw IOException(it) }
+                parseGeminiUsage(root["usageMetadata"])?.let { usage = it }
                 val candidate = (root["candidates"] as? JsonArray)?.firstOrNull() as? JsonObject ?: continue
                 (candidate["finishReason"] as? JsonPrimitive)?.contentOrNull?.let { finishReason = it }
                 val content = candidate["content"] as? JsonObject
@@ -1344,7 +1355,7 @@ class NovelAgentClient(
                     put("finishReason", finishReason)
                 })
             })
-        }.toString()).copy(content = text.toString(), reasoningContent = thinking.toString())
+        }.toString()).copy(content = text.toString(), reasoningContent = thinking.toString(), usage = usage)
     }
 
     // Gemini fileData requires a provider file URI. Fetch HTTP images separately without model headers.
@@ -1529,12 +1540,14 @@ class NovelAgentClient(
             val replay = (messageObj["reasoning_content"] as? JsonPrimitive)?.takeIf {
                 it.isString && toolCalls.isNotEmpty()
             }?.let { AgentNativeReplay(AgentProviderKind.OPENAI_COMPATIBLE, listOf(buildJsonObject { put("reasoning_content", it) })) }
+            val usage = parseOpenAiUsage(root["usage"])
             AgentLlmTurnResult(
                 content = content,
                 reasoningContent = reasoningContent,
                 toolCalls = toolCalls,
                 nativeReplay = replay,
-                finishReason = if (messageObj["refusal"].asStringOrNull().isNullOrBlank()) finishReason else "refusal"
+                finishReason = if (messageObj["refusal"].asStringOrNull().isNullOrBlank()) finishReason else "refusal",
+                usage = usage
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -1587,12 +1600,14 @@ class NovelAgentClient(
                 }
             }
 
+            val usage = parseAnthropicUsage(root["usage"])
             AgentLlmTurnResult(
                 content = textParts.joinToString("\n"),
                 reasoningContent = thinkingParts.joinToString("\n"),
                 toolCalls = toolCalls,
                 nativeReplay = AgentNativeReplay(AgentProviderKind.ANTHROPIC, contentBlocks.filterIsInstance<JsonObject>()),
-                finishReason = finishReason
+                finishReason = finishReason,
+                usage = usage
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -1661,12 +1676,14 @@ class NovelAgentClient(
                 }
             }
 
+            val usage = parseGeminiUsage(root["usageMetadata"])
             AgentLlmTurnResult(
                 content = textParts.joinToString("\n"),
                 reasoningContent = thoughtParts.joinToString("\n"),
                 toolCalls = toolCalls,
                 nativeReplay = AgentNativeReplay(AgentProviderKind.GEMINI, parts.filterIsInstance<JsonObject>()),
-                finishReason = finishReason
+                finishReason = finishReason,
+                usage = usage
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -2123,6 +2140,63 @@ class NovelAgentClient(
         }
     }
 
+    private fun parseOpenAiUsage(element: JsonElement?): AgentTokenUsage? {
+        val obj = element.asJsonObjectOrNull() ?: return null
+        val prompt = obj["prompt_tokens"].asNonNegativeIntOrNull()
+        val completion = obj["completion_tokens"].asNonNegativeIntOrNull()
+        val total = obj["total_tokens"].asNonNegativeIntOrNull()
+        val reasoning = obj["completion_tokens_details"].asJsonObjectOrNull()
+            ?.get("reasoning_tokens").asNonNegativeIntOrNull()
+        if (prompt == null && completion == null && total == null && reasoning == null) return null
+        val safePrompt = prompt ?: 0
+        val safeCompletion = completion ?: 0
+        val safeTotal = total ?: (safePrompt.toLong() + safeCompletion.toLong())
+            .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return AgentTokenUsage(
+            promptTokens = safePrompt,
+            completionTokens = safeCompletion,
+            totalTokens = safeTotal,
+            reasoningTokens = reasoning ?: 0
+        )
+    }
+
+    private fun parseAnthropicUsage(element: JsonElement?, previous: AgentTokenUsage? = null): AgentTokenUsage? {
+        val obj = element.asJsonObjectOrNull() ?: return previous
+        val input = obj["input_tokens"].asNonNegativeIntOrNull()
+        val output = obj["output_tokens"].asNonNegativeIntOrNull()
+        if (input == null && output == null) return previous
+        val safePrompt = input?.takeIf { it > 0 } ?: previous?.promptTokens ?: input ?: 0
+        val safeCompletion = output ?: previous?.completionTokens ?: 0
+        val safeTotal = (safePrompt.toLong() + safeCompletion.toLong())
+            .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return AgentTokenUsage(
+            promptTokens = safePrompt,
+            completionTokens = safeCompletion,
+            totalTokens = safeTotal,
+            reasoningTokens = 0
+        )
+    }
+
+    private fun parseGeminiUsage(element: JsonElement?): AgentTokenUsage? {
+        val obj = element.asJsonObjectOrNull() ?: return null
+        val prompt = obj["promptTokenCount"].asNonNegativeIntOrNull()
+        val candidates = obj["candidatesTokenCount"].asNonNegativeIntOrNull()
+        val total = obj["totalTokenCount"].asNonNegativeIntOrNull()
+        val thoughts = obj["thoughtsTokenCount"].asNonNegativeIntOrNull()
+        if (prompt == null && candidates == null && total == null && thoughts == null) return null
+        val safePrompt = prompt ?: 0
+        val safeCompletion = candidates ?: 0
+        val safeReasoning = thoughts ?: 0
+        val safeTotal = total ?: (safePrompt.toLong() + safeCompletion.toLong() + safeReasoning.toLong())
+            .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return AgentTokenUsage(
+            promptTokens = safePrompt,
+            completionTokens = safeCompletion,
+            totalTokens = safeTotal,
+            reasoningTokens = safeReasoning
+        )
+    }
+
     private fun JsonElement?.asJsonObjectOrNull(): JsonObject? = this as? JsonObject
 
     private fun JsonElement?.asJsonArrayOrNull(): JsonArray? = this as? JsonArray
@@ -2130,6 +2204,9 @@ class NovelAgentClient(
     private fun JsonElement?.asStringOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
 
     private fun JsonElement?.asBooleanOrNull(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
+
+    private fun JsonElement?.asNonNegativeIntOrNull(): Int? =
+        (this as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it >= 0 }
 
     companion object {
         private val visionSlots = Semaphore(2)

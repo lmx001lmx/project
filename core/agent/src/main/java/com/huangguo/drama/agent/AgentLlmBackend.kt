@@ -25,12 +25,32 @@ data class AgentLlmMessage(
     val nativeReplay: AgentNativeReplay? = null
 )
 
+@Serializable
+data class AgentTokenUsage(
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val totalTokens: Int = 0,
+    val reasoningTokens: Int = 0
+) {
+    operator fun plus(other: AgentTokenUsage): AgentTokenUsage = AgentTokenUsage(
+        promptTokens = (promptTokens.coerceAtLeast(0).toLong() + other.promptTokens.coerceAtLeast(0).toLong())
+            .coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+        completionTokens = (completionTokens.coerceAtLeast(0).toLong() + other.completionTokens.coerceAtLeast(0).toLong())
+            .coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+        totalTokens = (totalTokens.coerceAtLeast(0).toLong() + other.totalTokens.coerceAtLeast(0).toLong())
+            .coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+        reasoningTokens = (reasoningTokens.coerceAtLeast(0).toLong() + other.reasoningTokens.coerceAtLeast(0).toLong())
+            .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    )
+}
+
 data class AgentLlmTurnResult(
     val content: String,
     val reasoningContent: String = "",
     val toolCalls: List<AgentLlmToolCall> = emptyList(),
     val finishReason: String = "",
-    val nativeReplay: AgentNativeReplay? = null
+    val nativeReplay: AgentNativeReplay? = null,
+    val usage: AgentTokenUsage? = null
 )
 
 @Serializable

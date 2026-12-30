@@ -16,7 +16,7 @@ data class DialogueLintIssue(
     val speakerId: String,
     val speakerName: String,
     val dialogueLine: String,
-    val kind: String, // VOICE_CARD_VIOLATION / ADDRESS_MISMATCH
+    val kind: String, // VOICE_CARD_VIOLATION / ADDRESS_MISMATCH / KO_HONORIFIC_REGRESSION / KO_BRACKETED_SFX_NOTE
     val message: String,
     val severity: DialogueLintSeverity
 )
@@ -36,7 +36,9 @@ data class EpisodeContinuityCarryover(
     val honorificByPair: Map<String, String> = emptyMap(),
     val intimatePairs: Set<String> = emptySet(),
     val physicalTraces: Set<String> = emptySet(),
-    val physicalTracesByCharacter: Map<String, Set<String>> = emptyMap()
+    val physicalTracesByCharacter: Map<String, Set<String>> = emptyMap(),
+    val koSpeechLevelByPair: Map<String, String> = emptyMap(),
+    val koAddressByPair: Map<String, String> = emptyMap()
 )
 
 /**
@@ -55,6 +57,56 @@ object DialogueProofreader {
     private val PHYSICAL_TRACE_TERMS = listOf("湿发", "汗湿", "红痕", "吻痕", "指印", "衣衫凌乱", "衣领敞开", "领口微散", "发丝凌乱", "眼眶泛红", "伤痕", "渗血")
     private val TRACE_RESET_CUE_REGEX = Regex("""吹干|擦干|洗净|换上|换好|整理好|扣好|上药|包扎|次日|第二天|几天后|数日后|清晨|翌日""")
     private val MONOLOGUE_IN_NARRATION_REGEX = Regex("""我觉得|我心想|我忍不住|我竟然|凭什么|难道我|为什么我""")
+    private val HANGUL_REGEX = Regex("""[\uAC00-\uD7AF]""")
+    private val CJK_REGEX = Regex("""[\u4e00-\u9fa5]""")
+    private val KO_CLAUSE_SPLIT_REGEX = Regex("""[.!?…。？！~\n]+""")
+    private val KO_BRACKET_STRIP_REGEX = Regex("""[\(\[（【][^)\]）】]*[\)\]）】]""")
+    private val KO_POLITE_SUFFIXES = listOf(
+        "습니다", "습니까", "시겠어요", "시겠습니까", "시죠", "으세요", "세요", "주세요",
+        "드릴게요", "드릴까요", "드려요", "겠어요", "겠네요", "겠군요", "겠습니까", "겠죠",
+        "어요", "아요", "여요", "해요", "돼요", "예요", "이에요", "거예요", "거든요", "잖아요",
+        "네요", "군요", "나요", "인가요", "은가요", "는가요", "던가요",
+        "뭐요", "왜요", "아니요", "그래요", "맞아요", "알아요", "몰라요", "좋아요", "싫어요",
+        "됐어요", "있어요", "없어요", "가요", "와요", "봐요", "줘요", "둬요", "서요", "켜요",
+        "쳐요", "져요", "녀요", "려요", "며요", "이죠", "죠"
+    )
+    private val KO_CASUAL_SUFFIXES = listOf(
+        "잖아", "거든", "거야", "건데", "냐고", "다고", "라고", "자고",
+        "지 마", "지마", "가자", "하자", "보자", "먹자", "자자", "놀자",
+        "겠어", "겠냐", "겠지", "었어", "았어", "였어", "했어", "됐어",
+        "갔어", "왔어", "봤어", "줬어", "났어", "있어", "없어", "싫어", "좋아",
+        "괜찮아", "맞아", "몰라", "알아", "미안해", "사랑해", "고마워", "싫은데",
+        "아닌데", "뭐야", "누구야", "어디야", "아니야", "진짜야", "그래",
+        "그만해", "말해", "잘해", "못해", "안 해", "가라", "와라", "봐라", "해라",
+        "오라", "마라", "먹어라", "들어라", "앉아라", "일어나라",
+        "기다려", "멈춰", "비켜", "닥쳐", "꺼져", "놓아", "먹어", "마셔", "냐"
+    )
+    private val KO_CASUAL_HAE_NOUN_EXCLUSIONS = setOf(
+        "오해", "피해", "손해", "이해", "방해", "올해", "동해", "서해", "남해", "기해"
+    )
+    private val KO_CASUAL_YA_NOUN_EXCLUSIONS = setOf(
+        "심야", "분야", "시야", "황야", "광야"
+    )
+    private val KO_CASUAL_NI_REGEX = Regex("""(?:했|왔|갔|봤|됐|었|았|겠|있|없)니$""")
+    private val KO_FORMAL_TITLE_REGEX = Regex(
+        """(대표님|사장님|회장님|이사님|부장님|팀장님|과장님|실장님|선배님|선배|교수님|선생님)(?=$|[\s,，.。!！?？…~·"”'’은는이가을를에게께도와과야의])"""
+    )
+    private val KO_INTIMATE_TITLE_REGEX = Regex(
+        """(?:^|[\s,，.。!！?？…~·"“'‘])(오빠야|오빠|여보|자기야|자기(?!\s*(?:전[에이]?|자신|소개|관리|계발|개발|방어|주장|중심|반성|성찰|합리화|만족|희생|보호|애|력|장)))(?=$|[\s,，.。!！?？…~·"”'’])|우리\s*(자기|오빠|여보)"""
+    )
+    private val KO_BRACKETED_SFX_REGEX = Regex(
+        """[\(\[（【]\s*(?:한숨|신음(?:\s*소리)?|웃음|실소|미소|피식|울음|흐느낌|훌쩍|비명|탄식|헐떡(?:임|거림)?|숨소리|거친\s*숨|가쁜\s*숨|키스|쪽|두근(?:거림)?|심장|침묵|정적|속삭임|기침|꿀꺽|효과음|하아|하악|후우|흐읍|읍|흑|크흑)\s*[\)\]）】]"""
+    )
+    private val KO_MIXED_BRACKETED_NOTE_REGEX = Regex(
+        """[\(\[（【]\s*[\uAC00-\uD7AF][\uAC00-\uD7AF\s·,.!?]{0,16}\s*[\)\]）】]"""
+    )
+    private val KO_TRAILING_PUNCT_CHARS = charArrayOf(
+        '.', '!', '?', '…', '。', '？', '！', '~', '～', ' ', '\t', '—', '-', '·',
+        '"', '\'', '”', '’', '」', '』', ')', '）', ']', '】', '♥', '♡', 'ㅋ', 'ㅎ'
+    )
+    private const val KO_JONG_RIEUL = 8
+    private const val KO_JONG_BIEUP = 17
+    private const val KO_MAX_WEBTOON_BUBBLE_CHARS = 36
 
     const val DEFAULT_MAX_WEBTOON_BUBBLE_CHARS = 25
 
@@ -202,6 +254,8 @@ object DialogueProofreader {
         val honorificByPair = priorCarryover?.honorificByPair?.toMutableMap() ?: mutableMapOf()
         val addressTierByPair = mutableMapOf<String, String>() // "FORMAL:<term>" or "INTIMATE:<term>"
         val sawIntimateByPair = priorCarryover?.intimatePairs?.toMutableSet() ?: mutableSetOf()
+        val koSpeechLevelByPair = priorCarryover?.koSpeechLevelByPair?.toMutableMap() ?: mutableMapOf()
+        val koAddressByPair = priorCarryover?.koAddressByPair?.toMutableMap() ?: mutableMapOf()
         val carriedTracesByChar: Map<String, Set<String>> =
             if (priorCarryover?.physicalTracesByCharacter?.isNotEmpty() == true) {
                 priorCarryover.physicalTracesByCharacter
@@ -392,7 +446,103 @@ object DialogueProofreader {
                     }
                 }
 
-                if (maxBubbleChars > 0 && speechText.length > maxBubbleChars) {
+                // 2c) 韩漫 Toptoon 敬语层级（존댓말 ↔ 반말）、称谓回退（오빠/여보/자기 → 대표님/사장님/선배）与未译括号拟声词
+                val hasHangul = HANGUL_REGEX.containsMatchIn(speechText)
+                val hasCjk = CJK_REGEX.containsMatchIn(speechText)
+                if (hasHangul) {
+                    val unquotedKo = QUOTED_SEGMENT_REGEX.replace(speechText, "")
+                    if (speakerId.isNotEmpty() && HANGUL_REGEX.containsMatchIn(unquotedKo)) {
+                        val partnerIds = shot.characterIds.filter { it != speakerId && it in charById }
+                        val targetIdForPair = partnerIds.singleOrNull() ?: partnerIds.firstOrNull { pid ->
+                            val tName = charById[pid]?.name?.trim().orEmpty()
+                            tName.length >= 2 && unquotedKo.contains(tName)
+                        }
+                        if (targetIdForPair != null) {
+                            val pairKey = "$speakerId->$targetIdForPair"
+                            val targetName = charById[targetIdForPair]?.name.orEmpty().ifBlank { "对方" }
+                            val observedLevel = detectKoreanSpeechLevel(unquotedKo)
+                            if (observedLevel != null) {
+                                val prevLevel = koSpeechLevelByPair[pairKey]
+                                if (prevLevel != null && prevLevel != observedLevel) {
+                                    val prevLabel = if (prevLevel == "POLITE") "존댓말(敬语)" else "반말(半语)"
+                                    val obsLabel = if (observedLevel == "POLITE") "존댓말(敬语)" else "반말(半语)"
+                                    issues += DialogueLintIssue(
+                                        episodeId = episode.id,
+                                        episodeNumber = episode.episodeNumber,
+                                        shotIndex = shot.shotIndex,
+                                        speakerId = speakerId,
+                                        speakerName = speakerName,
+                                        dialogueLine = speechText,
+                                        kind = "KO_HONORIFIC_REGRESSION",
+                                        message = "对「$targetName」的韩语敬语层级由「$prevLabel」切换为「$obsLabel」（如非刻意切换半语/敬语请核对）",
+                                        severity = DialogueLintSeverity.WARNING
+                                    )
+                                } else {
+                                    koSpeechLevelByPair[pairKey] = observedLevel
+                                }
+                            }
+                            val observedKoAddress = detectKoreanAddress(unquotedKo)
+                            if (observedKoAddress != null) {
+                                val prevKoAddress = koAddressByPair[pairKey]
+                                val prevTier = prevKoAddress?.substringBefore(':')
+                                val prevTitle = prevKoAddress?.substringAfter(':').orEmpty()
+                                val obsTier = observedKoAddress.substringBefore(':')
+                                val obsTitle = observedKoAddress.substringAfter(':')
+                                if (prevTier == "INTIMATE" && obsTier == "FORMAL") {
+                                    issues += DialogueLintIssue(
+                                        episodeId = episode.id,
+                                        episodeNumber = episode.episodeNumber,
+                                        shotIndex = shot.shotIndex,
+                                        speakerId = speakerId,
+                                        speakerName = speakerName,
+                                        dialogueLine = speechText,
+                                        kind = "KO_HONORIFIC_REGRESSION",
+                                        message = "对「$targetName」的韩语称谓由亲密称呼「$prevTitle」回退为敬称「$obsTitle」（如非刻意疏离请核对）",
+                                        severity = DialogueLintSeverity.WARNING
+                                    )
+                                } else if (prevTitle == "선배" && obsTitle == "선배님") {
+                                    issues += DialogueLintIssue(
+                                        episodeId = episode.id,
+                                        episodeNumber = episode.episodeNumber,
+                                        shotIndex = shot.shotIndex,
+                                        speakerId = speakerId,
+                                        speakerName = speakerName,
+                                        dialogueLine = speechText,
+                                        kind = "KO_HONORIFIC_REGRESSION",
+                                        message = "对「$targetName」的韩语称谓由「선배」回退为更疏离的「선배님」，请核对关系阶段",
+                                        severity = DialogueLintSeverity.WARNING
+                                    )
+                                } else if (obsTier == "INTIMATE" || prevTier != "INTIMATE") {
+                                    koAddressByPair[pairKey] = observedKoAddress
+                                }
+                            }
+                        }
+                    }
+                    val sfxNote = KO_BRACKETED_SFX_REGEX.find(speechText)?.value
+                        ?: if (hasCjk) KO_MIXED_BRACKETED_NOTE_REGEX.find(speechText)?.value else null
+                    if (sfxNote != null) {
+                        issues += DialogueLintIssue(
+                            episodeId = episode.id,
+                            episodeNumber = episode.episodeNumber,
+                            shotIndex = shot.shotIndex,
+                            speakerId = speakerId,
+                            speakerName = speakerName,
+                            dialogueLine = speechText,
+                            kind = "KO_BRACKETED_SFX_NOTE",
+                            message = "台词气泡含未清理/未翻译的韩语括号音效或舞台提示「$sfxNote」，建议移至 SFX 图层或改用对应气泡样式",
+                            severity = DialogueLintSeverity.WARNING
+                        )
+                    }
+                }
+
+                val isPureKorean = hasHangul && !hasCjk
+                val effectiveMaxBubbleChars = if (isPureKorean && maxBubbleChars == DEFAULT_MAX_WEBTOON_BUBBLE_CHARS) {
+                    maxOf(maxBubbleChars, KO_MAX_WEBTOON_BUBBLE_CHARS)
+                } else {
+                    maxBubbleChars
+                }
+                if (effectiveMaxBubbleChars > 0 && speechText.length > effectiveMaxBubbleChars) {
+                    val unitLabel = if (isPureKorean) "韩语单气泡" else "单气泡"
                     issues += DialogueLintIssue(
                         episodeId = episode.id,
                         episodeNumber = episode.episodeNumber,
@@ -401,7 +551,7 @@ object DialogueProofreader {
                         speakerName = speakerName,
                         dialogueLine = speechText,
                         kind = "LONG_BUBBLE",
-                        message = "单气泡 ${speechText.length} 字（建议 ≤$maxBubbleChars 字），竖屏条漫建议拆成短句或追加气口气泡",
+                        message = "$unitLabel ${speechText.length} 字（建议 ≤$effectiveMaxBubbleChars 字），竖屏条漫建议拆成短句或追加气口气泡",
                         severity = DialogueLintSeverity.WARNING
                     )
                 }
@@ -451,6 +601,8 @@ object DialogueProofreader {
         val charById = characters.associateBy { it.id }
         val honorificByPair = priorCarryover?.honorificByPair?.toMutableMap() ?: mutableMapOf()
         val intimatePairs = priorCarryover?.intimatePairs?.toMutableSet() ?: mutableSetOf()
+        val koSpeechLevelByPair = priorCarryover?.koSpeechLevelByPair?.toMutableMap() ?: mutableMapOf()
+        val koAddressByPair = priorCarryover?.koAddressByPair?.toMutableMap() ?: mutableMapOf()
         val tracesBySubject = mutableMapOf<String, MutableSet<String>>()
         if (priorCarryover?.physicalTracesByCharacter?.isNotEmpty() == true) {
             priorCarryover.physicalTracesByCharacter.forEach { (k, v) ->
@@ -499,6 +651,14 @@ object DialogueProofreader {
                     val hasCasual = CASUAL_YOU_REGEX.containsMatchIn(unquoted)
                     if (hasPolite && !hasCasual) honorificByPair[key] = "您"
                     else if (hasCasual && !hasPolite) honorificByPair[key] = "你"
+                    if (HANGUL_REGEX.containsMatchIn(unquoted)) {
+                        detectKoreanSpeechLevel(unquoted)?.let { koSpeechLevelByPair[key] = it }
+                        detectKoreanAddress(unquoted)?.let { obsAddr ->
+                            if (obsAddr.startsWith("INTIMATE:") || koAddressByPair[key]?.startsWith("INTIMATE:") != true) {
+                                koAddressByPair[key] = obsAddr
+                            }
+                        }
+                    }
                 }
                 for (pid in partnerIds) {
                     val target = charById[pid] ?: continue
@@ -520,7 +680,9 @@ object DialogueProofreader {
             honorificByPair = honorificByPair,
             intimatePairs = intimatePairs,
             physicalTraces = traces,
-            physicalTracesByCharacter = tracesBySubject.mapValues { it.value.toSet() }
+            physicalTracesByCharacter = tracesBySubject.mapValues { it.value.toSet() },
+            koSpeechLevelByPair = koSpeechLevelByPair,
+            koAddressByPair = koAddressByPair
         )
     }
 
@@ -530,6 +692,59 @@ object DialogueProofreader {
             val tag = if (line.issues.isNotEmpty()) " [!]" else ""
             "镜#${line.shotIndex} ${line.speakerName}：${line.text}$tag"
         }
+
+    private fun hasHangulJongseong(ch: Char, jongseongIndex: Int): Boolean =
+        ch in '\uAC00'..'\uD7AF' && (ch.code - 0xAC00) % 28 == jongseongIndex
+
+    private fun detectKoreanSpeechLevel(unquotedText: String): String? {
+        val cleaned = KO_BRACKET_STRIP_REGEX.replace(unquotedText, " ")
+        var sawPolite = false
+        var sawCasual = false
+        for (rawClause in KO_CLAUSE_SPLIT_REGEX.split(cleaned)) {
+            val clause = rawClause.trim().trimEnd(*KO_TRAILING_PUNCT_CHARS)
+            if (clause.isEmpty() || !HANGUL_REGEX.containsMatchIn(clause)) continue
+            val lastToken = clause.substringAfterLast(' ').substringAfterLast(',').substringAfterLast('，')
+            if (lastToken.isEmpty()) continue
+            val isPolite = KO_POLITE_SUFFIXES.any { clause.endsWith(it) } ||
+                (clause.length >= 3 && (clause.endsWith("니다") || clause.endsWith("니까")) &&
+                    hasHangulJongseong(clause[clause.length - 3], KO_JONG_BIEUP)) ||
+                (clause.length >= 3 && (clause.endsWith("까요") || clause.endsWith("게요") || clause.endsWith("래요")) &&
+                    hasHangulJongseong(clause[clause.length - 3], KO_JONG_RIEUL))
+            if (isPolite) {
+                sawPolite = true
+                continue
+            }
+            val isCasual = KO_CASUAL_SUFFIXES.any { clause.endsWith(it) } ||
+                KO_CASUAL_NI_REGEX.containsMatchIn(lastToken) ||
+                (clause.length >= 2 && clause.endsWith("해") && lastToken !in KO_CASUAL_HAE_NOUN_EXCLUSIONS) ||
+                lastToken == "해" ||
+                lastToken == "야" ||
+                (lastToken.length >= 2 && lastToken.endsWith("야") && lastToken !in KO_CASUAL_YA_NOUN_EXCLUSIONS) ||
+                (clause.length >= 2 && (clause.endsWith("까") || clause.endsWith("래")) &&
+                    hasHangulJongseong(clause[clause.length - 2], KO_JONG_RIEUL))
+            if (isCasual) {
+                sawCasual = true
+            }
+        }
+        return when {
+            sawPolite && !sawCasual -> "POLITE"
+            sawCasual && !sawPolite -> "CASUAL"
+            else -> null
+        }
+    }
+
+    private fun detectKoreanAddress(unquotedText: String): String? {
+        val intimateMatch = KO_INTIMATE_TITLE_REGEX.find(unquotedText)
+        if (intimateMatch != null) {
+            val title = intimateMatch.groupValues[1].ifEmpty { intimateMatch.groupValues[2] }
+            if (title.isNotEmpty()) return "INTIMATE:$title"
+        }
+        val formalMatch = KO_FORMAL_TITLE_REGEX.find(unquotedText)
+        if (formalMatch != null) {
+            return "FORMAL:${formalMatch.groupValues[1]}"
+        }
+        return null
+    }
 
     private fun resolveSpeaker(
         speakerLabel: String,

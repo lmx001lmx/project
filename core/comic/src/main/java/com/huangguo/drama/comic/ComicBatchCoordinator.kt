@@ -106,7 +106,11 @@ data class ComicBatchProgress(
     val currentStage: String = "",
     val failedChapterNumbers: List<Int> = emptyList(),
     val completedChapterIds: List<String> = emptyList(),
-    val taskId: String = ""
+    val taskId: String = "",
+    val skippedChapters: Int = 0,
+    val chapterDurationsMs: Map<Int, Long> = emptyMap(),
+    val startedAtMs: Long = 0L,
+    val elapsedMs: Long = 0L
 )
 
 @Serializable
@@ -303,12 +307,16 @@ class ComicBatchCoordinator(
     ): ComicBatchProgress {
         return coroutineScope {
             val job = checkNotNull(coroutineContext[Job])
+            job.ensureActive()
             val taskId = UUID.randomUUID().toString()
+            val startedAtMs = System.currentTimeMillis()
+            val batchStartNs = System.nanoTime()
+            fun elapsedNow(): Long = ((System.nanoTime() - batchStartNs) / 1_000_000L).coerceAtLeast(0L)
             val previous = synchronized(jobLock) {
                 val old = activeJob
                 activeJob = job
                 _progress.value = ComicBatchProgress(isRunning = true, totalChapters = chapters.size,
-                    currentStage = "准备批量生成", taskId = taskId)
+                    currentStage = "准备批量生成", taskId = taskId, startedAtMs = startedAtMs)
                 old
             }
             previous?.cancel(CancellationException("新批量任务已启动"))
@@ -351,6 +359,8 @@ class ComicBatchCoordinator(
                     manifest.chapterGuards(chapters, persistentBatchId, prior != null && prior.metadata?.batchId.isNullOrBlank(), loadChapter)
                 val completed = manifest.completed.filterValues(isChapterComplete).toMutableMap()
                 val failed = mutableListOf<Int>()
+                var skipped = 0
+                val chapterDurationsMs = mutableMapOf<Int, Long>()
                 fun persist() {
                     manifest = manifest.copy(
                         legacyUnversioned = manifest.legacyUnversioned && loadChapter == null,
@@ -374,20 +384,40 @@ class ComicBatchCoordinator(
                 }
                 fun checkpoint() = publish { state ->
                     persist()
-                    state.copy(completedChapters = completed.size, completedChapterIds = completed.toSortedMap().values.toList(),
-                        failedChapterNumbers = failed.toList())
+                    state.copy(
+                        completedChapters = completed.size,
+                        completedChapterIds = completed.toSortedMap().values.toList(),
+                        failedChapterNumbers = failed.toList(),
+                        skippedChapters = skipped,
+                        chapterDurationsMs = chapterDurationsMs.toMap(),
+                        elapsedMs = elapsedNow()
+                    )
                 }
                 checkpoint()
                 chapters.forEachIndexed { index, raw ->
                     currentCoroutineContext().ensureActive()
-                    if (index in completed) return@forEachIndexed
+                    if (index in completed) {
+                        skipped += 1
+                        publish { it.copy(skippedChapters = skipped, elapsedMs = elapsedNow()) }
+                        return@forEachIndexed
+                    }
                     val input = if (manifestFile == null) raw else raw.copy(chapterId = manifest.chapterIds[index])
                     suspend fun stage(message: String) {
-                        publish { it.copy(currentChapterNumber = input.chapterNumber, currentStage = message) }
+                        publish {
+                            it.copy(
+                                currentChapterNumber = input.chapterNumber,
+                                currentStage = message,
+                                failedChapterNumbers = failed.toList(),
+                                skippedChapters = skipped,
+                                chapterDurationsMs = chapterDurationsMs.toMap(),
+                                elapsedMs = elapsedNow()
+                            )
+                        }
                         onStageUpdate?.invoke(input.chapterNumber, message)
                     }
                     val label = input.subEpisodeIndex?.let { "第${input.parentChapterNumber ?: input.chapterNumber}章第${it}话" }
                         ?: "第${input.chapterNumber}章"
+                    val chapterStartNs = System.nanoTime()
                     stage("开始处理$label")
                     try {
                         val guard = guards[input.chapterId]
@@ -409,9 +439,13 @@ class ComicBatchCoordinator(
                         failed += input.chapterNumber
                         stage("${label}失败：${error.message.orEmpty()}")
                     }
+                    chapterDurationsMs[input.chapterNumber] = ((System.nanoTime() - chapterStartNs) / 1_000_000L).coerceAtLeast(0L)
                     checkpoint()
                 }
                 publish { it.copy(isRunning = false, currentChapterNumber = chapters.lastOrNull()?.chapterNumber ?: 0,
+                    skippedChapters = skipped,
+                    chapterDurationsMs = chapterDurationsMs.toMap(),
+                    elapsedMs = elapsedNow(),
                     currentStage = when {
                         chapters.isEmpty() -> "无待生成章节"
                         failed.isEmpty() -> "全部完成"
@@ -420,6 +454,7 @@ class ComicBatchCoordinator(
             } catch (error: Throwable) {
                 synchronized(jobLock) {
                     if (activeJob === job) _progress.value = _progress.value.copy(isRunning = false,
+                        elapsedMs = elapsedNow(),
                         currentStage = if (error is CancellationException) "已取消" else "已停止：${error.message.orEmpty()}")
                 }
                 throw error
