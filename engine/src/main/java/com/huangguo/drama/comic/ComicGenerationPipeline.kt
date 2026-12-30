@@ -1701,7 +1701,7 @@ class ComicGenerationPipeline(
                             redraw -> "COMIC_REDRAW"
                             else -> "COMIC_IMAGE"
                         }, verifyTarget = { comicStore.verifyPanel(task, original) }) {
-                        suspend fun invoke(): Result<File> {
+                        suspend fun invoke(): File {
                             val headCropTemps = mutableListOf<File>()
                             val invokeRefs = if (forceHeadOnlyRef && effectiveConfig?.usesLocalAssetUpload() == false && uploads != null) {
                                 val croppedPaths = withContext(Dispatchers.IO) {
