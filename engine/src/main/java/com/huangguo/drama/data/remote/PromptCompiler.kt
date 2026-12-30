@@ -652,6 +652,8 @@ object PromptCompiler {
 
         if (isShotReverseShot(shot, primaryCharacters)) {
             parts += buildShotReverseShotChineseHint()
+        } else if (isTwoCharacterCloseEyelineLock(shot, primaryCharacters)) {
+            parts += buildTwoCharacterCloseAxisHint()
         }
 
         val turnaroundHint = buildTurnaroundConsistencyHint(
@@ -900,6 +902,8 @@ object PromptCompiler {
 
         if (isShotReverseShot(shot, primaryCharacters)) {
             sections += "【正反打机位轴线】${buildShotReverseShotChineseHint()}"
+        } else if (isTwoCharacterCloseEyelineLock(shot, primaryCharacters)) {
+            sections += "【正反打机位轴线】${buildTwoCharacterCloseAxisHint()}"
         }
 
         val turnaroundHint = buildTurnaroundConsistencyHint(
@@ -1013,14 +1017,18 @@ object PromptCompiler {
     private fun isShotReverseShot(
         shot: StoryboardShot,
         activeCharacters: List<CharacterAsset>
-    ): Boolean = activeCharacters.size >= 2 && (
-        shot.scale == ShotScale.OTS ||
-            shot.scale == ShotScale.CU ||
-            shot.scale == ShotScale.ECU
-        )
+    ): Boolean = activeCharacters.size >= 2 && shot.scale == ShotScale.OTS
+
+    private fun isTwoCharacterCloseEyelineLock(
+        shot: StoryboardShot,
+        activeCharacters: List<CharacterAsset>
+    ): Boolean = activeCharacters.size >= 2 && (shot.scale == ShotScale.CU || shot.scale == ShotScale.ECU)
 
     private fun buildShotReverseShotChineseHint(): String =
         "180°轴线正反打构图：保持视线方向连贯不越轴，前景虚化肩背与后景正脸情绪对比"
+
+    private fun buildTwoCharacterCloseAxisHint(): String =
+        "180°轴线双人近景正反打：保持双方视线互为镜像不越轴，确保对视方向连贯"
 
     private fun resolveActiveCharacters(
         shot: StoryboardShot,

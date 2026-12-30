@@ -96,8 +96,8 @@ class WebtoonDualModelAuditFixesTest {
             genre = DramaGenre.DOMINEERING_CEO,
             visualStyle = "韩漫厚涂"
         )
-        val a = CharacterAsset(id = "c1", projectId = "p1", name = "沈砚", appearancePrompt = "黑发", outfitState = "黑西装")
-        val b = CharacterAsset(id = "c2", projectId = "p1", name = "林晚", appearancePrompt = "长发", outfitState = "白裙")
+        val a = CharacterAsset(id = "c1", projectId = "p1", name = "沈砚", roleTag = "主角", appearancePrompt = "黑发", wardrobePrompt = "黑西装", outfitState = "黑西装")
+        val b = CharacterAsset(id = "c2", projectId = "p1", name = "林晚", roleTag = "主角", appearancePrompt = "长发", wardrobePrompt = "白裙", outfitState = "白裙")
         val shot = StoryboardShot(
             id = "s1",
             episodeId = "e1",
@@ -105,7 +105,8 @@ class WebtoonDualModelAuditFixesTest {
             shotIndex = 1,
             scale = ShotScale.CU,
             characterIds = listOf("c1", "c2"),
-            visualPrompt = "两人近距离对峙"
+            visualPrompt = "两人近距离对峙",
+            dialogue = ""
         )
         val compiled = PromptCompiler.compileKeyframePrompt(
             project = project,
@@ -119,7 +120,7 @@ class WebtoonDualModelAuditFixesTest {
         )
         assertTrue(compiled.contains("纯画面无文字、无水印、无气泡"))
         assertTrue(compiled.contains("转场留白节奏：${WebtoonGutterTransition.FADE_TO_DARK.label}"))
-        assertTrue(compiled.contains("180°轴线正反打构图"))
+        assertTrue(compiled.contains("180°轴线双人近景正反打"))
         assertTrue(compiled.contains(WebtoonActionBeat.CONTACT.promptDirective.take(6)))
         assertTrue(compiled.contains(WebtoonEyeLine.EYE_CONTACT_LOCKED.promptDirective.take(6)))
     }
