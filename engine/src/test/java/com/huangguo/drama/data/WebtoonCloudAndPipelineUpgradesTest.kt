@@ -172,7 +172,7 @@ class WebtoonCloudAndPipelineUpgradesTest {
             cloudSafetyTier = WebtoonCloudSafetyTier.SILHOUETTE_MIST,
             episodeNumber = 3
         )
-        val sys = msgs.first().content
+        val sys = msgs.first().content.orEmpty()
         assertTrue(sys.contains("剪影水雾"))
         assertTrue(sys.contains("跨话亲密度曲线"))
         assertTrue(sys.contains("长话精简输出稳定性"))

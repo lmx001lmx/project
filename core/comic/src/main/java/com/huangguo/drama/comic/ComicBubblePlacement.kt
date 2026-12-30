@@ -96,7 +96,7 @@ object ComicBubblePlacement {
      * 针对韩漫/顶通厚涂柔和肤质的肤色惩罚热力图（兼顾暖光日常与 `DARK_ROOM_RIM` 暗室冷青蓝逆光肤色）：
      * 避免原对比度避让算法误把光滑脸颊、肩颈与胸腹皮肤判为“低细节干净留白区”而贴上气泡。
      */
-    internal fun skinToneMap(pixels: IntArray, w: Int, h: Int): FloatArray {
+    fun skinToneMap(pixels: IntArray, w: Int, h: Int): FloatArray {
         val map = FloatArray(GRID * GRID)
         val counts = IntArray(map.size)
         for (y in 0 until h) for (x in 0 until w) {
