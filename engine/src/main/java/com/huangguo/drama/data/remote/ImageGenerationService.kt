@@ -828,9 +828,9 @@ class ImageGenerationService(
             when (effectiveConfig.providerType) {
                 ImageProviderType.OPENAI_COMPAT -> {
                     val safeNeg = sanitizeNegativeForNaturalLanguageCloud(effectiveConfig.modelName, negativePrompt)
-                    val appendAvoid = (comicStaging || cloudCtx?.compactPromptForNl == true) && safeNeg.isNotBlank()
-                    val avoidReserve = if (appendAvoid) safeNeg.length + 9 else 0
                     val cloudCtxSafe = coroutineContext[CloudImagePanelContext]
+                    val appendAvoid = (comicStaging || cloudCtxSafe?.compactPromptForNl == true) && safeNeg.isNotBlank()
+                    val avoidReserve = if (appendAvoid) safeNeg.length + 9 else 0
                     val shouldCompact = cloudCtxSafe?.compactPromptForNl == true ||
                         (cloudCtxSafe?.compactPromptForNl != false && comicStaging)
                     val compacted = if (shouldCompact) {
