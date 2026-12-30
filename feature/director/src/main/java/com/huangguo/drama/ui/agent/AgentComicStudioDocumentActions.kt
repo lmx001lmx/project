@@ -256,7 +256,19 @@ internal fun AgentComicRuntime.applyBubbleStyleToChapter(bubble: ComicSpeechBubb
     val current = activeComicChapter ?: return
     launchComicTask("同步气泡样式") {
         val updated = withContext(Dispatchers.IO) {
-            store.applyBubbleStyleToChapter(pid, current.id, bubble.fontScale, bubble.verticalTextOverride, bubble.type, current, bubble.caption)
+            store.applyBubbleStyleToChapter(
+                projectId = pid,
+                chapterId = current.id,
+                fontScale = bubble.fontScale,
+                verticalTextOverride = bubble.verticalTextOverride,
+                onlySameType = bubble.type,
+                expectedChapter = current,
+                caption = bubble.caption,
+                updateCaption = bubble.caption != null,
+                captionStyle = bubble.captionStyle,
+                sfxStyle = bubble.sfxStyle,
+                placementZone = bubble.placementZone
+            )
         }
         if (isCurrent() && updated != null) {
             activeComicChapter = updated

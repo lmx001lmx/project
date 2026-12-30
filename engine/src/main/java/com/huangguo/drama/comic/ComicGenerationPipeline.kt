@@ -1500,8 +1500,13 @@ class ComicGenerationPipeline(
                 }
             }
             if (sequential) {
-                // Each predecessor must be published before resolving the next panel, including partial reruns.
-                panels.sortedBy { it.panelIndex }.forEach { render(it) }
+                // Group only panels linked by previous-panel references so independent scenes execute concurrently.
+                val chains = buildDependencyChains(panels)
+                coroutineScope {
+                    chains.map { chain ->
+                        async { chain.forEach { render(it) } }
+                    }.awaitAll()
+                }
             } else coroutineScope {
                 panels.map { source -> async { render(source) } }.awaitAll()
             }
@@ -1590,6 +1595,14 @@ class ComicGenerationPipeline(
                 baseInput
             }
             val extraDirectorNegative = directorOverlay?.second.orEmpty()
+            val effectiveConfig = config?.let { base ->
+                val ov = panel.modelOverride.trim()
+                if (ov.isNotEmpty() && base.providerType == ImageProviderType.OPENAI_COMPAT) {
+                    base.copy(modelName = ov)
+                } else {
+                    base
+                }
+            }
             val requestDigest = withContext(Dispatchers.IO) {
                 comicRequestDigest(projectId, chapter.id, panel.id, chapter.createdAtMs.toString(),
                     original.revision.toString(), original.imagePath.takeIf { File(it).isFile }?.let {
@@ -1604,8 +1617,8 @@ class ComicGenerationPipeline(
                     input.drawnStyle?.styleWeight?.toString().orEmpty(),
                     panel.revision.toString(), panel.seed?.toString(),
                     visual.bible?.cloudSafetyTier?.name.orEmpty(),
-                    referenceRequestKey(referenceDigests, bindings, config),
-                    config?.providerType?.id, config?.modelName, config?.baseUrl, config?.size,
+                    referenceRequestKey(referenceDigests, bindings, effectiveConfig),
+                    effectiveConfig?.providerType?.id, effectiveConfig?.modelName, effectiveConfig?.baseUrl, effectiveConfig?.size,
                     activeRegionEdit?.instruction, activeRegionEdit?.regionSummary,
                     activeRegionEdit?.maskFile?.let { ComicPublishManifest.sha256Hex(it) })
             }
@@ -1630,7 +1643,7 @@ class ComicGenerationPipeline(
             }
             // The configured image service owns POST retries. A fresh call here would also replay
             // successful submissions whose download or local validation failed.
-            val attempts = if (config?.providerType == ImageProviderType.OPENAI_COMPAT) 1
+            val attempts = if (effectiveConfig?.providerType == ImageProviderType.OPENAI_COMPAT) 1
                 else retries.coerceIn(0, 10) + 1
             var paidImageSaved = false
             for (attempt in 1..attempts) {
@@ -1640,9 +1653,9 @@ class ComicGenerationPipeline(
                 val target = File(dir, "${prefix}_${task.id}_${UUID.randomUUID()}.png")
                 try {
                     activeRegionEdit?.report = null
-                    val amount = if (config == null) 0.15 else budgetRepository?.estimateImageCallCostCny(config)
-                        ?: when (config.providerType) {
-                            ImageProviderType.COMFYUI -> config.comfyUi.sanitizedCostPerCallCny()
+                    val amount = if (effectiveConfig == null) 0.15 else budgetRepository?.estimateImageCallCostCny(effectiveConfig)
+                        ?: when (effectiveConfig.providerType) {
+                            ImageProviderType.COMFYUI -> effectiveConfig.comfyUi.sanitizedCostPerCallCny()
                             ImageProviderType.DASHSCOPE_WANX_IMG -> 0.12
                             else -> 0.15
                         }
@@ -1658,8 +1671,8 @@ class ComicGenerationPipeline(
                             }
                         }
                     }
-                    remoteCall(projectId, chapter.id, "IMAGE", config?.modelName ?: "comic",
-                        amount, panel.id, attempt, config,
+                    remoteCall(projectId, chapter.id, "IMAGE", effectiveConfig?.modelName ?: "comic",
+                        amount, panel.id, attempt, effectiveConfig,
                         action = when {
                             activeRegionEdit != null -> "COMIC_INPAINT"
                             redraw -> "COMIC_REDRAW"
@@ -1669,7 +1682,7 @@ class ComicGenerationPipeline(
                             activeRegionEdit, onGenerated = { preserve(it) })
                         val safetyTier = visual.bible?.cloudSafetyTier
                         val routeCtx: kotlin.coroutines.CoroutineContext = listOfNotNull(
-                            config?.let { ComicImageRoute(it) },
+                            effectiveConfig?.let { ComicImageRoute(it) },
                             extraDirectorNegative.takeIf { it.isNotBlank() }?.let { ComicDirectorNegativeElement(it) },
                             safetyTier?.let { ComicCloudSafetyElement(it) }
                         ).fold(kotlin.coroutines.EmptyCoroutineContext as kotlin.coroutines.CoroutineContext) { acc, el -> acc + el }
@@ -1854,8 +1867,9 @@ class ComicGenerationPipeline(
                 originalImageFile = firstFile,
                 maskFile = null,
                 referenceMaskFile = null,
-                instruction = ComicRepair.localizedRegionEditInstruction(first, report),
-                regionSummary = "PD质检局部修补（保留构图与轴线）"
+                // Without a mask file, never use mask-scoped wording ("遮罩区域/遮罩外不动") that confuses cloud edits.
+                instruction = repair,
+                regionSummary = "PD质检整图参考精修（保留构图与轴线）"
             )
         } else {
             null
@@ -1873,11 +1887,7 @@ class ComicGenerationPipeline(
         if (recheck.status == ComicQualityStatus.VISION_ERROR && !original.hasReadableImage()) {
             return result.copy(historyImagePaths = listOf(first.imagePath), failureReason = recheck.summary)
         }
-        return if (recheck.passed) {
-            result.copy(historyImagePaths = listOf(first.imagePath))
-        } else {
-            result.failed(recheck.summary).copy(historyImagePaths = listOf(first.imagePath))
-        }
+        return chooseRepairedOrKeepOriginal(evaluated, report, result, recheck, repair)
     }
 
     /**
@@ -2791,12 +2801,108 @@ class ComicGenerationPipeline(
             targetSubEpisodeIndex = subEpisodeIndex
         )
 
-        /** 按圣经与生图后端上限执行参考图去重、优先级排序与预算裁剪。 */
+        /** 将存在相邻「上一格参考」依赖的分格聚合成链；链内保序串行，链间可并发执行。 */
+        internal fun buildDependencyChains(panels: List<ComicPanel>): List<List<ComicPanel>> {
+            val ordered = panels.sortedBy { it.panelIndex }
+            if (ordered.isEmpty()) return emptyList()
+            val chains = mutableListOf<MutableList<ComicPanel>>()
+            ordered.forEach { panel ->
+                val currentChain = chains.lastOrNull()
+                if (currentChain != null &&
+                    com.huangguo.drama.comic.shouldCarryPreviousPanelReference(currentChain.last(), panel)
+                ) {
+                    currentChain += panel
+                } else {
+                    chains += mutableListOf(panel)
+                }
+            }
+            return chains
+        }
+
+        /** 返修后若分数低于初稿且仍未通过，保留更高分初稿，避免越修越差。 */
+        internal fun chooseRepairedOrKeepOriginal(
+            evaluated: ComicPanel,
+            firstReport: ComicPanelQualityReport,
+            repairedResult: ComicPanel,
+            recheck: ComicPanelQualityReport,
+            repairPrompt: String
+        ): ComicPanel = when {
+            recheck.passed -> repairedResult.copy(historyImagePaths = listOf(evaluated.imagePath))
+            recheck.status != ComicQualityStatus.VISION_ERROR && recheck.score < firstReport.score ->
+                evaluated.copy(
+                    status = ComicPanelStatus.FAILED,
+                    failureReason = "返修后分数下降（${firstReport.score}→${recheck.score}），已保留初稿：${firstReport.summary}",
+                    errorMessage = "返修后分数下降（${firstReport.score}→${recheck.score}），已保留初稿",
+                    repairPrompt = repairPrompt,
+                    historyImagePaths = listOf(repairedResult.imagePath)
+                )
+            else -> repairedResult.copy(
+                status = ComicPanelStatus.FAILED,
+                failureReason = recheck.summary.ifBlank { "漫画质检未通过" },
+                errorMessage = recheck.summary.ifBlank { "漫画质检未通过" },
+                historyImagePaths = listOf(evaluated.imagePath)
+            )
+        }
+
+        /** 为云端多模态双人镜头显式绑定参考图槽位、左右/上下站位与各自着装状态，降低串脸与衣物互串。 */
+        internal fun buildCloudDualCharacterSpatialBinding(
+            panel: ComicPanel,
+            bindings: List<ComicImageBinding>
+        ): String {
+            if (panel.characterNames.size < 2 || bindings.isEmpty()) return ""
+            val dir = panel.director
+            val charA = panel.characterNames[0].trim()
+            val charB = panel.characterNames[1].trim()
+            val swapOrder = dir?.spatialAnchor == "DOMINANT_RIGHT_RECEPTIVE_LEFT" ||
+                (dir?.spatialAnchor == "DOMINANT_LEFT_RECEPTIVE_RIGHT" &&
+                    dir.dominantCharacterName.isNotBlank() &&
+                    dir.dominantCharacterName.equals(charB, ignoreCase = true))
+            val firstName = if (swapOrder) charB else charA
+            val secondName = if (swapOrder) charA else charB
+            val isVertical = dir?.spatialAnchor == "DOMINANT_TOP_RECEPTIVE_BOTTOM" || dir?.twoShotStaging == "OVER_DOMINANT"
+            val posA = if (isVertical) "upper subject" else "left subject"
+            val posB = if (isVertical) "lower subject" else "right subject"
+            fun slotFor(name: String, excludeIdx: Int): Int? {
+                if (name.isEmpty()) return null
+                bindings.forEachIndexed { idx, b ->
+                    if (idx != excludeIdx && b.kind == ComicReferenceKind.CHARACTER &&
+                        (b.subject.equals(name, ignoreCase = true) || b.purpose.contains(name, ignoreCase = true))) {
+                        return idx
+                    }
+                }
+                return null
+            }
+            val idxA = slotFor(firstName, -1)
+            val idxB = slotFor(secondName, idxA ?: -1)
+            fun wardrobeHint(name: String): String {
+                val st = dir?.effectiveWardrobeStateFor(name).orEmpty().ifBlank { dir?.wardrobeState.orEmpty() }
+                return st.takeIf { it.isNotBlank() && it != "NEAT" }?.let { " (wardrobe state: $it)" }.orEmpty()
+            }
+            val parts = buildList {
+                if (idxA != null) add("image ${idxA + 1} -> $posA $firstName${wardrobeHint(firstName)}")
+                if (idxB != null) add("image ${idxB + 1} -> $posB $secondName${wardrobeHint(secondName)}")
+            }
+            if (parts.isEmpty()) return ""
+            return "Spatial identity lock: ${parts.joinToString("; ")}, keep faces, hair colors, and wardrobe states strictly separate"
+        }
+
+        /** 按圣经与生图后端上限执行参考图去重、优先级排序与预算裁剪，并在裁掉场景/道具参考图时记录告警。 */
         internal fun applyPipelineReferenceBudget(
             rawBindings: List<ComicImageBinding>,
             bible: ComicBibleState?,
             config: ImageModelConfig?
-        ): List<ComicImageBinding> = rawBindings.applyReferenceBudget(pipelineReferenceLimit(bible, config)).bindings
+        ): List<ComicImageBinding> {
+            val result = rawBindings.applyReferenceBudget(pipelineReferenceLimit(bible, config))
+            val droppedContext = result.droppedBindings.filter {
+                it.kind == ComicReferenceKind.SCENE || it.kind == ComicReferenceKind.PROP
+            }
+            if (droppedContext.isNotEmpty()) {
+                val labels = droppedContext.joinToString(", ") { "${it.kind.name}:${it.subject.ifBlank { it.path.substringAfterLast('/') }}" }
+                java.util.logging.Logger.getLogger("ComicGenerationPipeline")
+                    .warning("参考图预算上限 ${result.limit} 张，已裁掉场景/道具参考：$labels")
+            }
+            return result.bindings
+        }
 
         private fun pipelineReferenceLimit(bible: ComicBibleState?, config: ImageModelConfig?): Int {
             val bibleLimit = bible?.effectiveMaxReferenceImages() ?: ComicBibleState.DEFAULT_MAX_REFERENCE_IMAGES
@@ -3108,7 +3214,15 @@ class ComicGenerationPipeline(
                         }
                     }
                     // 从未编号的底稿按最终槽位生成一次指令，包含 ComfyUI 本地参考图。
-                    val promptPanel = order?.annotated(resolvedRefs) ?: panel
+                    val basePromptPanel = order?.annotated(resolvedRefs) ?: panel
+                    val dualCloudLock = if (!isComfyUi && effective.providerType == ImageProviderType.OPENAI_COMPAT) {
+                        buildCloudDualCharacterSpatialBinding(basePromptPanel, order?.bindings.orEmpty())
+                    } else ""
+                    val promptPanel = if (dualCloudLock.isNotEmpty()) {
+                        basePromptPanel.copy(visualPrompt = "${basePromptPanel.visualPrompt}. $dualCloudLock")
+                    } else {
+                        basePromptPanel
+                    }
                     val suppressComposite = promptPanel.compositeLayout != null &&
                         promptPanel.compositeLayout != com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE &&
                         promptPanel.secondaryImagePath.isBlank()

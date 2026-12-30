@@ -67,6 +67,7 @@ internal fun sizedForAspect(config: ImageModelConfig, requestedSize: String, pan
     val model = config.modelName.trim().lowercase().replace('.', '-')
     val version = seedream.find(model)?.groupValues?.get(1)
     val generation = config.gptImageGeneration()
+    val isAgnes = model.contains("agnes-image") || model.startsWith("agnes-") || model.contains("/agnes-")
     val tier = if (config.usesMagpie()) when (requestedSize.trim().uppercase()) {
         "1K" -> 1024
         "2K" -> 2048
@@ -81,11 +82,12 @@ internal fun sizedForAspect(config: ImageModelConfig, requestedSize: String, pan
         w > h -> "1536x1024"
         else -> "1024x1536"
     }
-    if (generation == null && version == null && !config.usesMagpie()) return "${w}x$h"
-    val grid = if (generation != null) 16 else 8
-    val edge = if (generation != null) 3840 else 65535
+    if (generation == null && version == null && !isAgnes && !config.usesMagpie()) return "${w}x$h"
+    val usesModernGrid = generation != null || isAgnes
+    val grid = if (usesModernGrid) 16 else 8
+    val edge = if (usesModernGrid) 3840 else 65535
     val min = when {
-        generation != null -> 655360L
+        usesModernGrid -> 655360L
         version == "4-5" || version == "5-0-lite" || version == "5-lite" -> 3686400L
         else -> 921600L
     }
@@ -94,12 +96,12 @@ internal fun sizedForAspect(config: ImageModelConfig, requestedSize: String, pan
         "5-0-pro", "5-0-flash" -> 4624220L
         else -> 8294400L
     }
-    val limit = if (generation != null) 3 else 16
+    val limit = if (usesModernGrid) 3 else 16
     require(maxOf(w, h) <= minOf(w, h) * limit) { "当前模型不支持该宽高比，请选择 1:$limit 到 $limit:1 的尺寸" }
     val area = w.toLong() * h
     val target = requested?.let { it.first.toLong() * it.second }?.takeIf { panelSize == null || it >= min } ?: area
     if (target == area && area in min..max && maxOf(w, h) <= edge &&
-        (generation == null || (w % grid == 0 && h % grid == 0))) return "${w}x$h"
+        (!usesModernGrid || (w % grid == 0 && h % grid == 0))) return "${w}x$h"
     val desired = if (target < min && min == 921600L) 960L * 1280 else target
     return fitSize(w, h, desired.toDouble(), grid, min, max, edge, limit)
 }

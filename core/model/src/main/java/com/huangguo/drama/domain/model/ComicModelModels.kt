@@ -1,5 +1,7 @@
 package com.huangguo.drama.domain.model
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -46,6 +48,7 @@ object ModelTimeout {
     const val REQUEST_SECONDS = 600
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ImageModelConfig(
     val providerType: ImageProviderType = ImageProviderType.LOCAL_KEYFRAME,
@@ -70,7 +73,13 @@ data class ImageModelConfig(
     @kotlinx.serialization.Transient val rpmLimit: Int = 0,
     @kotlinx.serialization.Transient val timeoutSec: Int = ModelTimeout.DEFAULT_SECONDS,
     /** Explicit gateway selection: a LAN IP or route alias cannot identify Magpie reliably. */
-    val magpieMode: Boolean = false
+    val magpieMode: Boolean = false,
+    /** Optional OpenAI-compatible quality hint (e.g. "low", "medium", "high", "auto"); omitted when blank. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val quality: String = "",
+    /** Optional OpenAI-compatible output format (e.g. "png", "jpeg", "webp"); omitted when blank. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val outputFormat: String = "",
+    /** Optional /images/edits input fidelity (e.g. "high", "low" for gpt-image-*); omitted when blank. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val inputFidelity: String = ""
 ) {
     fun usesMagpie(): Boolean = providerType == ImageProviderType.OPENAI_COMPAT && magpieMode
 

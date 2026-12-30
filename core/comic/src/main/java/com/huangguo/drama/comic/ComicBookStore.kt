@@ -3796,7 +3796,7 @@ class ComicBookStore(
             "整话气泡智能避让", invalidate = true)
     }
 
-    /** Feature 09: 将参考气泡的字号与竖排偏好批量同步到全章同类型气泡。 */
+    /** Feature 09: 将参考气泡的字号、竖排偏好及可选描边/音效/落位样式批量同步到全章同类型气泡。 */
     fun applyBubbleStyleToChapter(
         projectId: String,
         chapterId: String,
@@ -3804,7 +3804,11 @@ class ComicBookStore(
         verticalTextOverride: Boolean?,
         onlySameType: ComicBubbleType? = null,
         expectedChapter: ComicChapter? = null,
-        caption: ComicCaption? = null
+        caption: ComicCaption? = null,
+        updateCaption: Boolean = caption != null,
+        captionStyle: ComicCaptionStyle? = null,
+        sfxStyle: ComicSfxStyle? = null,
+        placementZone: ComicBubblePlacementZone? = null
     ): ComicChapter? = lock.withLock {
         val targetFile = chapterJsonFile(projectId, chapterId)
         val existing = readChapterLocked(targetFile) ?: return@withLock null
@@ -3815,7 +3819,14 @@ class ComicBookStore(
             panel.copy(
                 bubbles = panel.bubbles.map { bubble ->
                     if (onlySameType != null && bubble.type != onlySameType) bubble else {
-                        bubble.copy(fontScale = clampedScale, verticalTextOverride = verticalTextOverride, caption = caption)
+                        bubble.copy(
+                            fontScale = clampedScale,
+                            verticalTextOverride = verticalTextOverride,
+                            caption = if (updateCaption) caption else bubble.caption,
+                            captionStyle = captionStyle ?: bubble.captionStyle,
+                            sfxStyle = sfxStyle ?: bubble.sfxStyle,
+                            placementZone = placementZone ?: bubble.placementZone
+                        )
                     }
                 }
             )

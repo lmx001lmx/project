@@ -327,6 +327,7 @@ enum class ComicLightingKey(val label: String) {
     LOW_KEY_SILHOUETTE("暗调剪影")
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ComicTonePostProcess(
     val mode: ComicToneMode = ComicToneMode.NONE,
@@ -337,7 +338,8 @@ data class ComicTonePostProcess(
     val whitePoint: Float = 1.0f,
     val vignetteStrength: Float = 0.0f,
     val bottomFadeDarkness: Float = 0.0f,
-    val grainStrength: Float = 0.0f
+    val grainStrength: Float = 0.0f,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val warmGlowStrength: Float = 0.0f
 ) {
     fun hasEffect(): Boolean = mode != ComicToneMode.NONE ||
         absDiff(contrast, 1f) > 0.005f ||
@@ -345,7 +347,8 @@ data class ComicTonePostProcess(
         whitePoint < 0.995f ||
         vignetteStrength > 0.005f ||
         bottomFadeDarkness > 0.005f ||
-        grainStrength > 0.005f
+        grainStrength > 0.005f ||
+        warmGlowStrength > 0.005f
 
     private fun absDiff(a: Float, b: Float): Float = if (a >= b) a - b else b - a
 
@@ -537,6 +540,8 @@ data class ComicPanel(
     val poseTemplateTag: String = "",
     val director: com.huangguo.drama.domain.model.ComicDirectorSnapshot? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val occlusionRegions: List<ComicOcclusionRegion> = emptyList(),
+    /** Optional per-panel cloud model override (e.g. "agnes-image-2.5-flash" or "gpt-image-2.6-sunburst"). */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val modelOverride: String = "",
     // Request-only: the project lock replaces the built-in style prefix, never the no-text constraint.
     @kotlinx.serialization.Transient val customStyleApplied: Boolean = false
 ) {
@@ -613,7 +618,8 @@ fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel): ComicP
         actionBeat = merge(actionBeat, expected.actionBeat, draft.actionBeat),
         eyeLine = merge(eyeLine, expected.eyeLine, draft.eyeLine),
         poseTemplateTag = merge(poseTemplateTag, expected.poseTemplateTag, draft.poseTemplateTag),
-        director = merge(director, expected.director, draft.director)
+        director = merge(director, expected.director, draft.director),
+        modelOverride = merge(modelOverride, expected.modelOverride, draft.modelOverride)
     )
     return if (merged.visualPrompt != visualPrompt || merged.cameraAngle != cameraAngle ||
         merged.characterNames != characterNames || merged.aspect != aspect ||
@@ -700,7 +706,8 @@ data class ComicChapter(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val shotLinks: Map<String, String> = emptyMap(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val endSnapshot: ComicChapterEndSnapshot? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val tonePostProcess: ComicTonePostProcess? = null,
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val typography: ComicTypographyConfig? = null
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val typography: ComicTypographyConfig? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val hookEnding: String = ""
 ) {
     val rightToLeft: Boolean get() = readingDirection == ComicReadingDirection.RTL
 

@@ -133,38 +133,74 @@ internal fun sanitizeNegativeForNaturalLanguageCloud(modelName: String, negative
     return kept.joinToString(", ")
 }
 
+/** 按商业云端模型差异化分配自然语言提示词预算（sunburst 容量更充裕，flash 更精炼）。 */
+internal fun resolveCloudPromptBudget(modelName: String): Int {
+    val m = modelName.trim().lowercase()
+    return when {
+        m.contains("sunburst") || m.contains("gpt-image") -> 1600
+        m.contains("agnes-image") || m.contains("flash") -> 1050
+        else -> 1200
+    }
+}
+
+private val NL_HARD_LOCK_REF_REGEX = Regex(
+    """第\s*\d+\s*张图用于|image\s*\[?\d+\]?|left\s+subject|right\s+subject|upper\s+subject|lower\s+subject""",
+    RegexOption.IGNORE_CASE
+)
+
 /**
  * 为云端自然语言模型精简超长提示词：
- * 优先保留核心主体、导演机位、褪衣/着装锁、光影与无文字约束，仅按需压缩背景/Story Bible/重复说明段，
- * 避免中英文混排 prompt 被从尾部硬截断导致关键指令丢失。
+ * 优先保留核心主体、参考图槽位映射、褪衣/着装锁、光影/眼神/微表情与无文字约束，仅按需压缩背景/Story Bible/重复说明段；
+ * 支持中英文句号、换行以及超长纯逗号分句切分，避免 ComicArtStyle / 导演长串被整体截断丢失关键指令。
  */
 internal fun compactPromptForNaturalLanguageCloud(
     prompt: String,
     modelName: String,
-    maxChars: Int = 1200,
+    maxChars: Int = resolveCloudPromptBudget(modelName),
     safetyTier: WebtoonCloudSafetyTier? = null
 ): String {
     val safeBase = safetyTier?.sanitizeCloudVisualPrompt(prompt) ?: prompt
-    val normalized = safeBase.replace(Regex("""\s{2,}"""), " ").trim()
-    if (!isNaturalLanguageCloudModel(modelName) || normalized.length <= maxChars) return normalized
-    val segments = normalized.split(Regex("""(?<=[。；;])\s*|\s*\.\s+(?=[A-Za-z\u4e00-\u9fa5])"""))
+    val normalized = safeBase.replace(Regex("""[ \t]{2,}"""), " ").trim()
+    if (!isNaturalLanguageCloudModel(modelName) || normalized.length <= maxChars) {
+        return normalized.replace(Regex("""\s*\n+\s*"""), " ").trim()
+    }
+    val coarseSegments = normalized
+        .split(Regex("""(?<=[。；;])\s*|\n+|\s*\.\s+(?=[A-Za-z\u4e00-\u9fa5【])"""))
         .map { it.trim().trimEnd('。', '；', ';') }
         .filter { it.isNotEmpty() }
-        .distinct()
+    val segments = buildList {
+        for (seg in coarseSegments) {
+            if (seg.length > 220 || (coarseSegments.size == 1 && seg.length > maxChars)) {
+                val sub = seg.split(Regex("""\s*[,，]\s*"""))
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                if (sub.size > 1) addAll(sub) else add(seg)
+            } else {
+                add(seg)
+            }
+        }
+    }.distinct()
     val subjectLead = segments.first()
     val tailSegments = segments.drop(1)
     fun isHardLock(seg: String): Boolean {
         val l = seg.lowercase()
         return l.contains("wardrobe state") || l.contains("严禁画回") ||
-            l.contains("no text") || l.contains("无文字")
+            l.contains("no text") || l.contains("无文字") ||
+            l.contains("no watermark") || l.contains("无水印") ||
+            NL_HARD_LOCK_REF_REGEX.containsMatchIn(seg)
     }
     fun isCritical(seg: String): Boolean {
         val l = seg.lowercase()
         return isHardLock(seg) || l.contains("camera") ||
-            l.contains("rim light") || l.contains("two-shot") ||
-            l.contains("character appearance lock")
+            l.contains("rim light") || l.contains("backlight") ||
+            l.contains("bokeh") || l.contains("逆光") ||
+            l.contains("gaze") || l.contains("眼神") ||
+            l.contains("blush") || l.contains("微表情") ||
+            l.contains("eye contact") || l.contains("two-shot") ||
+            l.contains("character appearance lock") || l.contains("光影") ||
+            l.contains("lighting")
     }
-    val hardLocks = tailSegments.filter(::isHardLock).map { it.take(140) }
+    val hardLocks = tailSegments.filter(::isHardLock).map { it.take(160) }
     val softCritical = tailSegments.filter { isCritical(it) && !isHardLock(it) }.map { it.take(140) }
     val rest = tailSegments.filterNot(::isCritical)
     val budget = maxChars.coerceAtLeast(320)
@@ -176,8 +212,12 @@ internal fun compactPromptForNaturalLanguageCloud(
     selected += clippedLead
     length += clippedLead.length + 2
     for (seg in hardLocks) {
-        selected += seg
-        length += seg.length + 2
+        if (length + seg.length + 2 <= budget || selected.size <= 1 || seg.lowercase().let {
+                it.contains("wardrobe state") || it.contains("no text") || it.contains("严禁画回") || NL_HARD_LOCK_REF_REGEX.containsMatchIn(seg)
+            }) {
+            selected += seg
+            length += seg.length + 2
+        }
     }
     for (seg in softCritical) {
         if (length + seg.length + 2 <= budget) {
@@ -203,11 +243,14 @@ private val HEAD_ONLY_WARDROBE_STATES = setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRE
 fun comicImageSize(ratio: String): String? = when (ratio.trim()) {
     "4:3" -> "1024x768"
     "3:4" -> "768x1024"
+    "4:5" -> "896x1120"
     "2:3" -> "1024x1536"
     "1:1" -> "1024x1024"
     "16:9" -> "1280x720"
     "21:9" -> "1344x576"
     "9:16" -> "720x1280"
+    "1:2" -> "640x1280"
+    "9:21" -> "640x1488"
     else -> null
 }
 
@@ -1422,6 +1465,9 @@ class ImageGenerationService(
                 .addFormDataPart("prompt", prompt)
                 .addFormDataPart("size", config.size.ifBlank { DEFAULT_IMAGE_SIZE })
                 .addFormDataPart("n", "1")
+            config.quality.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("quality", it) }
+            config.outputFormat.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("output_format", it) }
+            config.inputFidelity.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("input_fidelity", it) }
             if (seed != null && !config.usesLocalAssetUpload()) form.addFormDataPart("seed", seed.toString())
             val field = if (paths.size > 1) "image[]" else "image"
             paths.forEachIndexed { index, path ->
@@ -1468,6 +1514,8 @@ class ImageGenerationService(
             put("prompt", prompt)
             put("size", config.size.ifBlank { DEFAULT_IMAGE_SIZE })
             put("n", 1)
+            config.quality.trim().takeIf { it.isNotEmpty() }?.let { put("quality", it) }
+            config.outputFormat.trim().takeIf { it.isNotEmpty() }?.let { put("output_format", it) }
             if (seed != null && !config.usesLocalAssetUpload()) put("seed", seed)
             if (refs.isNotEmpty()) {
                 val images = buildJsonArray { refs.forEach { add(it) } }

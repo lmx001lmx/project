@@ -12,6 +12,7 @@ import com.huangguo.drama.data.remote.ComfyUiPanelContext
 import com.huangguo.drama.data.remote.ImageGenerationResult
 import com.huangguo.drama.data.remote.ModelSubmission
 import com.huangguo.drama.data.remote.isNaturalLanguageCloudModel
+import com.huangguo.drama.comic.ComicBibleStore
 import com.huangguo.drama.comic.ComicImageBinding
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.ProductionCostEstimator
@@ -137,7 +138,11 @@ internal suspend fun DramaRepository.prepareShotImage(
         sceneSpatialAnchor = v2SceneAnchor,
         sceneAnchorOverride = settings.sceneAnchorOverride,
         includeInlineNegativeClause = imgCfg.providerType != ImageProviderType.COMFYUI &&
-            !isNaturalLanguageCloudModel(imgCfg.modelName)
+            !isNaturalLanguageCloudModel(imgCfg.modelName),
+        actionBeat = settings.actionBeat,
+        eyeLine = settings.eyeLine,
+        gutterTransition = settings.gutterTransition,
+        preserveNoTextConstraint = true
     )
     val sources = linkedSetOf<String>()
     fun include(raw: String?) {
@@ -343,11 +348,15 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
                     shotChars.firstOrNull { it.id == k }?.let { ch -> put(ch.name, st.name) }
                 }
             }
+            val safetyTier = runCatching {
+                ComicBibleStore(sidecarRootDir).loadBible(project.id)?.cloudSafetyTier
+            }.getOrNull()
             withContext(
                 CloudImagePanelContext(
                     wardrobeState = preview.settings.wardrobeState.name,
                     characterWardrobeStates = wardrobeByName,
                     bindings = charBindings,
+                    cloudSafetyTier = safetyTier,
                     compactPromptForNl = true
                 )
             ) { requestKeyframe() }

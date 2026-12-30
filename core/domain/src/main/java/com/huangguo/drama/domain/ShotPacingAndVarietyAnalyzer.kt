@@ -28,7 +28,8 @@ data class V2PacingFrame(
     val gutterTransition: WebtoonGutterTransition = WebtoonGutterTransition.DEFAULT,
     val panelRhythm: String = "",
     val wardrobeState: String = "",
-    val characterKey: String = ""
+    val characterKey: String = "",
+    val spatialAnchor: String = ""
 )
 
 data class PacingIssue(
@@ -179,6 +180,25 @@ object ShotPacingAndVarietyAnalyzer {
             )
         }
 
+        // 3b) 同格双人站位锚点与视线方向矛盾检查（如 DOMINANT_LEFT_RECEPTIVE_RIGHT 却标为 LOOKING_LEFT）
+        val anchorConflictIndexes = sorted.filter { frame ->
+            val anchor = frame.spatialAnchor.trim().uppercase()
+            when (anchor) {
+                "DOMINANT_LEFT_RECEPTIVE_RIGHT" -> frame.eyeLine == WebtoonEyeLine.LOOKING_LEFT
+                "DOMINANT_RIGHT_RECEPTIVE_LEFT" -> frame.eyeLine == WebtoonEyeLine.LOOKING_RIGHT
+                "DOMINANT_TOP_RECEPTIVE_BOTTOM" -> frame.eyeLine == WebtoonEyeLine.LOOKING_UP
+                else -> false
+            }
+        }.map { it.shotIndex }
+        if (anchorConflictIndexes.isNotEmpty()) {
+            v2Issues += PacingIssue(
+                kind = PacingIssueKind.EYELINE_AXIS_JUMP,
+                affectedShotIndexes = anchorConflictIndexes,
+                message = "主导角色站位锚点与视线朝向矛盾（如左压右却标为向左看，疑似 180° 越轴）",
+                suggestion = "核对主导位站位（LEFT/RIGHT/TOP）与 eyeLine 方向，确保视线指向受控方"
+            )
+        }
+
         // 4) 同场戏 7 阶着装进度倒挂检查
         val wardrobeRegressIndexes = mutableListOf<Int>()
         val maxRankByScene = mutableMapOf<String, Pair<Int, Int>>() // sceneKey -> (maxRank, shotIndex)
@@ -280,20 +300,25 @@ object ShotPacingAndVarietyAnalyzer {
 
     fun autoDiversify(shots: List<StoryboardShot>, lockedShotIds: Set<String> = emptySet()): List<StoryboardShot> {
         if (shots.size < 3) return shots
-        val scales = ShotScale.entries
+        val narrativeOrder = listOf(ShotScale.MS, ShotScale.CU, ShotScale.OTS, ShotScale.WS, ShotScale.ECU)
+            .filter { it in ShotScale.entries }
+            .ifEmpty { ShotScale.entries }
         val result = shots.toMutableList()
         var run = 1
         val indexes = shots.indices.sortedBy { shots[it].shotIndex }
         for (position in 1 until indexes.size) {
             val i = indexes[position]
+            val current = result[i]
             val previous = result[indexes[position - 1]]
-            if (result[i].scale == previous.scale) {
+            if (current.scale == previous.scale) {
                 run++
-                if (run > MAX_CONSECUTIVE_SCALE && result[i].id !in lockedShotIds) {
+                val isProtectedEstablishing = position == 0 || (current.shotIndex == 1 && current.scale == ShotScale.WS)
+                val isSilentBreathBeat = current.dialogue.isBlank() && current.narration.isBlank()
+                if (run > MAX_CONSECUTIVE_SCALE && current.id !in lockedShotIds && !isProtectedEstablishing && !isSilentBreathBeat) {
                     val nextScale = indexes.getOrNull(position + 1)?.let { result[it].scale }
-                    val alt = scales.firstOrNull { it != previous.scale && it != nextScale }
+                    val alt = narrativeOrder.firstOrNull { it != previous.scale && it != nextScale }
                         ?: ShotScale.MS
-                    result[i] = result[i].copy(scale = alt)
+                    result[i] = current.copy(scale = alt)
                     run = 1
                 }
             } else {

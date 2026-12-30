@@ -980,6 +980,7 @@ internal object ComicToneProcessor {
         val vigStrength = config.vignetteStrength.coerceIn(0f, 1f)
         val bottomFade = config.bottomFadeDarkness.coerceIn(0f, 1f)
         val grainStrength = config.grainStrength.coerceIn(0f, 0.25f)
+        val warmGlow = config.warmGlowStrength.coerceIn(0f, 0.6f)
         val invW = 2f / w.toFloat()
         val invH = 2f / h.toFloat()
 
@@ -1065,6 +1066,15 @@ internal object ComicToneProcessor {
                 outR *= shade
                 outG *= shade
                 outB *= shade
+
+                if (warmGlow > 0.001f && mode == ComicToneMode.NONE) {
+                    val luma = 0.299f * outR + 0.587f * outG + 0.114f * outB
+                    val bloom = smoothstep(0.55f, 1.0f, luma) * warmGlow
+                    // 顶通彩漫柔和暖调高光溢色（柔粉金辉光），避免过曝发白
+                    outR = outR + bloom * 0.48f * (1f - outR * 0.35f)
+                    outG = outG + bloom * 0.31f * (1f - outG * 0.35f)
+                    outB = outB + bloom * 0.18f * (1f - outB * 0.35f)
+                }
 
                 if (grainStrength > 0.001f) {
                     var hVal = x * 374761393 + y * 668265263

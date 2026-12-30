@@ -31,7 +31,10 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.SceneSpatialAnchor
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.StoryboardShot
+import com.huangguo.drama.domain.model.WebtoonActionBeat
 import com.huangguo.drama.domain.model.WebtoonCompositeLayout
+import com.huangguo.drama.domain.model.WebtoonEyeLine
+import com.huangguo.drama.domain.model.WebtoonGutterTransition
 
 data class CompiledShotPrompt(
     val prompt: String,
@@ -185,7 +188,10 @@ object PromptCompiler {
         sceneSpatialAnchor: SceneSpatialAnchor? = null,
         sceneAnchorOverride: String = "",
         suppressCompositePromptDirective: Boolean = false,
-        compactForCloudNl: Boolean = false
+        compactForCloudNl: Boolean = false,
+        actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE,
+        eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
+        gutterTransition: WebtoonGutterTransition? = null
     ): CompiledShotPrompt {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val prompt = compileChineseDirectorPrompt(
@@ -220,7 +226,10 @@ object PromptCompiler {
             sceneSpatialAnchor = sceneSpatialAnchor,
             sceneAnchorOverride = sceneAnchorOverride,
             suppressCompositePromptDirective = suppressCompositePromptDirective,
-            compactForCloudNl = compactForCloudNl
+            compactForCloudNl = compactForCloudNl,
+            actionBeat = actionBeat,
+            eyeLine = eyeLine,
+            gutterTransition = gutterTransition
         )
         val charNegatives = collectCharacterNegativeAnchors(activeCharacters, characterProfiles)
         val primaryForNeg = activeCharacters.filter { it.roleTier != CharacterRoleTier.MINOR }
@@ -536,7 +545,11 @@ object PromptCompiler {
         sceneSpatialAnchor: SceneSpatialAnchor? = null,
         sceneAnchorOverride: String = "",
         includeInlineNegativeClause: Boolean = true,
-        suppressCompositePromptDirective: Boolean = false
+        suppressCompositePromptDirective: Boolean = false,
+        actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE,
+        eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
+        gutterTransition: WebtoonGutterTransition? = null,
+        preserveNoTextConstraint: Boolean = false
     ): String {
         val activeCharacters = resolveActiveCharacters(shot, characters)
         val primaryCharacters = activeCharacters.filter { it.roleTier != CharacterRoleTier.MINOR }
@@ -561,6 +574,11 @@ object PromptCompiler {
             if (microExpression.promptDirective.isNotBlank()) add(microExpression.promptDirective)
             if (detailInsertFocus.promptDirective.isNotBlank()) add(detailInsertFocus.promptDirective)
             if (triadLayering.promptDirective.isNotBlank()) add(triadLayering.promptDirective)
+            if (actionBeat.promptDirective.isNotBlank()) add(actionBeat.promptDirective)
+            if (eyeLine.promptDirective.isNotBlank()) add(eyeLine.promptDirective)
+            if (gutterTransition != null && gutterTransition != WebtoonGutterTransition.DEFAULT) {
+                add("转场留白节奏：${gutterTransition.label}")
+            }
             if (!hasPerCharWardrobe && wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
         }
         if (directionNotes.isNotEmpty()) {
@@ -730,6 +748,8 @@ object PromptCompiler {
         if (includeInlineNegativeClause) {
             val negativeClause = if (cleanedNegative.isNotEmpty()) "，避免元素：$cleanedNegative" else ""
             parts += "画质与约束：$quality，无文字，无字幕，无水印，无Logo，无多余肢体畸变$negativeClause"
+        } else if (preserveNoTextConstraint) {
+            parts += "画质与约束：$quality，纯画面无文字、无水印、无气泡"
         } else {
             parts += "画质与约束：$quality"
         }
@@ -799,7 +819,10 @@ object PromptCompiler {
         sceneSpatialAnchor: SceneSpatialAnchor? = null,
         sceneAnchorOverride: String = "",
         suppressCompositePromptDirective: Boolean = false,
-        compactForCloudNl: Boolean = false
+        compactForCloudNl: Boolean = false,
+        actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE,
+        eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
+        gutterTransition: WebtoonGutterTransition? = null
     ): String {
         val sections = mutableListOf<String>()
         val aspect = resolveAspectRatio(project)
@@ -954,6 +977,11 @@ object PromptCompiler {
             if (microExpression.promptDirective.isNotBlank()) add(microExpression.promptDirective)
             if (detailInsertFocus.promptDirective.isNotBlank()) add(detailInsertFocus.promptDirective)
             if (triadLayering.promptDirective.isNotBlank()) add(triadLayering.promptDirective)
+            if (actionBeat.promptDirective.isNotBlank()) add(actionBeat.promptDirective)
+            if (eyeLine.promptDirective.isNotBlank()) add(eyeLine.promptDirective)
+            if (gutterTransition != null && gutterTransition != WebtoonGutterTransition.DEFAULT) {
+                add("转场留白节奏：${gutterTransition.label}")
+            }
             if (!hasPerCharWardrobe && wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
         }
         if (directionDirectives.isNotEmpty()) {
@@ -985,7 +1013,11 @@ object PromptCompiler {
     private fun isShotReverseShot(
         shot: StoryboardShot,
         activeCharacters: List<CharacterAsset>
-    ): Boolean = activeCharacters.size >= 2 && shot.scale == ShotScale.OTS
+    ): Boolean = activeCharacters.size >= 2 && (
+        shot.scale == ShotScale.OTS ||
+            shot.scale == ShotScale.CU ||
+            shot.scale == ShotScale.ECU
+        )
 
     private fun buildShotReverseShotChineseHint(): String =
         "180°轴线正反打构图：保持视线方向连贯不越轴，前景虚化肩背与后景正脸情绪对比"

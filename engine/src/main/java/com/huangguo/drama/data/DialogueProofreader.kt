@@ -53,8 +53,9 @@ object DialogueProofreader {
     private val FORMAL_TITLE_SUFFIX_REGEX = Regex("""([\u4e00-\u9fa5]{1,2})(总|先生|小姐|老师|前辈|学长|学姐|夫人|少爷|董事|经理|医生|律师)""")
     private val PHYSICAL_TRACE_TERMS = listOf("湿发", "汗湿", "红痕", "吻痕", "指印", "衣衫凌乱", "衣领敞开", "领口微散", "发丝凌乱", "眼眶泛红", "伤痕", "渗血")
     private val TRACE_RESET_CUE_REGEX = Regex("""吹干|擦干|洗净|换上|换好|整理好|扣好|上药|包扎|次日|第二天|几天后|数日后|清晨|翌日""")
+    private val MONOLOGUE_IN_NARRATION_REGEX = Regex("""我觉得|我心想|我忍不住|我竟然|凭什么|难道我|为什么我""")
 
-    const val DEFAULT_MAX_WEBTOON_BUBBLE_CHARS = 28
+    const val DEFAULT_MAX_WEBTOON_BUBBLE_CHARS = 25
 
     /**
      * 将角色说话指纹（自称、句式、语气卡、口癖、禁说词）格式化为编剧与改写 Prompt 强约束块。
@@ -130,7 +131,7 @@ object DialogueProofreader {
                 dialogue = dialogueLines
             )
         }
-        return proofreadChapter(
+        val baseLines = proofreadChapter(
             episode = ep,
             shots = shots,
             characters = characters,
@@ -139,6 +140,49 @@ object DialogueProofreader {
             maxBubbleChars = maxBubbleChars,
             priorCarryover = priorCarryover
         )
+        val monologueIssuesByShot = mutableMapOf<Int, MutableList<DialogueLintIssue>>()
+        chapter.panels.sortedBy { it.panelIndex }.forEach { panel ->
+            panel.bubbles
+                .filter { it.type == com.huangguo.drama.comic.ComicBubbleType.NARRATION }
+                .forEach { b ->
+                    val txt = b.text.trim()
+                    if (txt.isNotEmpty() && MONOLOGUE_IN_NARRATION_REGEX.containsMatchIn(txt)) {
+                        monologueIssuesByShot.getOrPut(panel.panelIndex + 1) { mutableListOf() } += DialogueLintIssue(
+                            episodeId = chapter.id,
+                            episodeNumber = chapter.chapterNumber,
+                            shotIndex = panel.panelIndex + 1,
+                            speakerId = "",
+                            speakerName = "旁白",
+                            dialogueLine = txt,
+                            kind = "MONOLOGUE_IN_NARRATION",
+                            message = "旁白框内含第一人称心声，建议改用 THOUGHT / MONOLOGUE_GRADIENT 渐变心声框",
+                            severity = DialogueLintSeverity.WARNING
+                        )
+                    }
+                }
+        }
+        if (monologueIssuesByShot.isEmpty()) return baseLines
+        val consumedShots = mutableSetOf<Int>()
+        val merged = baseLines.map { line ->
+            val extra = monologueIssuesByShot[line.shotIndex]
+            if (extra != null && consumedShots.add(line.shotIndex)) {
+                line.copy(issues = line.issues + extra)
+            } else line
+        }.toMutableList()
+        monologueIssuesByShot.forEach { (shotIdx, extra) ->
+            if (shotIdx !in consumedShots) {
+                merged += ProofreadDialogueLine(
+                    episodeId = chapter.id,
+                    episodeNumber = chapter.chapterNumber,
+                    shotIndex = shotIdx,
+                    speakerId = "",
+                    speakerName = "旁白",
+                    text = extra.first().dialogueLine,
+                    issues = extra
+                )
+            }
+        }
+        return merged.sortedBy { it.shotIndex }
     }
 
     fun proofreadChapter(

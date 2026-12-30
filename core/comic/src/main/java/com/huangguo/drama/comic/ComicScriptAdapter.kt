@@ -378,6 +378,7 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
 
         val pages = autoAssignPages(rawPanels, format)
         val panels = syncPanelPageIndices(varyRepeatedShots(rawPanels, format), pages)
+        val hookEnding = root.stringField("hook_ending", "hookEnding", "cliffhanger").orEmpty().trim()
         return ComicChapter(
             id = chapterId,
             projectId = projectId,
@@ -387,7 +388,8 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             readingDirection = readingDirection,
             artStyle = artStyle,
             panels = panels,
-            pages = pages
+            pages = pages,
+            hookEnding = hookEnding
         )
     }
 
@@ -1262,6 +1264,7 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             ?.let { runCatching { WebtoonEyeLine.valueOf(it) }.getOrNull() }
             ?: WebtoonEyeLine.NONE
         val poseTemplateTag = obj.stringField("pose_template_tag", "poseTemplateTag").orEmpty().trim()
+        val modelOverride = obj.stringField("model_override", "modelOverride").orEmpty().trim()
         val secondaryCropFocusX = ((obj["secondary_crop_focus_x"] ?: obj["secondaryCropFocusX"]) as? JsonPrimitive)
             ?.contentOrNull?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
         val secondaryCropFocusY = ((obj["secondary_crop_focus_y"] ?: obj["secondaryCropFocusY"]) as? JsonPrimitive)
@@ -1323,7 +1326,8 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             actionBeat = actionBeat,
             eyeLine = eyeLine,
             poseTemplateTag = poseTemplateTag,
-            director = director
+            director = director,
+            modelOverride = modelOverride
         )
     }
 
@@ -1763,7 +1767,9 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
         bubbles: List<ComicSpeechBubble>
     ): ComicPanelAspect {
         if (format == ComicFormat.ILLUSTRATION_PAGE) return ComicPanelAspect.PORTRAIT_2_3
-        if (index == 0) return ComicPanelAspect.WIDE_16_9
+        if (index == 0) {
+            return if (format == ComicFormat.WEBTOON_STRIP) ComicPanelAspect.TALL_9_16 else ComicPanelAspect.WIDE_16_9
+        }
         if (index == total - 1) {
             return if (format == ComicFormat.WEBTOON_STRIP) ComicPanelAspect.TALL_9_16 else ComicPanelAspect.ULTRAWIDE_21_9
         }
@@ -1771,7 +1777,7 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
         if (hasShout) return ComicPanelAspect.ULTRAWIDE_21_9
         return if (format == ComicFormat.WEBTOON_STRIP) {
             when (index % 3) {
-                0 -> ComicPanelAspect.WIDE_16_9
+                0 -> ComicPanelAspect.PORTRAIT_3_4
                 1 -> ComicPanelAspect.TALL_9_16
                 else -> ComicPanelAspect.PORTRAIT_3_4
             }
