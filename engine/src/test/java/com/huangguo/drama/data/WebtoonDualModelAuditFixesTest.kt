@@ -623,17 +623,17 @@ class WebtoonDualModelAuditFixesTest {
         assertEquals("左上/手部区域 (x=5%, y=5%)", dedupReport.primaryDefectCropHint())
 
         val characters = listOf(
-            CharacterAsset(id = "c1", projectId = "p", name = "서연"),
-            CharacterAsset(id = "c2", projectId = "p", name = "도현")
+            CharacterAsset(id = "c1", projectId = "p", name = "서연", roleTag = "主角", appearancePrompt = "", wardrobePrompt = ""),
+            CharacterAsset(id = "c2", projectId = "p", name = "도현", roleTag = "主角", appearancePrompt = "", wardrobePrompt = "")
         )
-        val koEp1 = Episode(id = "e1", projectId = "p", episodeNumber = 1, title = "1화")
+        val koEp1 = Episode(id = "e1", projectId = "p", episodeNumber = 1, title = "1화", synopsis = "s")
         val koShots = listOf(
-            StoryboardShot(id = "s1", episodeId = "e1", projectId = "p", shotIndex = 1, visualPrompt = "v", dialogue = "서연：오빠, 왜 그래?"),
-            StoryboardShot(id = "s2", episodeId = "e1", projectId = "p", shotIndex = 2, visualPrompt = "v", dialogue = "서연：대표님, 죄송합니다."),
-            StoryboardShot(id = "s3", episodeId = "e1", projectId = "p", shotIndex = 3, visualPrompt = "v", dialogue = "서연：자기 전에 전화해. [신음]"),
-            StoryboardShot(id = "s4", episodeId = "e1", projectId = "p", shotIndex = 4, visualPrompt = "v", dialogue = "서연：이건 정말 내가 그동안 누구에게도 말하지 못했던 아주 긴 비밀이야 정말로"),
-            StoryboardShot(id = "s5", episodeId = "e1", projectId = "p", shotIndex = 5, visualPrompt = "v", dialogue = "서연：이건 정말 내가 그동안 말하지 못했던 비밀이었어"),
-            StoryboardShot(id = "s6", episodeId = "e1", projectId = "p", shotIndex = 6, visualPrompt = "v", dialogue = "서연：这是一段明显超过二十五个汉字限制的中文长气泡测试句子")
+            StoryboardShot(id = "s1", episodeId = "e1", projectId = "p", shotIndex = 1, scale = ShotScale.MS, characterIds = listOf("c1", "c2"), visualPrompt = "v", dialogue = "서연：오빠, 왜 그래?"),
+            StoryboardShot(id = "s2", episodeId = "e1", projectId = "p", shotIndex = 2, scale = ShotScale.MS, characterIds = listOf("c1", "c2"), visualPrompt = "v", dialogue = "서연：대표님, 죄송합니다."),
+            StoryboardShot(id = "s3", episodeId = "e1", projectId = "p", shotIndex = 3, scale = ShotScale.MS, characterIds = listOf("c1", "c2"), visualPrompt = "v", dialogue = "서연：자기 전에 전화해. [신음]"),
+            StoryboardShot(id = "s4", episodeId = "e1", projectId = "p", shotIndex = 4, scale = ShotScale.MS, characterIds = listOf("c1", "c2"), visualPrompt = "v", dialogue = "서연：이건 정말 내가 그동안 누구에게도 말하지 못했던 아주 긴 비밀이야 정말로"),
+            StoryboardShot(id = "s5", episodeId = "e1", projectId = "p", shotIndex = 5, scale = ShotScale.MS, characterIds = listOf("c1", "c2"), visualPrompt = "v", dialogue = "서연：이건 정말 내가 그동안 말하지 못했던 비밀이었어"),
+            StoryboardShot(id = "s6", episodeId = "e1", projectId = "p", shotIndex = 6, scale = ShotScale.MS, characterIds = listOf("c1", "c2"), visualPrompt = "v", dialogue = "서연：这是一段明显超过二十五个汉字限制的中文长气泡测试句子")
         )
         val koIssues = DialogueProofreader.proofreadChapter(
             episode = koEp1,
