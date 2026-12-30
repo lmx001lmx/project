@@ -1,9 +1,14 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.agent.AgentModelProfile
+import com.huangguo.drama.agent.AgentProviderKind
+import com.huangguo.drama.agent.NovelAgentClient
 import com.huangguo.drama.comic.ComicBookPublishConfig
 import com.huangguo.drama.comic.ComicBookStore
 import com.huangguo.drama.comic.ComicExportFormat
+import com.huangguo.drama.comic.ComicPanelQualityReport
 import com.huangguo.drama.comic.ComicPublishPreferencesStore
+import com.huangguo.drama.comic.applyPanelModelOverride
 import com.huangguo.drama.comic.fallbackImageCallCostCny
 import com.huangguo.drama.comic.ComicBubbleAnchor
 import com.huangguo.drama.comic.ComicBubblePlacementZone
@@ -519,5 +524,77 @@ class WebtoonDualModelAuditFixesTest {
         assertFalse(loaded.exportPdf)
         assertTrue(loaded.exportCbz)
         assertFalse(loaded.includeCoverAndToc)
+    }
+
+    @Test
+    fun modelOverrideVisionRubricAndProfileFields_workAsExpected() {
+        val sunburst = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            modelName = "gpt-image-2.6-sunburst",
+            apiKey = "k",
+            quality = "high",
+            outputFormat = "png",
+            inputFidelity = "high"
+        )
+        val switchedToFlash = applyPanelModelOverride(sunburst, "agnes-image-2.5-flash")
+        assertEquals("agnes-image-2.5-flash", switchedToFlash.modelName)
+        assertEquals("", switchedToFlash.quality)
+        assertEquals("", switchedToFlash.outputFormat)
+        assertEquals("", switchedToFlash.inputFidelity)
+
+        val stayedGpt = applyPanelModelOverride(sunburst, "gpt-image-1.5")
+        assertEquals("gpt-image-1.5", stayedGpt.modelName)
+        assertEquals("high", stayedGpt.quality)
+        assertEquals("png", stayedGpt.outputFormat)
+        assertEquals("high", stayedGpt.inputFidelity)
+
+        val parsedVision = NovelAgentClient().parseVisionInspectionResult(
+            """
+            {
+              "passed": false,
+              "score": 62,
+              "summary": "右手多指且领口画回",
+              "issues": ["右手出现6根手指"],
+              "defect_boxes": [
+                {"label": "右手", "x": 0.6, "y": 0.7, "width": 0.5, "height": 0.25},
+                {"label": "bad", "x": 0.2, "y": 0.2, "width": 0.0, "height": 0.2}
+              ],
+              "rubric_scores": {"anatomy": 45, "identity": 120, "wardrobe": -5}
+            }
+            """.trimIndent()
+        )
+        assertFalse(parsedVision.passed)
+        assertEquals(62, parsedVision.score)
+        assertEquals(1, parsedVision.defectBoxes.size)
+        assertEquals("右手", parsedVision.defectBoxes[0].label)
+        assertEquals(0.4f, parsedVision.defectBoxes[0].width, 0.001f)
+        assertEquals(45, parsedVision.rubricScores["anatomy"])
+        assertEquals(100, parsedVision.rubricScores["identity"])
+        assertEquals(0, parsedVision.rubricScores["wardrobe"])
+
+        val defaultReportJson = Json.encodeToString(
+            ComicPanelQualityReport(panelId = "p0", panelIndex = 0, passed = true, score = 90, summary = "ok")
+        )
+        assertFalse("默认值不应写出 defectBoxes: $defaultReportJson", defaultReportJson.contains("defectBoxes"))
+        assertFalse("默认值不应写出 rubricScores: $defaultReportJson", defaultReportJson.contains("rubricScores"))
+
+        val profile = AgentModelProfile(
+            id = "img_sunburst",
+            name = "Sunburst",
+            providerKind = AgentProviderKind.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.example.com/v1",
+            modelName = "gpt-image-2.6-sunburst",
+            apiKeyAlias = "sunburst_key",
+            imageQuality = "high",
+            imageOutputFormat = "webp",
+            imageInputFidelity = "high"
+        )
+        val roundTripped = Json { ignoreUnknownKeys = true }.decodeFromString(
+            AgentModelProfile.serializer(),
+            Json.encodeToString(AgentModelProfile.serializer(), profile)
+        )
+        assertEquals("high", roundTripped.imageQuality)
+        assertEquals("webp", roundTripped.imageOutputFormat)
+        assertEquals("high", roundTripped.imageInputFidelity)
     }
 }

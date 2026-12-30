@@ -33,13 +33,24 @@ data class AgentLlmTurnResult(
     val nativeReplay: AgentNativeReplay? = null
 )
 
+@Serializable
+data class VisionDefectBox(
+    val label: String = "",
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val width: Float = 0f,
+    val height: Float = 0f
+)
+
 data class VisionInspectionResult(
     val passed: Boolean,
     val score: Int,
     val summary: String,
     val issues: List<String> = emptyList(),
     val rawResponse: String = "",
-    val reviewError: Boolean = false
+    val reviewError: Boolean = false,
+    val defectBoxes: List<VisionDefectBox> = emptyList(),
+    val rubricScores: Map<String, Int> = emptyMap()
 )
 
 @Serializable

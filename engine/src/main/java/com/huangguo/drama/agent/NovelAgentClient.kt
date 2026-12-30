@@ -30,6 +30,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -1722,7 +1723,47 @@ class NovelAgentClient(
         }
         val summary = parsed?.get("summary").asStringOrNull().orEmpty()
             .ifBlank { if (passed) "视觉质检通过" else "视觉质检发现一致性问题" }
-        return VisionInspectionResult(passed, score, summary, issues, rawContent)
+        val defectBoxes = parseVisionDefectBoxes(parsed?.get("defect_boxes") ?: parsed?.get("defectBoxes"))
+        val rubricScores = parseVisionRubricScores(parsed?.get("rubric_scores") ?: parsed?.get("rubricScores"))
+        return VisionInspectionResult(
+            passed = passed,
+            score = score,
+            summary = summary,
+            issues = issues,
+            rawResponse = rawContent,
+            defectBoxes = defectBoxes,
+            rubricScores = rubricScores
+        )
+    }
+
+    private fun parseVisionDefectBoxes(element: JsonElement?): List<VisionDefectBox> {
+        val arr = element.asJsonArrayOrNull() ?: return emptyList()
+        return arr.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val rawX = (obj["x"] as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull ?: return@mapNotNull null
+            val rawY = (obj["y"] as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull ?: return@mapNotNull null
+            val rawW = (obj["width"] ?: obj["w"])?.let { (it as? JsonPrimitive)?.takeUnless { p -> p.isString }?.doubleOrNull } ?: return@mapNotNull null
+            val rawH = (obj["height"] ?: obj["h"])?.let { (it as? JsonPrimitive)?.takeUnless { p -> p.isString }?.doubleOrNull } ?: return@mapNotNull null
+            if (!rawX.isFinite() || !rawY.isFinite() || !rawW.isFinite() || !rawH.isFinite()) return@mapNotNull null
+            val x = rawX.toFloat().coerceIn(0f, 1f)
+            val y = rawY.toFloat().coerceIn(0f, 1f)
+            val w = rawW.toFloat().coerceIn(0f, 1f - x)
+            val h = rawH.toFloat().coerceIn(0f, 1f - y)
+            if (w <= 0.005f || h <= 0.005f) return@mapNotNull null
+            val label = obj["label"].asStringOrNull().orEmpty().trim().take(60)
+            VisionDefectBox(label = label, x = x, y = y, width = w, height = h)
+        }
+    }
+
+    private fun parseVisionRubricScores(element: JsonElement?): Map<String, Int> {
+        val obj = element as? JsonObject ?: return emptyMap()
+        val out = linkedMapOf<String, Int>()
+        for ((k, v) in obj.entries) {
+            val score = (v as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: continue
+            val cleanKey = k.trim().take(32)
+            if (cleanKey.isNotEmpty()) out[cleanKey] = score.coerceIn(0, 100)
+        }
+        return out
     }
 
     private fun extractIssueString(item: JsonElement): String? {

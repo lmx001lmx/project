@@ -300,12 +300,43 @@ internal fun BubbleEditorCard(
                     }
                 }
             }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WarmSelectablePill("常规复位", lettering.jitterPx <= 0.1f && kotlin.math.abs(lettering.arcCurvature) < 0.04f && lettering.mistBlurAlpha >= 0.99f) {
+                    onUpdate(bubble.copy(sfxStyle = lettering.copy(rotation = -11f, outlineScale = 1f, jitterPx = 0f, arcCurvature = 0f, mistBlurAlpha = 1f)))
+                }
+                WarmSelectablePill("手写颤抖", lettering.font == ComicSfxFont.HANDWRITTEN && lettering.jitterPx > 0.5f) {
+                    onUpdate(bubble.copy(sfxStyle = lettering.copy(font = ComicSfxFont.HANDWRITTEN, jitterPx = 6f, arcCurvature = 0f, mistBlurAlpha = 1f)))
+                }
+                WarmSelectablePill("弧线拟声", kotlin.math.abs(lettering.arcCurvature) >= 0.1f) {
+                    onUpdate(bubble.copy(sfxStyle = lettering.copy(arcCurvature = 0.45f, jitterPx = 0f)))
+                }
+                WarmSelectablePill("喘息水雾", lettering.font == ComicSfxFont.WHISPER_MIST && lettering.mistBlurAlpha < 0.95f) {
+                    onUpdate(bubble.copy(sfxStyle = lettering.copy(font = ComicSfxFont.WHISPER_MIST, mistBlurAlpha = 0.72f, outlineScale = 0.75f)))
+                }
+            }
             Text("倾角 ${lettering.rotation.roundToInt()}°", fontSize = 12.sp)
             Slider(value = lettering.rotation, valueRange = -45f..45f,
-                onValueChange = { onUpdate(bubble.copy(sfxStyle = lettering.copy(rotation = it))) })
+                onValueChange = { onUpdate(bubble.copy(sfxStyle = lettering.copy(rotation = it))) },
+                colors = warmPaperSliderColors())
             Text("描边 ${(lettering.outlineScale * 100).roundToInt()}%", fontSize = 12.sp)
             Slider(value = lettering.outlineScale, valueRange = 0.2f..2f,
-                onValueChange = { onUpdate(bubble.copy(sfxStyle = lettering.copy(outlineScale = it))) })
+                onValueChange = { onUpdate(bubble.copy(sfxStyle = lettering.copy(outlineScale = it))) },
+                colors = warmPaperSliderColors())
+            val safeJitter = lettering.jitterPx.coerceIn(0f, 18f)
+            Text("手写颤抖 ${safeJitter.roundToInt()}px", fontSize = 12.sp)
+            Slider(value = safeJitter, valueRange = 0f..18f,
+                onValueChange = { onUpdate(bubble.copy(sfxStyle = lettering.copy(jitterPx = it))) },
+                colors = warmPaperSliderColors())
+            val safeArc = lettering.arcCurvature.coerceIn(-1f, 1f)
+            Text("弧线弯曲 ${(safeArc * 100).roundToInt()}%", fontSize = 12.sp)
+            Slider(value = safeArc, valueRange = -1f..1f,
+                onValueChange = { onUpdate(bubble.copy(sfxStyle = lettering.copy(arcCurvature = it))) },
+                colors = warmPaperSliderColors())
+            val safeMist = lettering.mistBlurAlpha.coerceIn(0.25f, 1f)
+            Text("水雾透明 ${(safeMist * 100).roundToInt()}%", fontSize = 12.sp)
+            Slider(value = safeMist, valueRange = 0.25f..1f,
+                onValueChange = { onUpdate(bubble.copy(sfxStyle = lettering.copy(mistBlurAlpha = it))) },
+                colors = warmPaperSliderColors())
         }
 
         // 停靠方位胶囊（含 CUSTOM 自定义坐标）

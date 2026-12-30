@@ -252,6 +252,22 @@ internal fun fallbackImageCallCostCny(config: ImageModelConfig): Double {
     }
 }
 
+/**
+ * 分格级模型覆盖：跨模型家族（如从 gpt-image-2.6-sunburst 切到 agnes-image-2.5-flash）时，
+ * 自动剥离 OpenAI 专属参数（quality / outputFormat / inputFidelity），避免跨引擎 HTTP 400 拒收。
+ */
+internal fun applyPanelModelOverride(base: ImageModelConfig, modelOverride: String): ImageModelConfig {
+    val ov = modelOverride.trim()
+    if (ov.isEmpty() || base.providerType != ImageProviderType.OPENAI_COMPAT) return base
+    val next = base.copy(modelName = ov)
+    val leavingGptImage = base.gptImageGeneration() != null && next.gptImageGeneration() == null
+    return if (leavingGptImage) {
+        next.copy(quality = "", outputFormat = "", inputFidelity = "")
+    } else {
+        next
+    }
+}
+
 data class ComicRenderOptions(
     val includeCoverPage: Boolean = false,
     val authorWatermark: String = "",
@@ -945,12 +961,7 @@ class ComicGenerationPipeline(
                 characterAppearanceAnchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors))
             val rawBindings = visual.bindings + resolveReferenceBindings(template, characterPortraitMap, sceneReferenceMap,
                 visual.bible, chapter.selectedCharacterNames, referenceContext)
-            val effectiveCandConfigGlobal = config?.let { base ->
-                val ov = template.modelOverride.trim()
-                if (ov.isNotEmpty() && base.providerType == ImageProviderType.OPENAI_COMPAT) {
-                    base.copy(modelName = ov)
-                } else base
-            }
+            val effectiveCandConfigGlobal = config?.let { applyPanelModelOverride(it, template.modelOverride) }
             val bindings = applyPipelineReferenceBudget(rawBindings, bible, effectiveCandConfigGlobal)
             val references = bindings.map { it.path }
             val useLocalAssets = effectiveCandConfigGlobal?.usesLocalAssetUpload() == true
@@ -1490,12 +1501,7 @@ class ComicGenerationPipeline(
                             val visual = bible.referencesFor(liveChapter, seededPending, previousChapter)
                             val rawBindings = visual.bindings + resolveReferenceBindings(seededPending, portraits, scenes,
                                 visual.bible, chapter.selectedCharacterNames, referenceContext)
-                            val effectivePanelConfig = config?.let { base ->
-                                val ov = seededPending.modelOverride.trim()
-                                if (ov.isNotEmpty() && base.providerType == ImageProviderType.OPENAI_COMPAT) {
-                                    base.copy(modelName = ov)
-                                } else base
-                            }
+                            val effectivePanelConfig = config?.let { applyPanelModelOverride(it, seededPending.modelOverride) }
                             val bindings = applyPipelineReferenceBudget(rawBindings, bible, effectivePanelConfig)
                             val references = bindings.map { it.path }
                             // 非直传路径（图床 URL）同样在半褪/全褪镜头预先裁切角色纯头部肖像再上传，防止全身穿衣照压过提示词。
@@ -1653,14 +1659,7 @@ class ComicGenerationPipeline(
                 baseInput
             }
             val extraDirectorNegative = directorOverlay?.second.orEmpty()
-            val effectiveConfig = config?.let { base ->
-                val ov = panel.modelOverride.trim()
-                if (ov.isNotEmpty() && base.providerType == ImageProviderType.OPENAI_COMPAT) {
-                    base.copy(modelName = ov)
-                } else {
-                    base
-                }
-            }
+            val effectiveConfig = config?.let { applyPanelModelOverride(it, panel.modelOverride) }
             val requestDigest = withContext(Dispatchers.IO) {
                 comicRequestDigest(projectId, chapter.id, panel.id, chapter.createdAtMs.toString(),
                     original.revision.toString(), original.imagePath.takeIf { File(it).isFile }?.let {

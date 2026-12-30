@@ -2,11 +2,14 @@ package com.huangguo.drama.comic
 
 import com.huangguo.drama.agent.AgentLlmBackend
 import com.huangguo.drama.agent.AgentModelProfile
+import com.huangguo.drama.agent.VisionDefectBox
 import com.huangguo.drama.agent.VisionInspectionResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import com.huangguo.drama.data.remote.BudgetExceededException
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.util.Locale
@@ -92,6 +95,7 @@ enum class ComicRepairAction(val label: String) {
     STANDARD_REDRAW("优化提示词重绘")
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ComicPanelQualityReport(
     val panelId: String,
@@ -107,7 +111,9 @@ data class ComicPanelQualityReport(
     // Retain the source prompt when a rejected repair becomes the only available drawing.
     val originalVisualPrompt: String? = null,
     val defectCategories: List<ComicDefectCategory> = emptyList(),
-    val recommendedRepairAction: ComicRepairAction = ComicRepairAction.NONE
+    val recommendedRepairAction: ComicRepairAction = ComicRepairAction.NONE,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val defectBoxes: List<VisionDefectBox> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val rubricScores: Map<String, Int> = emptyMap()
 )
 
 @Serializable
@@ -456,7 +462,9 @@ class ComicQualityGate(
             suggestedPromptFix = suggestedFix, usedVisionBackend = true,
             status = if (passed) ComicQualityStatus.VISION_PASSED else ComicQualityStatus.VISION_FAILED,
             defectCategories = defectCategories,
-            recommendedRepairAction = recommendedAction
+            recommendedRepairAction = recommendedAction,
+            defectBoxes = result.defectBoxes,
+            rubricScores = result.rubricScores
         )
     }
 
