@@ -56,6 +56,10 @@ internal fun BubblePreviewOverlay(
         ComicBubbleAnchor.BOTTOM_LEFT -> Alignment.BottomStart
         ComicBubbleAnchor.BOTTOM_CENTER -> Alignment.BottomCenter
         ComicBubbleAnchor.BOTTOM_RIGHT -> Alignment.BottomEnd
+        ComicBubbleAnchor.GUTTER_TOP,
+        ComicBubbleAnchor.BORDER_OVERLAP_TOP -> Alignment.TopCenter
+        ComicBubbleAnchor.GUTTER_BOTTOM,
+        ComicBubbleAnchor.BORDER_OVERLAP_BOTTOM -> Alignment.BottomCenter
         ComicBubbleAnchor.CUSTOM -> object : Alignment {
             override fun align(size: IntSize, space: IntSize, layoutDirection: LayoutDirection): IntOffset {
                 fun center(fraction: Float, extent: Int, length: Int) =

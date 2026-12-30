@@ -1464,12 +1464,34 @@ class DramaRepository(
         shotId: String,
         preset: com.huangguo.drama.domain.model.WebtoonRepairSemanticPreset,
         maskLocalPath: String? = null
-    ): Result<StoryboardShot> = repairShotRegionImpl(
-        shotId = shotId,
-        instruction = preset.instruction,
-        denoiseStrength = preset.recommendedDenoise.coerceIn(0.15f, 0.50f),
-        maskLocalPath = maskLocalPath
-    )
+    ): Result<StoryboardShot> {
+        var tempAutoMask: File? = null
+        return try {
+            val effectiveMask = maskLocalPath?.takeIf { it.isNotBlank() } ?: withContext(Dispatchers.IO) {
+                val shot = dao.getShot(shotId)?.toDomain() ?: return@withContext null
+                val srcFile = File(shot.keyframeLocalPath.trim()).takeIf { it.isFile && it.length() > 0L }
+                    ?: return@withContext null
+                val faceBox = com.huangguo.drama.comic.ComicBubblePlacement.detectPrimaryFaceBox(srcFile)
+                val targetBox = preset.resolveBoxAroundFace(faceBox)
+                val outMask = File.createTempFile("auto_semantic_mask_", ".png", srcFile.parentFile)
+                if (com.huangguo.drama.comic.ComicBubblePlacement.renderSemanticMaskPng(srcFile, targetBox, outMask)) {
+                    tempAutoMask = outMask
+                    outMask.absolutePath
+                } else {
+                    outMask.delete()
+                    null
+                }
+            }
+            repairShotRegionImpl(
+                shotId = shotId,
+                instruction = preset.instruction,
+                denoiseStrength = preset.recommendedDenoise.coerceIn(0.15f, 0.50f),
+                maskLocalPath = effectiveMask
+            )
+        } finally {
+            tempAutoMask?.let { runCatching { it.delete() } }
+        }
+    }
 
     /**
      * 批量一键人脸/眼神精修（自动跳过未出图或已锁定分镜，每镜独立留存旧图历史）。

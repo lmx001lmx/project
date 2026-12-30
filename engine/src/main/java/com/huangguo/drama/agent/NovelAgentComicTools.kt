@@ -47,6 +47,7 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import com.huangguo.drama.domain.PromptSafetyLintChecker
 import com.huangguo.drama.domain.ShotPacingAndVarietyAnalyzer
+import com.huangguo.drama.domain.V2PacingFrame
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
@@ -193,7 +194,7 @@ object NovelAgentComicTools {
                       "type": "string",
                       "description": "可选，前章视觉/服装/情绪承接摘要；留空时将自动读取项目上一话收尾状态"
                     },
-                    "target_panel_count": { "type": "integer", "minimum": 4, "maximum": 36 },
+                    "target_panel_count": { "type": "integer", "minimum": 4, "maximum": 80 },
                     "selected_character_names": { "type": "array", "items": { "type": "string" }, "description": "省略使用项目角色，空数组禁用角色参考" },
                     "aspect": { "type": "string", "enum": ["2:3", "3:4", "4:3", "1:1", "9:16", "16:9", "21:9"], "description": "统一画幅" },
                     "seed": { "type": "integer", "description": "后续绘图使用的固定种子" },
@@ -1844,7 +1845,23 @@ class NovelAgentComicToolExecutor(
 
         val inspectedIds = reportByPanelId.keys
         val textAdvice = comicTextAdvice(chapter.panels.filter { it.id in inspectedIds })
-        val pacing = ShotPacingAndVarietyAnalyzer.analyzeComic(chapter.panels.map { it.panelIndex to it.cameraAngle })
+        val pacing = ShotPacingAndVarietyAnalyzer.analyzeV2(
+            chapter.panels.sortedBy { it.panelIndex }.map { p ->
+                V2PacingFrame(
+                    shotIndex = p.panelIndex,
+                    cameraAngle = p.cameraAngle,
+                    sceneKey = p.sceneName,
+                    textCue = p.visualPrompt + " " + p.bubbles.joinToString(" ") { it.text },
+                    hasDialogue = p.bubbles.any { it.type != ComicBubbleType.SFX && it.text.isNotBlank() },
+                    actionBeat = p.actionBeat,
+                    eyeLine = p.eyeLine,
+                    gutterTransition = p.gutterTransition ?: WebtoonGutterTransition.DEFAULT,
+                    panelRhythm = p.director?.panelRhythm.orEmpty(),
+                    wardrobeState = p.director?.wardrobeState.orEmpty(),
+                    characterKey = p.characterNames.firstOrNull().orEmpty()
+                )
+            }
+        )
         val payload = buildJsonObject {
             put("project_id", chapter.projectId)
             put("chapter_id", chapter.id)
@@ -2134,9 +2151,14 @@ class NovelAgentComicToolExecutor(
                         it.name.equals(rawPreset, ignoreCase = true) || it.label == rawPreset
                     } ?: throw IllegalArgumentException("不支持的 repair_preset：$rawPreset")
                 }
+                val detectedFace = if (panel.hasReadableImage()) {
+                    com.huangguo.drama.comic.ComicBubblePlacement.detectPrimaryFaceBox(java.io.File(panel.imagePath))
+                } else null
+                val targetBox = preset.resolveBoxAroundFace(detectedFace)
+                val detectionSource = if (detectedFace != null) "dynamic_face_or_skin" else "default_fallback"
                 AgentToolExecutionResult(
                     ok = true,
-                    summary = "已生成第 ${panel.panelIndex + 1} 格「${preset.label}」语义局部修复参数模板（denoise=${preset.recommendedDenoise}）",
+                    summary = "已生成第 ${panel.panelIndex + 1} 格「${preset.label}」语义局部修复参数模板（denoise=${preset.recommendedDenoise}，框选=$detectionSource）",
                     payloadJson = buildJsonObject {
                         put("project_id", chapter.projectId)
                         put("chapter_id", chapter.id)
@@ -2146,12 +2168,13 @@ class NovelAgentComicToolExecutor(
                         put("repair_preset", preset.name)
                         put("label", preset.label)
                         put("recommended_denoise", preset.recommendedDenoise)
+                        put("detection_source", detectionSource)
                         put("instruction", preset.instruction)
                         put("mask_box", buildJsonObject {
-                            put("left", preset.defaultBox.left)
-                            put("top", preset.defaultBox.top)
-                            put("right", preset.defaultBox.right)
-                            put("bottom", preset.defaultBox.bottom)
+                            put("left", targetBox.left)
+                            put("top", targetBox.top)
+                            put("right", targetBox.right)
+                            put("bottom", targetBox.bottom)
                         })
                     }.toString()
                 )

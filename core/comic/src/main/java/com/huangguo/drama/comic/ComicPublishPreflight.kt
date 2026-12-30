@@ -281,7 +281,7 @@ object ComicBookPlanner {
                 text = "",
                 startCharIndex = 0,
                 endCharIndex = 0,
-                estimatedPanels = settings.targetPanelCount?.coerceIn(4, 36) ?: 6,
+                estimatedPanels = settings.targetPanelCount?.coerceIn(4, ComicScriptAdapter.MAX_LLM_PANELS) ?: 6,
                 parentChapterNumber = episode.episodeNumber,
                 subEpisodeIndex = 1,
                 subEpisodeTotal = 1,

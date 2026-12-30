@@ -264,12 +264,51 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
             val (structuredPos, structuredNeg) = preview.settings.extractComfyStructuredTags(
                 shotCharacterCount = shot.characterIds.size.coerceAtLeast(1)
             )
+            val allProjectChars = withContext(Dispatchers.IO) {
+                dao.getCharacters(project.id).map { it.toDomain() }
+            }
+            val shotChars = shot.characterIds.mapNotNull { cid -> allProjectChars.firstOrNull { it.id == cid } }
+            val isDual = shotChars.size >= 2
+            val regMode = if (isDual) {
+                when (preview.settings.spatialAnchor) {
+                    TwoShotSpatialAnchor.DOMINANT_TOP_RECEPTIVE_BOTTOM ->
+                        com.huangguo.drama.domain.model.ComfyUiRegionalMode.TOP_BOTTOM
+                    else -> if (preview.settings.twoShotStaging == TwoShotStaging.OVER_DOMINANT) {
+                        com.huangguo.drama.domain.model.ComfyUiRegionalMode.TOP_BOTTOM
+                    } else {
+                        com.huangguo.drama.domain.model.ComfyUiRegionalMode.LEFT_RIGHT
+                    }
+                }
+            } else null
+            val swapOrder = isDual && (
+                preview.settings.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_RIGHT_RECEPTIVE_LEFT ||
+                    (preview.settings.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_LEFT_RECEPTIVE_RIGHT &&
+                        preview.settings.dominantCharacterId.isNotBlank() &&
+                        preview.settings.dominantCharacterId == shotChars[1].id)
+            )
+            val charA = if (swapOrder) shotChars.getOrNull(1) else shotChars.getOrNull(0)
+            val charB = if (swapOrder) shotChars.getOrNull(0) else shotChars.getOrNull(1)
+            val wsA = charA?.let { preview.settings.characterWardrobeStates[it.name] ?: preview.settings.characterWardrobeStates[it.id] }
+                ?: preview.settings.wardrobeState
+            val wsB = charB?.let { preview.settings.characterWardrobeStates[it.name] ?: preview.settings.characterWardrobeStates[it.id] }
+                ?: preview.settings.wardrobeState
             withContext(
                 ComfyUiPanelContext(
                     panelIndex = (shot.shotIndex - 1).coerceAtLeast(0),
+                    characterNames = shotChars.map { it.name },
                     filenamePrefix = "huangguo_shot",
+                    regionalSubjectAPrompt = if (isDual && charA != null) {
+                        listOf(charA.appearancePrompt.ifBlank { charA.name }, wsA.name.takeIf { it != "NEAT" }.orEmpty()).filter { it.isNotBlank() }.joinToString(", ")
+                    } else "",
+                    regionalSubjectBPrompt = if (isDual && charB != null) {
+                        listOf(charB.appearancePrompt.ifBlank { charB.name }, wsB.name.takeIf { it != "NEAT" }.orEmpty()).filter { it.isNotBlank() }.joinToString(", ")
+                    } else "",
+                    regionalModeOverride = regMode,
+                    regionalCharacterAImagePath = if (isDual) charA?.referenceImageUrl?.trim()?.takeIf(String::isNotEmpty) else null,
+                    regionalCharacterBImagePath = if (isDual) charB?.referenceImageUrl?.trim()?.takeIf(String::isNotEmpty) else null,
                     structuredDirectorTags = structuredPos,
-                    structuredDirectorNegatives = structuredNeg
+                    structuredDirectorNegatives = structuredNeg,
+                    wardrobeState = preview.settings.wardrobeState.name
                 )
             ) { requestKeyframe() }
         } else {

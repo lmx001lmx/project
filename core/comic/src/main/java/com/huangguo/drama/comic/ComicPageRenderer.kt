@@ -475,6 +475,40 @@ object ComicLayoutEngine {
     }
 
     /**
+     * 计算留白带/跨格悬浮气泡在条漫长画布中的绘制矩形（允许自然落在上下留白带或半压画格边界）。
+     */
+    fun computeFloatingBubbleRect(
+        bubble: ComicSpeechBubble,
+        panelLeft: Float,
+        panelTop: Float,
+        panelWidth: Float,
+        panelHeight: Float,
+        gapAbove: Float,
+        gapBelow: Float,
+        stripWidth: Float,
+        stripHeight: Float
+    ): PanelRectF {
+        val textLen = bubble.text.trim().length.coerceAtLeast(1)
+        val estW = (panelWidth * (0.28f + (textLen.coerceAtMost(24) * 0.022f)) * bubble.fontScale.coerceIn(0.6f, 1.5f))
+            .coerceIn(panelWidth * 0.24f, (stripWidth - 32f).coerceAtLeast(120f))
+        val estLines = ((textLen + 11) / 12).coerceIn(1, 3)
+        val estH = ((38f + estLines * 26f) * bubble.fontScale.coerceIn(0.6f, 1.5f))
+            .coerceIn(48f, max(56f, max(gapAbove, gapBelow) * 1.15f + 44f))
+        val cx = (panelLeft + panelWidth * bubble.normalizedX.coerceIn(0.16f, 0.84f))
+            .coerceIn(16f + estW / 2f, (stripWidth - 16f - estW / 2f).coerceAtLeast(16f + estW / 2f))
+        val cy = when (bubble.placementZone) {
+            ComicBubblePlacementZone.GUTTER_ABOVE -> panelTop - max(gapAbove * 0.5f, estH * 0.45f)
+            ComicBubblePlacementZone.GUTTER_BELOW -> panelTop + panelHeight + max(gapBelow * 0.5f, estH * 0.45f)
+            ComicBubblePlacementZone.STRADDLE_TOP -> panelTop
+            ComicBubblePlacementZone.STRADDLE_BOTTOM -> panelTop + panelHeight
+            ComicBubblePlacementZone.IN_PANEL -> panelTop + panelHeight * bubble.normalizedY.coerceIn(0.1f, 0.9f)
+        }
+        val top = (cy - estH / 2f).coerceIn(4f, (stripHeight - estH - 4f).coerceAtLeast(4f))
+        val left = (cx - estW / 2f).coerceIn(8f, (stripWidth - estW - 8f).coerceAtLeast(8f))
+        return PanelRectF(left, top, left + estW, top + estH)
+    }
+
+    /**
      * 在 `[preferredY - searchAbovePx, preferredY + searchBelowPx]` 范围内查找最靠近
      * `preferredY` 的纯色留白行，避免平台限高切片腰斩画格或对白气泡。
      */
@@ -1106,7 +1140,8 @@ class ComicPageRenderer {
                            artStyle: ComicArtStyle?, verticalText: Boolean,
                            style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT,
                            fullPage: Boolean = false, hideBorder: Boolean = false,
-                           chapterPostProcess: ComicTonePostProcess? = null): Bitmap {
+                           chapterPostProcess: ComicTonePostProcess? = null,
+                           renderSecondaryAndGutterExternally: Boolean = false): Bitmap {
         checkRenderActive()
         require(safeWidth.toLong() * safeHeight <= MAX_BITMAP_PIXELS)
         val postProcess = panel.resolvedPostProcess(chapterPostProcess)
@@ -1160,16 +1195,25 @@ class ComicPageRenderer {
             val inset = borderWidth * 0.5f
             if (!hideBorder && !fullPage) canvas.drawRect(inset, inset, safeWidth - inset, safeHeight - inset, borderPaint)
 
-            // 3. 解析并绘制所有矢量气泡
-            if (panel.bubbles.isNotEmpty()) {
+            // 3. 解析并绘制所有矢量气泡（条漫长图模式下将留白带悬浮气泡与副格气泡延后至叠加层之后绘制）
+            val hasComposite = panel.compositeLayout != null && panel.compositeLayout != WebtoonCompositeLayout.NONE
+            val inPanelBubbles = if (renderSecondaryAndGutterExternally) {
+                panel.bubbles.filter {
+                    it.placementZone == ComicBubblePlacementZone.IN_PANEL &&
+                        (!hasComposite || it.targetSubPanel == ComicBubbleSubPanel.PRIMARY)
+                }
+            } else {
+                panel.bubbles
+            }
+            if (inPanelBubbles.isNotEmpty()) {
                 val bubbleRects = ComicLayoutEngine.resolveBubbleRects(
-                    bubbles = panel.bubbles,
+                    bubbles = inPanelBubbles,
                     panelWidth = safeWidth.toFloat(),
                     panelHeight = safeHeight.toFloat()
                 )
-                for (i in panel.bubbles.indices) {
+                for (i in inPanelBubbles.indices) {
                     checkRenderActive()
-                    val bubble = panel.bubbles[i]
+                    val bubble = inPanelBubbles[i]
                     val rect = bubbleRects[i]
                     drawVectorBubble(
                         canvas = canvas,
@@ -1283,15 +1327,21 @@ class ComicPageRenderer {
         val hasVariableGutters = panelTransitions.isNotEmpty() || panelRhythmGutterScale.isNotEmpty() ||
             orderedPanels.any {
                 (it.gutterTransition != null && it.gutterTransition != WebtoonGutterTransition.DEFAULT) ||
-                    kotlin.math.abs(it.gutterHeightMultiplier - 1.0f) > 0.01f
+                    kotlin.math.abs(it.gutterHeightMultiplier - 1.0f) > 0.01f ||
+                    it.bubbles.any { b -> b.placementZone == ComicBubblePlacementZone.GUTTER_ABOVE || b.placementZone == ComicBubblePlacementZone.GUTTER_BELOW }
             }
         val gutterBands = orderedPanels.mapIndexed { idx, panel ->
             val nextTransition = orderedPanels.getOrNull(idx + 1)?.let { next -> panelTransitions[next.panelIndex] }
+            val nextHasGutterAbove = orderedPanels.getOrNull(idx + 1)?.bubbles
+                ?.any { it.placementZone == ComicBubblePlacementZone.GUTTER_ABOVE } == true
+            val selfHasGutterBelow = panel.bubbles
+                .any { it.placementZone == ComicBubblePlacementZone.GUTTER_BELOW }
             val scale = (panelRhythmGutterScale[panel.panelIndex] ?: 1.0f).coerceIn(0.35f, 4.0f) *
                 panel.gutterHeightMultiplier.coerceIn(0.3f, 4.0f)
             val scaledGutter = (gutterPx * scale).roundToInt().coerceAtLeast(8)
+            val minBubbleGutter = if (selfHasGutterBelow || nextHasGutterAbove) (safeWidth * 0.14f).roundToInt().coerceIn(88, 180) else 0
             val ownGutterTransition = panel.gutterTransition?.takeIf { it != WebtoonGutterTransition.DEFAULT }
-            when {
+            val band = when {
                 ownGutterTransition != null -> ComicLayoutEngine.resolveWebtoonGutterBand(
                     baseGutterPx = gutterPx,
                     transition = ownGutterTransition,
@@ -1306,6 +1356,7 @@ class ComicPageRenderer {
                     Triple(scaledGutter, defaultHex, defaultHex)
                 }
             }
+            if (minBubbleGutter > band.first) Triple(minBubbleGutter, band.second, band.third) else band
         }
         val chunks = if (!hasVariableGutters) {
             ComicLayoutEngine.sliceStripChunks(
@@ -1379,27 +1430,84 @@ class ComicPageRenderer {
                 } else {
                     gutterPx
                 }
+                val floatingDrawQueue = mutableListOf<Pair<ComicSpeechBubble, ComicLayoutEngine.PanelRectF>>()
 
                 for (panelIdx in range) {
                     val panel = orderedPanels[panelIdx]
                     val height = panelHeights[panelIdx]
                     val maxW = if (panel.panelIndex in fullBleedPanelIndices) safeWidth else panelTargetW
                     val width = min(maxW, (height * ComicLayoutEngine.parseAspectRatio(panel.aspect)).roundToInt())
-                    val rawPanelBitmap = renderSlot(panel, width, height, monochrome, chapter.artStyle, verticalText, resolvedStyle, chapterPostProcess = chapter.tonePostProcess)
+                    val rawPanelBitmap = renderSlot(
+                        panel, width, height, monochrome, chapter.artStyle, verticalText, resolvedStyle,
+                        chapterPostProcess = chapter.tonePostProcess,
+                        renderSecondaryAndGutterExternally = true
+                    )
                     val panelBitmap = if (forceSrgb) ComicExporter.normalizeBitmapToSrgb(rawPanelBitmap) else rawPanelBitmap
                     try {
                         val drawLeft = (safeWidth - width) / 2f
-                        canvas.drawBitmap(panelBitmap, drawLeft, cursorY.toFloat(), null)
+                        val panelTopF = cursorY.toFloat()
+                        canvas.drawBitmap(panelBitmap, drawLeft, panelTopF, null)
                         drawCompositePanelOverlay(
                             canvas = canvas,
                             panel = panel,
                             left = drawLeft,
-                            top = cursorY.toFloat(),
+                            top = panelTopF,
                             width = width.toFloat(),
                             height = panelBitmap.height.toFloat(),
                             forceSrgb = forceSrgb
                         )
+                        // 副格/插格独立气泡：绘制在复合覆盖层之上，并严格约束于副格区域内
+                        val compLayout = panel.compositeLayout
+                        if (compLayout != null && compLayout != WebtoonCompositeLayout.NONE) {
+                            val secBubbles = panel.bubbles.filter {
+                                it.placementZone == ComicBubblePlacementZone.IN_PANEL &&
+                                    it.targetSubPanel == ComicBubbleSubPanel.SECONDARY
+                            }
+                            if (secBubbles.isNotEmpty()) {
+                                val secRect = computeCompositeSecondaryRect(
+                                    layout = compLayout,
+                                    left = drawLeft,
+                                    top = panelTopF,
+                                    width = width.toFloat(),
+                                    height = panelBitmap.height.toFloat(),
+                                    secondaryRatio = panel.compositeSecondaryRatio,
+                                    diagonalOffset = panel.compositeDiagonalAngleOffset
+                                )
+                                val localRects = ComicLayoutEngine.resolveBubbleRects(secBubbles, secRect.width, secRect.height)
+                                val secSave = canvas.save()
+                                canvas.clipRect(secRect.left, secRect.top, secRect.right, secRect.bottom)
+                                canvas.translate(secRect.left, secRect.top)
+                                for (bi in secBubbles.indices) {
+                                    drawVectorBubble(
+                                        canvas = canvas,
+                                        bubble = secBubbles[bi],
+                                        rect = localRects[bi],
+                                        panelWidth = secRect.width,
+                                        panelHeight = secRect.height,
+                                        monochrome = monochrome,
+                                        verticalText = verticalText,
+                                        style = resolvedStyle
+                                    )
+                                }
+                                canvas.restoreToCount(secSave)
+                            }
+                        }
+                        val gapAbovePx = if (panelIdx > range.first) gutterBands[panelIdx - 1].first else gutterPx
                         val (gapAfter, topColorHex, bottomColorHex) = gutterBands[panelIdx]
+                        panel.bubbles.filter { it.placementZone != ComicBubblePlacementZone.IN_PANEL }.forEach { fb ->
+                            val fRect = ComicLayoutEngine.computeFloatingBubbleRect(
+                                bubble = fb,
+                                panelLeft = drawLeft,
+                                panelTop = panelTopF,
+                                panelWidth = width.toFloat(),
+                                panelHeight = panelBitmap.height.toFloat(),
+                                gapAbove = gapAbovePx.toFloat(),
+                                gapBelow = gapAfter.toFloat(),
+                                stripWidth = safeWidth.toFloat(),
+                                stripHeight = totalHeight.toFloat()
+                            )
+                            floatingDrawQueue += fb to fRect
+                        }
                         val baseStripBgHex = (if (monochrome) resolvedStyle.bubbleFill else resolvedStyle.stripBg).toLong() and 0xFFFFFFFFL
                         val isNonDefaultBand = (topColorHex and 0xFFFFFFFFL) != baseStripBgHex || (bottomColorHex and 0xFFFFFFFFL) != baseStripBgHex
                         val shouldDrawBand = gapAfter > 0 && isNonDefaultBand &&
@@ -1427,6 +1535,20 @@ class ComicPageRenderer {
                         if (!rawPanelBitmap.isRecycled) rawPanelBitmap.recycle()
                     }
                 }
+                // 在所有画格与留白渐变带之上绘制留白带悬浮/跨格气泡，保证不被画格或转场带遮挡
+                for ((fb, fRect) in floatingDrawQueue) {
+                    checkRenderActive()
+                    drawVectorBubble(
+                        canvas = canvas,
+                        bubble = fb,
+                        rect = fRect,
+                        panelWidth = panelTargetW.toFloat(),
+                        panelHeight = max(240f, fRect.height * 2.5f),
+                        monochrome = monochrome,
+                        verticalText = verticalText,
+                        style = resolvedStyle
+                    )
+                }
 
                 if (authorWatermark.isNotBlank()) {
                     drawAuthorWatermark(
@@ -1451,6 +1573,40 @@ class ComicPageRenderer {
     }
 
     /**
+     * 计算支持重心焦点（`focusX`, `focusY` in `0..1`）的等比裁剪源矩形 `[left, top, right, bottom]`，
+     * 避免人物偏置构图在画中画/对切框中被居中裁切切掉半张脸或手部细节。
+     */
+    fun computeFocalCropBounds(
+        srcWidth: Int,
+        srcHeight: Int,
+        dstWidth: Float,
+        dstHeight: Float,
+        focusX: Float = 0.5f,
+        focusY: Float = 0.5f
+    ): IntArray {
+        val sw = srcWidth.coerceAtLeast(1)
+        val sh = srcHeight.coerceAtLeast(1)
+        if (dstWidth <= 0f || dstHeight <= 0f) return intArrayOf(0, 0, sw, sh)
+        val fx = focusX.coerceIn(0f, 1f)
+        val fy = focusY.coerceIn(0f, 1f)
+        val srcAspect = sw.toFloat() / sh.toFloat()
+        val dstAspect = dstWidth / dstHeight
+        return if (srcAspect > dstAspect) {
+            val cropW = (sh * dstAspect).roundToInt().coerceIn(1, sw)
+            val maxLeft = (sw - cropW).coerceAtLeast(0)
+            val offsetX = (sw * fx - cropW * 0.5f).toInt().coerceIn(0, maxLeft)
+            intArrayOf(offsetX, 0, (offsetX + cropW).coerceAtMost(sw), sh)
+        } else if (srcAspect < dstAspect) {
+            val cropH = (sw / dstAspect).roundToInt().coerceIn(1, sh)
+            val maxTop = (sh - cropH).coerceAtLeast(0)
+            val offsetY = (sh * fy - cropH * 0.5f).toInt().coerceIn(0, maxTop)
+            intArrayOf(0, offsetY, sw, (offsetY + cropH).coerceAtMost(sh))
+        } else {
+            intArrayOf(0, 0, sw, sh)
+        }
+    }
+
+    /**
      * 计算 CenterCrop 等比裁剪源矩形 `[left, top, right, bottom]`，避免副格图在画中画/分屏/斜切框中被非等比拉伸变形。
      */
     fun computeCenterCropBounds(
@@ -1458,22 +1614,49 @@ class ComicPageRenderer {
         srcHeight: Int,
         dstWidth: Float,
         dstHeight: Float
-    ): IntArray {
-        val sw = srcWidth.coerceAtLeast(1)
-        val sh = srcHeight.coerceAtLeast(1)
-        if (dstWidth <= 0f || dstHeight <= 0f) return intArrayOf(0, 0, sw, sh)
-        val srcAspect = sw.toFloat() / sh.toFloat()
-        val dstAspect = dstWidth / dstHeight
-        return if (srcAspect > dstAspect) {
-            val cropW = (sh * dstAspect).roundToInt().coerceIn(1, sw)
-            val offsetX = ((sw - cropW) / 2).coerceAtLeast(0)
-            intArrayOf(offsetX, 0, (offsetX + cropW).coerceAtMost(sw), sh)
-        } else if (srcAspect < dstAspect) {
-            val cropH = (sw / dstAspect).roundToInt().coerceIn(1, sh)
-            val offsetY = ((sh - cropH) / 2).coerceAtLeast(0)
-            intArrayOf(0, offsetY, sw, (offsetY + cropH).coerceAtMost(sh))
-        } else {
-            intArrayOf(0, 0, sw, sh)
+    ): IntArray = computeFocalCropBounds(srcWidth, srcHeight, dstWidth, dstHeight, 0.5f, 0.5f)
+
+    /**
+     * 计算复合分格副格的几何矩形（供副格绘制与副格独立气泡共用，支持比例与斜切角度微调）。
+     */
+    fun computeCompositeSecondaryRect(
+        layout: WebtoonCompositeLayout,
+        left: Float,
+        top: Float,
+        width: Float,
+        height: Float,
+        secondaryRatio: Float = 0.36f,
+        diagonalOffset: Float = 0.08f
+    ): ComicLayoutEngine.PanelRectF {
+        val ratio = secondaryRatio.coerceIn(0.20f, 0.55f)
+        val tilt = diagonalOffset.coerceIn(-0.25f, 0.25f)
+        return when (layout) {
+            WebtoonCompositeLayout.INSET_BOTTOM_RIGHT -> {
+                val insetW = width * ratio
+                val insetH = height * (ratio * 0.84f).coerceIn(0.18f, 0.48f)
+                val margin = width * 0.04f
+                val l = left + width - insetW - margin
+                val t = top + height - insetH - margin
+                ComicLayoutEngine.PanelRectF(l, t, l + insetW, t + insetH)
+            }
+            WebtoonCompositeLayout.INSET_BOTTOM_LEFT -> {
+                val insetW = width * ratio
+                val insetH = height * (ratio * 0.84f).coerceIn(0.18f, 0.48f)
+                val margin = width * 0.04f
+                val l = left + margin
+                val t = top + height - insetH - margin
+                ComicLayoutEngine.PanelRectF(l, t, l + insetW, t + insetH)
+            }
+            WebtoonCompositeLayout.SPLIT_VERTICAL_LR -> {
+                val splitW = width * (1f - ratio).coerceIn(0.35f, 0.80f)
+                ComicLayoutEngine.PanelRectF(left + splitW, top, left + width, top + height)
+            }
+            WebtoonCompositeLayout.DIAGONAL_SPLIT_LR -> {
+                val midRatio = (1f - ratio.coerceIn(0.30f, 0.55f)).coerceIn(0.35f, 0.70f)
+                val minVisibleLeft = left + width * min(midRatio + tilt, midRatio - tilt).coerceIn(0.20f, 0.80f)
+                ComicLayoutEngine.PanelRectF(minVisibleLeft, top, left + width, top + height)
+            }
+            WebtoonCompositeLayout.NONE -> ComicLayoutEngine.PanelRectF(left, top, left + width, top + height)
         }
     }
 
@@ -1566,16 +1749,16 @@ class ComicPageRenderer {
                 WebtoonCompositeLayout.NONE -> Unit
                 WebtoonCompositeLayout.INSET_BOTTOM_RIGHT,
                 WebtoonCompositeLayout.INSET_BOTTOM_LEFT -> {
-                    val insetW = width * 0.36f
-                    val insetH = height * 0.30f
-                    val margin = width * 0.04f
-                    val insetLeft = if (layout == WebtoonCompositeLayout.INSET_BOTTOM_RIGHT) {
-                        left + width - insetW - margin
-                    } else {
-                        left + margin
-                    }
-                    val insetTop = top + height - insetH - margin
-                    val dstRect = RectF(insetLeft, insetTop, insetLeft + insetW, insetTop + insetH)
+                    val subRect = computeCompositeSecondaryRect(
+                        layout = layout,
+                        left = left,
+                        top = top,
+                        width = width,
+                        height = height,
+                        secondaryRatio = panel.compositeSecondaryRatio,
+                        diagonalOffset = panel.compositeDiagonalAngleOffset
+                    )
+                    val dstRect = RectF(subRect.left, subRect.top, subRect.right, subRect.bottom)
                     val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = Color.argb(90, 0, 0, 0)
                         this.style = Paint.Style.FILL
@@ -1590,7 +1773,10 @@ class ComicPageRenderer {
                     val save = canvas.save()
                     canvas.clipRect(dstRect)
                     if (secondaryBitmap != null) {
-                        val b = computeCenterCropBounds(secondaryBitmap.width, secondaryBitmap.height, dstRect.width(), dstRect.height())
+                        val b = computeFocalCropBounds(
+                            secondaryBitmap.width, secondaryBitmap.height, dstRect.width(), dstRect.height(),
+                            panel.secondaryCropFocusX, panel.secondaryCropFocusY
+                        )
                         val srcRect = android.graphics.Rect(b[0], b[1], b[2], b[3])
                         canvas.drawBitmap(secondaryBitmap, srcRect, dstRect, bitmapPaint)
                     } else {
@@ -1600,12 +1786,19 @@ class ComicPageRenderer {
                     canvas.drawRect(dstRect, borderPaint)
                 }
                 WebtoonCompositeLayout.SPLIT_VERTICAL_LR -> {
-                    val midX = left + width * 0.5f
+                    val subRect = computeCompositeSecondaryRect(
+                        layout = layout, left = left, top = top, width = width, height = height,
+                        secondaryRatio = panel.compositeSecondaryRatio, diagonalOffset = panel.compositeDiagonalAngleOffset
+                    )
+                    val midX = subRect.left
                     val rightRect = RectF(midX, top, left + width, top + height)
                     val save = canvas.save()
                     canvas.clipRect(rightRect)
                     if (secondaryBitmap != null) {
-                        val b = computeCenterCropBounds(secondaryBitmap.width, secondaryBitmap.height, rightRect.width(), rightRect.height())
+                        val b = computeFocalCropBounds(
+                            secondaryBitmap.width, secondaryBitmap.height, rightRect.width(), rightRect.height(),
+                            panel.secondaryCropFocusX, panel.secondaryCropFocusY
+                        )
                         val srcRect = android.graphics.Rect(b[0], b[1], b[2], b[3])
                         canvas.drawBitmap(secondaryBitmap, srcRect, rightRect, bitmapPaint)
                     } else {
@@ -1620,8 +1813,10 @@ class ComicPageRenderer {
                     canvas.drawLine(midX, top, midX, top + height, dividerPaint)
                 }
                 WebtoonCompositeLayout.DIAGONAL_SPLIT_LR -> {
-                    val topX = left + width * 0.58f
-                    val botX = left + width * 0.42f
+                    val midRatio = (1f - panel.compositeSecondaryRatio.coerceIn(0.30f, 0.55f)).coerceIn(0.35f, 0.70f)
+                    val tilt = panel.compositeDiagonalAngleOffset.coerceIn(-0.25f, 0.25f)
+                    val topX = left + width * (midRatio + tilt).coerceIn(0.18f, 0.85f)
+                    val botX = left + width * (midRatio - tilt).coerceIn(0.18f, 0.85f)
                     val clipPath = Path().apply {
                         moveTo(topX, top)
                         lineTo(left + width, top)
@@ -1633,11 +1828,14 @@ class ComicPageRenderer {
                     canvas.clipPath(clipPath)
                     if (secondaryBitmap != null) {
                         val fullRect = RectF(left, top, left + width, top + height)
-                        val b = computeCenterCropBounds(secondaryBitmap.width, secondaryBitmap.height, fullRect.width(), fullRect.height())
+                        val b = computeFocalCropBounds(
+                            secondaryBitmap.width, secondaryBitmap.height, fullRect.width(), fullRect.height(),
+                            panel.secondaryCropFocusX, panel.secondaryCropFocusY
+                        )
                         val srcRect = android.graphics.Rect(b[0], b[1], b[2], b[3])
                         canvas.drawBitmap(secondaryBitmap, srcRect, fullRect, bitmapPaint)
                     } else {
-                        val rightVisibleRect = RectF(left + width * 0.50f, top, left + width, top + height)
+                        val rightVisibleRect = RectF(min(topX, botX), top, left + width, top + height)
                         drawMissingSecondaryPlaceholder(canvas, rightVisibleRect, "待补对峙副格", borderPx)
                     }
                     canvas.restoreToCount(save)
@@ -1974,12 +2172,16 @@ class ComicPageRenderer {
 
             "SFX" -> {
                 val lettering = bubble.sfxStyle
+                val isMist = lettering?.font == ComicSfxFont.WHISPER_MIST
+                val isHand = lettering?.font == ComicSfxFont.HANDWRITTEN
                 val sfxStyle = if (lettering == null) style else style.copy(
                     sfxTypeface = when (lettering.font) {
                         ComicSfxFont.DEFAULT -> style.sfxTypeface
                         ComicSfxFont.HEAVY -> Typeface.create("sans-serif-black", Typeface.BOLD)
                         ComicSfxFont.SERIF -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
                         ComicSfxFont.MONO -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                        ComicSfxFont.HANDWRITTEN -> Typeface.create("cursive", Typeface.BOLD_ITALIC)
+                        ComicSfxFont.WHISPER_MIST -> Typeface.create(Typeface.SERIF, Typeface.ITALIC)
                     },
                     sfxRotationDegrees = lettering.rotation.coerceIn(-45f, 45f),
                     sfxStrokeWidthScale = lettering.outlineScale.coerceIn(0.2f, 2f)
@@ -1991,7 +2193,12 @@ class ComicPageRenderer {
                     baseFontSize = fontSize,
                     monochrome = monochrome,
                     verticalText = effectiveVertical,
-                    style = sfxStyle
+                    style = sfxStyle,
+                    glowColor = if (isMist && !monochrome) Color.argb(145, 255, 232, 240) else null,
+                    glowRadiusScale = if (isMist) 0.9f else 0f,
+                    jitterPx = if (isHand && (lettering?.jitterPx ?: 0f) <= 0f) (fontSize * 0.12f).coerceIn(2f, 8f) else (lettering?.jitterPx ?: 0f),
+                    arcCurvature = lettering?.arcCurvature ?: 0f,
+                    mistAlpha = if (isMist && (lettering?.mistBlurAlpha ?: 1f) >= 0.99f) 0.78f else (lettering?.mistBlurAlpha ?: 1f)
                 )
             }
 
@@ -2382,7 +2589,10 @@ class ComicPageRenderer {
         secondaryOutlineColor: Int? = null,
         glowColor: Int? = null,
         glowRadiusScale: Float = 0f,
-        gradientEndColor: Int? = null
+        gradientEndColor: Int? = null,
+        jitterPx: Float = 0f,
+        arcCurvature: Float = 0f,
+        mistAlpha: Float = 1.0f
     ) {
         fun rotatedFit(w: Float, h: Float): Float {
             val angle = style.sfxRotationDegrees * PI / 180.0
@@ -2418,11 +2628,71 @@ class ComicPageRenderer {
         val secondaryOutlinePaint = secondaryOutlineColor?.let { buildStrokePaint(it, secondaryW) }
         val outlinePaint = buildStrokePaint(style.sfxOutlineColor, baseStrokeW)
         val fillColor = if (monochrome) style.ink else style.sfxAccent
+        val alphaInt = (mistAlpha.coerceIn(0.25f, 1.0f) * 255f).roundToInt()
+        outlinePaint.alpha = (outlinePaint.alpha * alphaInt) / 255
+        secondaryOutlinePaint?.let { it.alpha = (it.alpha * alphaInt) / 255 }
         val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             this.textSize = textSize
             typeface = sfxTypeface
             this.style = Paint.Style.FILL
             color = fillColor
+            alpha = alphaInt
+        }
+        val safeJitter = jitterPx.coerceIn(0f, 18f)
+        val safeArc = arcCurvature.coerceIn(-1f, 1f)
+
+        // 弧线排布分支（横排且 arcCurvature != 0）：沿二次贝塞尔曲线逐层绘制发光/描边/填充
+        if (!verticalText && abs(safeArc) >= 0.04f) {
+            val layerPaints = listOfNotNull(glowOuterPaint, glowInnerPaint, secondaryOutlinePaint, outlinePaint, fillPaint)
+            layerPaints.forEach { it.textAlign = Paint.Align.CENTER }
+            val spanW = (rect.width * 0.84f).coerceAtLeast(60f)
+            val archHeight = safeArc * min(rect.height * 0.42f, spanW * 0.28f)
+            val arcPath = Path().apply {
+                moveTo(rect.left + (rect.width - spanW) * 0.5f, rect.centerY + archHeight * 0.35f)
+                quadTo(rect.centerX, rect.centerY - archHeight, rect.left + (rect.width + spanW) * 0.5f, rect.centerY + archHeight * 0.35f)
+            }
+            val fm = fillPaint.fontMetrics
+            val vOffset = -(fm.ascent + fm.descent) * 0.5f
+            canvas.save()
+            canvas.clipRect(rect.left, rect.top, rect.right, rect.bottom)
+            canvas.rotate(style.sfxRotationDegrees * 0.45f, rect.centerX, rect.centerY)
+            layerPaints.forEach { p -> canvas.drawTextOnPath(text, arcPath, 0f, vOffset, p) }
+            canvas.restore()
+            return
+        }
+
+        // 手写微颤抖分支（横排且 jitterPx > 0）：按字符确定性施加垂直微偏移与微倾角
+        if (!verticalText && safeJitter > 0.1f) {
+            val layerPaints = listOfNotNull(glowOuterPaint, glowInnerPaint, secondaryOutlinePaint, outlinePaint, fillPaint)
+            layerPaints.forEach { it.textAlign = Paint.Align.CENTER }
+            val glyphs = text.codePoints().toArray().map { String(Character.toChars(it)) }
+            if (glyphs.isNotEmpty()) {
+                val widths = glyphs.map { fillPaint.measureText(it).coerceAtLeast(textSize * 0.36f) }
+                val totalW = widths.sum() + maxOutlineW * 2f
+                val totalH = textSize * 1.45f + safeJitter * 2f + maxOutlineW * 2f
+                val fit = rotatedFit(totalW, totalH)
+                val fm = fillPaint.fontMetrics
+                val baselineY = -(fm.ascent + fm.descent) * 0.5f
+                canvas.save()
+                canvas.clipRect(rect.left, rect.top, rect.right, rect.bottom)
+                canvas.translate(rect.centerX, rect.centerY)
+                canvas.scale(fit, fit)
+                canvas.rotate(style.sfxRotationDegrees)
+                var cursorX = -widths.sum() * 0.5f
+                for (gi in glyphs.indices) {
+                    val gw = widths[gi]
+                    val jY = sin(gi * 2.7 + 0.6).toFloat() * safeJitter
+                    val jRot = cos(gi * 3.1).toFloat() * (safeJitter * 1.4f).coerceAtMost(9f)
+                    canvas.save()
+                    canvas.translate(cursorX + gw * 0.5f, jY)
+                    canvas.rotate(jRot)
+                    layerPaints.forEach { p -> canvas.drawText(glyphs[gi], 0f, baselineY, p) }
+                    canvas.restore()
+                    cursorX += gw
+                }
+                canvas.restore()
+                return
+            }
         }
 
         if (verticalText) {

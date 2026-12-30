@@ -588,7 +588,7 @@ class ComicGenerationPipeline(
                 defaultAspect = resolvedAspect,
                 productionRequestRecorded = true,
                 mixedAspectRequested = aspectOverride == null,
-                requestedPanelCount = targetPanelCount.takeIf { it > 0 }?.coerceIn(4, 36),
+                requestedPanelCount = targetPanelCount.takeIf { it > 0 }?.coerceIn(4, ComicScriptAdapter.MAX_LLM_PANELS),
                 fidelityReport = ComicScriptAdapter.evaluateDialogueCoverage(chapterText, merged),
                 processedChars = chapterText.length,
                 truncated = false
@@ -2634,7 +2634,7 @@ class ComicGenerationPipeline(
                 } else {
                     val drawMultiplier = if (useVision) 4 else 2
                     val visionPerPanel = if (useVision) estimateModelRequestCny(1280) * 2 else 0.0
-                    val maximumPanels = targets.sumOf { it ?: if (scriptProfile != null) 36 else 12 }
+                    val maximumPanels = targets.sumOf { it ?: if (scriptProfile != null) ComicScriptAdapter.MAX_LLM_PANELS else 12 }
                     maximumPanels * (imageCostCny * drawMultiplier + visionPerPanel)
                 }
                 scriptCost + renderCost
@@ -2796,12 +2796,117 @@ class ComicGenerationPipeline(
                 val aspectRatio = mapPanelAspectToRatio(panel.aspect)
                 val stagingService = imageGenerationService.forComicStaging(dir)
                 val comfyContext = if (isComfyUi) {
+                    val dirSnap = panel.director
+                    val charBindings = order?.bindings.orEmpty().filter { it.kind == com.huangguo.drama.comic.ComicReferenceKind.CHARACTER }
+                    val isDualChars = panel.characterNames.size >= 2
+                    val regMode = if (isDualChars) {
+                        when (dirSnap?.spatialAnchor) {
+                            "DOMINANT_TOP_RECEPTIVE_BOTTOM" -> com.huangguo.drama.domain.model.ComfyUiRegionalMode.TOP_BOTTOM
+                            else -> if (dirSnap?.twoShotStaging == "OVER_DOMINANT") {
+                                com.huangguo.drama.domain.model.ComfyUiRegionalMode.TOP_BOTTOM
+                            } else {
+                                com.huangguo.drama.domain.model.ComfyUiRegionalMode.LEFT_RIGHT
+                            }
+                        }
+                    } else null
+                    val charANameRaw = panel.characterNames.getOrNull(0).orEmpty()
+                    val charBNameRaw = panel.characterNames.getOrNull(1).orEmpty()
+                    val swapDominantOrder = isDualChars && (
+                        dirSnap?.spatialAnchor == "DOMINANT_RIGHT_RECEPTIVE_LEFT" ||
+                            (dirSnap?.spatialAnchor == "DOMINANT_LEFT_RECEPTIVE_RIGHT" &&
+                                dirSnap.dominantCharacterName.isNotBlank() &&
+                                dirSnap.dominantCharacterName.equals(charBNameRaw, ignoreCase = true))
+                    )
+                    val charAName = if (swapDominantOrder) charBNameRaw else charANameRaw
+                    val charBName = if (swapDominantOrder) charANameRaw else charBNameRaw
+                    fun resolveCharBindingPath(name: String, exclude: String?, fallbackIdx: Int): String? {
+                        if (name.isNotBlank()) {
+                            charBindings.firstOrNull {
+                                it.path != exclude && it.purpose.contains(name, ignoreCase = true)
+                            }?.let { return it.path }
+                        }
+                        return charBindings.filter { it.path != exclude }.getOrNull(fallbackIdx)?.path
+                    }
+                    val regImgA = if (isDualChars) resolveCharBindingPath(charAName, null, 0) else null
+                    val regImgB = if (isDualChars) resolveCharBindingPath(charBName, regImgA, 0) else null
+                    val charAWardrobe = dirSnap?.characterWardrobeStates?.get(charAName).orEmpty().ifBlank { dirSnap?.wardrobeState.orEmpty() }
+                    val charBWardrobe = dirSnap?.characterWardrobeStates?.get(charBName).orEmpty().ifBlank { dirSnap?.wardrobeState.orEmpty() }
+                    val microHint = dirSnap?.microExpression?.takeIf { it.isNotBlank() && it != "NONE" }?.lowercase()?.replace('_', ' ').orEmpty()
+                    val regAPrompt = if (isDualChars) {
+                        listOf(
+                            charAName,
+                            charAWardrobe.takeIf { it.isNotBlank() && it != "NEAT" }?.lowercase()?.replace('_', ' ').orEmpty(),
+                            microHint,
+                            "left subject"
+                        ).filter { it.isNotBlank() }.joinToString(", ")
+                    } else ""
+                    val regBPrompt = if (isDualChars) {
+                        listOf(
+                            charBName,
+                            charBWardrobe.takeIf { it.isNotBlank() && it != "NEAT" }?.lowercase()?.replace('_', ' ').orEmpty(),
+                            panel.eyeLine.danbooruTags,
+                            "right subject"
+                        ).filter { it.isNotBlank() }.joinToString(", ")
+                    } else ""
+                    val structuredPos = buildList {
+                        panel.actionBeat.danbooruTags.takeIf(String::isNotBlank)?.let(::add)
+                        panel.eyeLine.danbooruTags.takeIf(String::isNotBlank)?.let(::add)
+                        dirSnap?.twoShotStaging?.takeIf { it.isNotBlank() && it != "NONE" }?.let { st ->
+                            when (st) {
+                                "OVER_DOMINANT" -> add("leaning over, pinning down")
+                                "WALL_PIN" -> add("kabedon, against wall")
+                                "BACK_HUG" -> add("hug from behind")
+                                "FACE_TO_FACE_CLOSE" -> add("close faces, intense eye contact")
+                            }
+                        }
+                        dirSnap?.wardrobeState?.takeIf { it.isNotBlank() && it != "NEAT" }?.let { ws ->
+                            when (ws) {
+                                "SLIGHTLY_LOOSE" -> add("open collar, slightly disheveled clothes")
+                                "DISHEVELED_FLUSHED" -> add("disheveled clothes, blush, messy hair")
+                                "HEAVY_TENSION" -> add("messy damp hair, sweat, heavy breathing")
+                                "OUTERWEAR_REMOVED" -> add("jacket removed, inner shirt only")
+                                "INNERWEAR_HALF_OFF" -> add("partially undressed, strap slip, bare shoulders")
+                                "FULLY_UNDRESSED_DRAPED" -> add("undressed, covered by blanket, bare shoulders")
+                            }
+                        }
+                        dirSnap?.microExpression?.takeIf { it.isNotBlank() && it != "NONE" }?.let { me ->
+                            when (me) {
+                                "RESTRAINED_BLUSH" -> add("blush, parted lips")
+                                "WATERY_UNFOCUSED" -> add("watery eyes, half-closed eyes")
+                                "BITING_LIP_TENSE" -> add("biting own lip, tense expression")
+                                "SWEAT_FLUSHED_BREATH" -> add("sweat, flushed face, heavy breathing")
+                                "AFTERGLOW_SOFT" -> add("afterglow, soft smile, relaxed posture")
+                            }
+                        }
+                    }
+                    val structuredNeg = buildList {
+                        if (dirSnap?.wardrobeState in setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")) {
+                            add("fully clothed")
+                            add("suit jacket")
+                            add("buttoned shirt")
+                        } else if (dirSnap?.wardrobeState == "OUTERWEAR_REMOVED") {
+                            add("suit jacket")
+                            add("overcoat")
+                        }
+                        if (isDualChars) {
+                            add("face swap")
+                            add("swapped hair color")
+                        }
+                    }
                     ComfyUiPanelContext(
                         panelIndex = panel.panelIndex,
                         characterNames = panel.characterNames,
                         bindings = order?.bindings.orEmpty(),
                         filenamePrefix = "huangguo_${panel.id.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_').ifBlank { "panel" }.take(24)}",
-                        styleSnapshot = panel.drawnStyle
+                        styleSnapshot = panel.drawnStyle,
+                        regionalSubjectAPrompt = regAPrompt,
+                        regionalSubjectBPrompt = regBPrompt,
+                        regionalModeOverride = regMode,
+                        regionalCharacterAImagePath = regImgA,
+                        regionalCharacterBImagePath = regImgB,
+                        structuredDirectorTags = structuredPos,
+                        structuredDirectorNegatives = structuredNeg,
+                        wardrobeState = dirSnap?.wardrobeState.orEmpty()
                     )
                 } else null
                 val generated = if (regionEdit != null) {

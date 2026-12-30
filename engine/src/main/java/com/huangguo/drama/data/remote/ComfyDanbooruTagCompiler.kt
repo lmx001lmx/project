@@ -123,6 +123,75 @@ object ComfyDanbooruTagCompiler {
         Regex("肩带滑落|露肩") to "(strap slip:1.2), off shoulder, exposed shoulder",
         Regex("丝袜|黑丝|高跟鞋") to "sheer pantyhose, thighhighs, high heels",
         Regex("浴袍.*敞|睡袍|浴巾") to "open bathrobe, loose robe, wet hair, post-bath glow",
+        // 发色与发型（防止中文角色卡在无英文 Tag 字段时被静默洗空）
+        Regex("银发|白发") to "silver hair, white hair",
+        Regex("黑发|乌发|墨发") to "black hair",
+        Regex("金发|黄发|浅金") to "blonde hair",
+        Regex("红发|绯发|酒红发") to "red hair",
+        Regex("褐发|棕发|栗发|茶发") to "brown hair",
+        Regex("蓝发|靛蓝发|冰蓝发") to "blue hair",
+        Regex("紫发") to "purple hair",
+        Regex("粉发") to "pink hair",
+        Regex("灰发") to "grey hair",
+        Regex("长发|及腰长发|披肩发") to "long hair",
+        Regex("短发|利落短发|碎短发") to "short hair",
+        Regex("波浪卷|大波浪|卷发") to "wavy hair",
+        Regex("高马尾|马尾") to "ponytail",
+        Regex("低马尾|丸子头|盘发") to "updo, hair bun",
+        Regex("碎发|湿发|发丝散落") to "messy hair, loose hair strands",
+        // 瞳色
+        Regex("红瞳|赤瞳|绯瞳|血瞳") to "red eyes",
+        Regex("蓝瞳|冰蓝瞳|蔚蓝瞳") to "blue eyes",
+        Regex("金瞳|琥珀瞳|金眸") to "golden eyes, amber eyes",
+        Regex("绿瞳|翡翠瞳|碧瞳") to "green eyes",
+        Regex("紫瞳") to "purple eyes",
+        Regex("黑瞳|墨瞳|深邃黑眸") to "black eyes, dark eyes",
+        Regex("褐瞳|棕瞳|茶瞳") to "brown eyes",
+        // 体型与气质锚点
+        Regex("高挑|修长|挺拔") to "tall, slender",
+        Regex("纤细|娇小|单薄") to "petite, slim",
+        Regex("宽肩|精瘦|健硕") to "broad shoulders, lean athletic build",
+        Regex("眼镜|金丝眼镜|无框眼镜") to "glasses, thin-framed glasses",
+        Regex("御姐|成熟女性|美艳") to "mature female, seductive aura",
+        Regex("男人|俊美男子|霸总|总裁") to "handsome male, sharp jawline",
+        // 常见服饰
+        Regex("黑西装|西装|西服") to "black suit, tailored suit",
+        Regex("白衬衫|衬衫") to "white shirt, collared shirt",
+        Regex("风衣|大衣") to "trench coat, overcoat",
+        Regex("晚礼服|礼服|长裙") to "evening dress, formal gown",
+        Regex("连衣裙|黑裙|短裙") to "dress, fitted skirt",
+        Regex("真丝睡衣|睡衣|吊带裙") to "silk slip dress, nightgown",
+        Regex("针织衫|毛衣") to "sweater, knitwear",
+        Regex("领带") to "necktie",
+        // 高频关键道具
+        Regex("红酒杯|高脚杯|酒杯") to "wine glass, red wine",
+        Regex("离婚协议|协议书|合同|文件") to "document, contract paper, signed paper",
+        Regex("戒指|婚戒|钻戒") to "ring, wedding ring",
+        Regex("香烟|烟头|点烟") to "cigarette, smoke",
+        Regex("手机|屏幕亮起") to "smartphone, glowing phone screen",
+        Regex("雨伞|黑伞") to "umbrella, black umbrella",
+        Regex("手铐") to "handcuffs",
+        // 常见动作与站姿
+        Regex("站立|站在|矗立") to "standing",
+        Regex("坐着|坐在|跌坐") to "sitting",
+        Regex("跪坐|跪下|单膝跪") to "kneeling",
+        Regex("躺着|躺在|仰卧|床榻") to "lying on bed, lying down",
+        Regex("倚着|靠着|靠墙") to "leaning against wall",
+        Regex("端着|拿着|握着|持着") to "holding object",
+        Regex("回头|回眸|侧头") to "looking back, over shoulder",
+        Regex("凝视|盯着|对视") to "intense gaze, staring, eye contact",
+        Regex("推开|推门|拉门") to "opening door, hand on doorknob",
+        Regex("拉住|拽住|拉扯") to "grabbing arm, pulling closer",
+        // 高频场景与背景陈设
+        Regex("落地窗.*雨|雨夜落地窗|雨夜窗") to "floor-to-ceiling window, rain on window, rainy night, city night lights",
+        Regex("雨夜|下雨|暴雨|雨滴") to "rainy night, rain, wet window, dark sky",
+        Regex("卧室|主卧|床上|床边") to "bedroom, bed, indoor",
+        Regex("办公室|书房|写字楼|总裁办") to "office, modern desk, skyscraper window, city view",
+        Regex("浴室|花洒|浴缸|镜前") to "bathroom, steam, wet tiles, glass shower",
+        Regex("车内|后座|车窗") to "car interior, backseat, night window lights",
+        Regex("走廊|玄关|门口|过道") to "hallway, corridor, doorway, dim indoor light",
+        Regex("客厅|沙发|茶几") to "living room, sofa, coffee table, lamp",
+        Regex("阳台|天台|露台|夜景") to "balcony, rooftop, night cityscape",
         // 复合排版
         Regex("复合画中画构图|右下角.*小方框") to "inset panel, picture-in-picture, white border inset closeup",
         Regex("左右双格对峙") to "split screen, vertical border, two panels side by side",
@@ -146,6 +215,47 @@ object ComfyDanbooruTagCompiler {
         Regex("脏污暗部噪点") to "muddy shadows, heavy noise, jpeg artifacts",
         Regex("网点纸黑白漫画") to "monochrome, halftone, screentone, grayscale"
     )
+
+    private val REF_BINDING_CLAUSE_REGEX = Regex("""第\d+张图用于[^；。\n]+""")
+
+    /** 提取上游参考图槽位绑定说明（如「第1张图用于角色「甲」」），供 _meta 记录而非写入英文 CLIP。 */
+    fun extractReferenceBindingInstructions(rawText: String): List<String> {
+        if (rawText.isBlank()) return emptyList()
+        return REF_BINDING_CLAUSE_REGEX.findAll(rawText)
+            .map { it.value.trim() }
+            .distinct()
+            .toList()
+    }
+
+    /**
+     * 编译分域角色提示词为纯英文 Danbooru Tag；返回 `(compiledTags, hadUnmappedChinese)`，
+     * 避免纯中文角色卡退回原文污染 SDXL/Pony CLIP。
+     */
+    fun compileRegionalTags(
+        modelName: String,
+        rawText: String,
+        includeLightCensoring: Boolean = false
+    ): Pair<String, Boolean> {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return "" to false
+        val family = detectModelFamily(modelName)
+        if (family == ModelFamily.GENERAL) return trimmed to false
+        val cleaned = REF_BINDING_CLAUSE_REGEX.replace(trimmed, " ")
+        val (compiledPos, _) = enhanceForModelFamily(
+            modelName = modelName,
+            cleanPositive = cleaned,
+            cleanNegative = "",
+            includeLightCensoring = includeLightCensoring,
+            retainRawChinesePositive = false
+        )
+        val prefix = family.qualityPrefix
+        val withoutPrefix = if (prefix.isNotBlank() && compiledPos.startsWith(prefix)) {
+            compiledPos.removePrefix(prefix).trimStart(',', ' ')
+        } else compiledPos
+        val hasCjk = CJK_REGEX.containsMatchIn(cleaned)
+        val droppedChinese = hasCjk && withoutPrefix.isBlank()
+        return withoutPrefix to droppedChinese
+    }
 
     fun detectModelFamily(modelName: String): ModelFamily {
         val clean = modelName.trim()

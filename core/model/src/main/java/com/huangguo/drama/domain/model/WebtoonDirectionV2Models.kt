@@ -125,7 +125,33 @@ enum class WebtoonRepairSemanticPreset(
         recommendedDenoise = 0.30f,
         defaultBox = NormalizedMaskBox(0.26f, 0.12f, 0.74f, 0.56f),
         instruction = "增强人物双颊绯红、耳尖与锁骨红晕及细腻微汗高光质感，保持五官结构、构图与动作完全不变"
-    )
+    );
+
+    /**
+     * 基于实际检测到的人脸归一化框动态偏移/缩放修复区域，
+     * 避免卧姿、俯身压制、侧颜或偏置构图下写死居中框框偏。
+     */
+    fun resolveBoxAroundFace(detectedFace: NormalizedMaskBox?): NormalizedMaskBox {
+        val f = detectedFace ?: return defaultBox
+        val fw = (f.right - f.left).coerceIn(0.08f, 0.90f)
+        val fh = (f.bottom - f.top).coerceIn(0.08f, 0.90f)
+        val cx = (f.left + f.right) * 0.5f
+        val cy = (f.top + f.bottom) * 0.5f
+        fun clampBox(l: Float, t: Float, r: Float, b: Float) = NormalizedMaskBox(
+            left = l.coerceIn(0f, 0.92f),
+            top = t.coerceIn(0f, 0.92f),
+            right = r.coerceIn((l + 0.08f).coerceAtMost(1f), 1f),
+            bottom = b.coerceIn((t + 0.08f).coerceAtMost(1f), 1f)
+        )
+        return when (this) {
+            FACE_EYES -> clampBox(f.left - fw * 0.18f, f.top - fh * 0.20f, f.right + fw * 0.18f, f.bottom + fh * 0.18f)
+            EYES_ONLY -> clampBox(f.left - fw * 0.04f, f.top + fh * 0.14f, f.right + fw * 0.04f, f.top + fh * 0.58f)
+            COLLAR_CLAVICLE -> clampBox(cx - fw * 0.95f, f.bottom - fh * 0.10f, cx + fw * 0.95f, f.bottom + fh * 1.15f)
+            BLUSH_SWEAT -> clampBox(f.left - fw * 0.15f, f.top + fh * 0.05f, f.right + fw * 0.15f, f.bottom + fh * 0.72f)
+            HANDS -> clampBox(cx - fw * 1.45f, f.bottom + fh * 0.15f, cx + fw * 1.45f, f.bottom + fh * 2.10f)
+            DRAPERY_FOLDS -> clampBox(cx - fw * 1.35f, f.bottom + fh * 0.25f, cx + fw * 1.35f, f.bottom + fh * 2.50f)
+        }
+    }
 }
 
 /**
@@ -309,18 +335,71 @@ enum class WebtoonEyeLine(
 /**
  * 顶通系韩漫剧本与分镜跨模块共享规则（供 `engine/LlmScriptGenerator` 与 `core/comic/ComicScriptAdapter` 共用单一真源）。
  */
+/**
+ * 漫画分格直出路径的完整顶通导演参数快照（统一 snake_case 契约，兼容驼峰旧输出）：
+ * 对齐工作室路径（LlmScriptGenerator）全部 20+ 项导演/着装/站位/微表情/视角/独白字段，避免直出时静默丢弃。
+ */
+@Serializable
+data class ComicDirectorSnapshot(
+    val shotAngle: String = "",
+    val panelRhythm: String = "",
+    val lightingPreset: String = "",
+    val twoShotStaging: String = "",
+    val dominantCharacterName: String = "",
+    val spatialAnchor: String = "",
+    val heightContrast: String = "",
+    val wardrobeState: String = "",
+    val characterWardrobeStates: Map<String, String> = emptyMap(),
+    val microExpression: String = "",
+    val detailInsertFocus: String = "",
+    val triadLayering: String = "",
+    val povMode: String = "",
+    val bubbleStyle: String = "",
+    val innerMonologue: String = "",
+    val sfxText: String = ""
+) {
+    fun hasAnyDirective(): Boolean =
+        shotAngle.isNotBlank() || panelRhythm.isNotBlank() || lightingPreset.isNotBlank() ||
+            twoShotStaging.isNotBlank() || dominantCharacterName.isNotBlank() ||
+            spatialAnchor.isNotBlank() || heightContrast.isNotBlank() ||
+            wardrobeState.isNotBlank() || characterWardrobeStates.isNotEmpty() ||
+            microExpression.isNotBlank() || detailInsertFocus.isNotBlank() ||
+            triadLayering.isNotBlank() || povMode.isNotBlank() ||
+            bubbleStyle.isNotBlank() || innerMonologue.isNotBlank() || sfxText.isNotBlank()
+}
+
 object ToptoonScriptRules {
     const val PACING_AND_DUAL_SPEAKER_RULES =
-        "条漫节奏配额：日常过渡/赶路/说明段落精炼压缩为 1～2 格快切（忌连续 6 格以上平视标准日常铺垫）；暧昧拉扯、亲密互动、眼神交锋与情绪爆发名场面主动放慢节奏，升温前预留 1～2 格零台词静音/拉长留白格蓄力，拆分视线、呼吸、指尖、衣领与反应特写等慢镜头微动作，话末最后 2 格留出情绪大格（LONG_EMOTION/FULL_BLEED_HERO）与强钩子。\n" +
-        "双人交叠与称呼递进：单格若出现双人贴近打断、抢话或交替低语，将主对白写入 characterName/dialogue，另一人的打断或气音短句写入可选数组 extraBubbles（含 speaker、text、style=STANDARD|WHISPER_FLOATING|MONOLOGUE_GRADIENT|TREMBLING_EMOTION，单人对白可省略）；严格追踪人物亲密度与称呼演变（如敬称滑向亲昵称呼/直呼其名），同一场戏升温后不得无故退回生分敬语。\n" +
-        "旁白与内心独白分层、视角锚点与分角色着装：客观叙述写 narration，角色心理活动/心声请单独写入可选字段 innerMonologue（不要混在 narration 里）；需要明确主观凝视或过肩视角时填 povMode(FIRST_PERSON_SUBJECTIVE|OVER_SHOULDER_INTIMATE|THIRD_PERSON_OBSERVER)；若同镜两位角色着装状态不对称（如一方西装整洁、另一方已褪去外套或半褪内搭），请用可选对象 characterWardrobeStates 按角色名分别标注；同场戏内衣物褪卸必须单调递进不得无故穿回（除非原文明确描写穿回衣物）。\n" +
-        "感官拟声词与导演直出：原著中的心跳、喘息、衣料摩擦、门锁声等感官拟声词请提取到可选字段 sfxText（如“扑通|哈啊…”）而非混入旁白；需要强调镜头语言时请在单镜 JSON 中按需直出以下可选导演字段：shotAngle(EYE_LEVEL|HIGH_ANGLE|LOW_ANGLE|POV|DETAIL_INSERT)、panelRhythm(COMPACT_BEAT|STANDARD|LONG_EMOTION|FULL_BLEED_HERO)、lightingPreset(AUTO|TOPTOON_SOFT_GLOW|DARK_ROOM_RIM|CURTAIN_BACKLIGHT|FLUSHED_CLOSEUP)、twoShotStaging(NONE|OVER_DOMINANT|WALL_PIN|BACK_HUG|FACE_TO_FACE_CLOSE)、dominantCharacterId(主导角色名)、spatialAnchor(AUTO|DOMINANT_TOP_RECEPTIVE_BOTTOM|DOMINANT_LEFT_RECEPTIVE_RIGHT|DOMINANT_RIGHT_RECEPTIVE_LEFT|DOMINANT_BACK_RECEPTIVE_FRONT)、heightContrast(AUTO|TALL_DOMINANT_PETITE_RECEPTIVE|MODERATE_CONTRAST|EQUAL_EYE_LEVEL)、wardrobeState(NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION|OUTERWEAR_REMOVED|INNERWEAR_HALF_OFF|FULLY_UNDRESSED_DRAPED)、microExpression(NONE|RESTRAINED_BLUSH|WATERY_UNFOCUSED|BITING_LIP_TENSE|SWEAT_FLUSHED_BREATH|AFTERGLOW_SOFT)、detailInsertFocus(NONE|HANDS_WRIST_GRIP|NECK_COLLARBONE|WAIST_FABRIC_DRAPE|SHOES_FLOOR_PROPS)、triadLayering(NONE|FOREGROUND_INTIMATE_BG_OBLIVIOUS|DOORWAY_EAVESDROP|UNDER_TABLE_COVERT)、gutterTransition(DEFAULT|COMPACT|BREATHING_WHITE|SILENT_PAUSE_WHITE|FADE_TO_DARK|DARK_SOLID|FADE_FROM_DARK|SOFT_MIST_FLASHBACK)、gutterHeightMultiplier(0.45~3.2)、compositeLayout(NONE|INSET_BOTTOM_RIGHT|INSET_BOTTOM_LEFT|SPLIT_VERTICAL_LR|DIAGONAL_SPLIT_LR)、insetFocusPrompt(画中画副格特写提示)、actionBeat(NONE|ANTICIPATION|CONTACT|PEAK|AFTERGLOW)、eyeLine(NONE|LOOKING_LEFT|LOOKING_RIGHT|LOOKING_UP|LOOKING_DOWN|EYE_CONTACT_LOCKED|AVERTED_SHY)、poseTemplateTag(姿势标签如壁咚/背后环抱/俯身压制)、bubbleStyle、sfxText、innerMonologue、povMode。"
+        "条漫节奏配额：日常过渡/赶路/说明段落精炼压缩为 1～2 格快切（忌连续 6 格以上平视标准日常铺垫）；暧昧拉扯、亲密互动、眼神交锋与情绪爆发名场面主动放慢节奏，升温前预留 1～2 格零台词静音/拉长留白格蓄力，拆分视线、呼吸、指尖、衣领与反应特写等慢镜头微动作，单话商业节奏支持 55～80 格（高潮与慢镜头戏勿强行压缩），话末最后 2 格留出情绪大格（LONG_EMOTION/FULL_BLEED_HERO）与强钩子。\n" +
+        "双人交叠与称呼递进：单格若出现双人贴近打断、抢话或交替低语，将主对白写入 bubbles（标注 speaker），另一人的打断或气音短句可用 WHISPER 或追加气泡表达；严格追踪人物亲密度与称呼演变（如敬称滑向亲昵称呼/直呼其名），同一场戏升温后不得无故退回生分敬语。\n" +
+        "旁白与内心独白分层、视角锚点与分角色着装：客观叙述写 NARRATION 气泡，角色心理活动/心声请写入 `inner_monologue`（或 THOUGHT 气泡，不要混在客观旁白里）；需要明确主观凝视或过肩视角时填 `pov_mode`；若同镜两位角色着装状态不对称（如一方西装整洁、另一方已褪去外套或半褪内搭），请用 `character_wardrobe_states` 对象按角色名分别标注；同场戏内衣物褪卸必须单调递进不得无故穿回（除非原文明确描写穿回衣物）。\n" +
+        "感官拟声词与统一 snake_case 导演字段：心跳、喘息、衣料摩擦、门锁声等感官拟声词请写入 `sfx_text`（如“扑通|哈啊…”）或 SFX 气泡，并严格按下方【JSON Schema】的 snake_case 字段名直出所需导演字段（所有枚举值均使用大写英文常量，留空可省略）。"
 
     const val COMIC_DIRECTOR_SCHEMA_HINT =
-        """                      "gutter_transition": "DEFAULT|COMPACT|BREATHING_WHITE|SILENT_PAUSE_WHITE|FADE_TO_DARK|DARK_SOLID|FADE_FROM_DARK|SOFT_MIST_FLASHBACK（可选，控制本镜后留白与渐变转场带）",
+        """                      "shot_angle": "EYE_LEVEL|HIGH_ANGLE|LOW_ANGLE|POV|DETAIL_INSERT（可选，机位视角）",
+                      "panel_rhythm": "COMPACT_BEAT|STANDARD|LONG_EMOTION|FULL_BLEED_HERO（可选，单格高度节奏）",
+                      "lighting_preset": "AUTO|TOPTOON_SOFT_GLOW|DARK_ROOM_RIM|CURTAIN_BACKLIGHT|FLUSHED_CLOSEUP（可选，顶通光影氛围）",
+                      "two_shot_staging": "NONE|OVER_DOMINANT|WALL_PIN|BACK_HUG|FACE_TO_FACE_CLOSE（可选，双人压迫互动站位）",
+                      "dominant_character": "主导角色名（可选，双人构图主次锚点）",
+                      "spatial_anchor": "AUTO|DOMINANT_TOP_RECEPTIVE_BOTTOM|DOMINANT_LEFT_RECEPTIVE_RIGHT|DOMINANT_RIGHT_RECEPTIVE_LEFT|DOMINANT_BACK_RECEPTIVE_FRONT（可选，空间方位锁定）",
+                      "height_contrast": "AUTO|TALL_DOMINANT_PETITE_RECEPTIVE|MODERATE_CONTRAST|EQUAL_EYE_LEVEL（可选，体型/身高差对比）",
+                      "wardrobe_state": "NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION|OUTERWEAR_REMOVED|INNERWEAR_HALF_OFF|FULLY_UNDRESSED_DRAPED（可选，7 阶着装凌乱度）",
+                      "character_wardrobe_states": {"角色名": "上述 7 阶枚举值（可选，双人着装不对称时使用）"},
+                      "micro_expression": "NONE|RESTRAINED_BLUSH|WATERY_UNFOCUSED|BITING_LIP_TENSE|SWEAT_FLUSHED_BREATH|AFTERGLOW_SOFT（可选，微表情锚点）",
+                      "detail_insert_focus": "NONE|HANDS_WRIST_GRIP|NECK_COLLARBONE|WAIST_FABRIC_DRAPE|SHOES_FLOOR_PROPS（可选，局部感官特写）",
+                      "triad_layering": "NONE|FOREGROUND_INTIMATE_BG_OBLIVIOUS|DOORWAY_EAVESDROP|UNDER_TABLE_COVERT（可选，三人修罗场纵深层次）",
+                      "pov_mode": "NONE|FIRST_PERSON_SUBJECTIVE|OVER_SHOULDER_INTIMATE|THIRD_PERSON_OBSERVER（可选，视角模式）",
+                      "bubble_style": "STANDARD|WHISPER_FLOATING|MONOLOGUE_GRADIENT|TREMBLING_EMOTION（可选，气泡氛围）",
+                      "inner_monologue": "角色内心独白/心理活动（可选，独立于客观旁白）",
+                      "sfx_text": "独立感官拟声词如 扑通|哈啊…（可选）",
+                      "gutter_transition": "DEFAULT|COMPACT|BREATHING_WHITE|SILENT_PAUSE_WHITE|FADE_TO_DARK|DARK_SOLID|FADE_FROM_DARK|SOFT_MIST_FLASHBACK（可选，本镜后留白与渐变转场带）",
                       "gutter_height_multiplier": 1.0,
                       "composite_layout": "NONE|INSET_BOTTOM_RIGHT|INSET_BOTTOM_LEFT|SPLIT_VERTICAL_LR|DIAGONAL_SPLIT_LR（可选，画中画小插格/斜切对峙）",
                       "inset_focus_prompt": "画中画或对切副格聚焦描述（可选，用于独立副格生图）",
+                      "secondary_crop_focus_x": 0.5,
+                      "secondary_crop_focus_y": 0.5,
+                      "composite_secondary_ratio": 0.36,
+                      "composite_diagonal_angle_offset": 0.08,
                       "action_beat": "NONE|ANTICIPATION|CONTACT|PEAK|AFTERGLOW（可选，动作相位）",
                       "eye_line": "NONE|LOOKING_LEFT|LOOKING_RIGHT|LOOKING_UP|LOOKING_DOWN|EYE_CONTACT_LOCKED|AVERTED_SHY（可选，视线引导）",
                       "pose_template_tag": "姿势标签（如壁咚/背后环抱/俯身压制，可选）","""

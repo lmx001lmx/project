@@ -220,7 +220,26 @@ enum class ComicBubbleAnchor(
     BOTTOM_LEFT("左下", 0.22f, 0.84f),
     BOTTOM_CENTER("正下", 0.50f, 0.84f),
     BOTTOM_RIGHT("右下", 0.78f, 0.84f),
-    CUSTOM("自定义", 0.50f, 0.50f)
+    CUSTOM("自定义", 0.50f, 0.50f),
+    GUTTER_TOP("上留白带", 0.50f, -0.06f),
+    GUTTER_BOTTOM("下留白带", 0.50f, 1.06f),
+    BORDER_OVERLAP_TOP("跨上边线", 0.50f, 0.0f),
+    BORDER_OVERLAP_BOTTOM("跨下边线", 0.50f, 1.0f)
+}
+
+@Serializable
+enum class ComicBubblePlacementZone(val label: String) {
+    IN_PANEL("格内"),
+    GUTTER_ABOVE("上留白带悬浮"),
+    GUTTER_BELOW("下留白带悬浮"),
+    STRADDLE_TOP("跨上边线悬浮"),
+    STRADDLE_BOTTOM("跨下边线悬浮")
+}
+
+@Serializable
+enum class ComicBubbleSubPanel(val label: String) {
+    PRIMARY("主格"),
+    SECONDARY("副格/插格")
 }
 
 @Serializable
@@ -252,14 +271,21 @@ enum class ComicPageLayoutTemplate(
 
 @Serializable
 enum class ComicSfxFont(val label: String) {
-    DEFAULT("默认"), HEAVY("粗黑"), SERIF("衬线"), MONO("等宽")
+    DEFAULT("默认"), HEAVY("粗黑"), SERIF("衬线"), MONO("等宽"),
+    HANDWRITTEN("手写颤抖"), WHISPER_MIST("水雾气音")
 }
 
 @Serializable
 data class ComicSfxStyle(
     val font: ComicSfxFont = ComicSfxFont.DEFAULT,
     val rotation: Float = -11f,
-    val outlineScale: Float = 1f
+    val outlineScale: Float = 1f,
+    /** 手写颤抖偏移幅度（px），>0 时按字形施加确定性微颤抖位移与偏角。 */
+    val jitterPx: Float = 0f,
+    /** 弧线排布弯曲率（-1f..1f；0 为直线，>0 上拱，<0 下弯）。 */
+    val arcCurvature: Float = 0f,
+    /** 水雾/柔光半透明度（0.25f..1.0f；默认 1.0 不透）。 */
+    val mistBlurAlpha: Float = 1.0f
 )
 
 @Serializable
@@ -390,7 +416,9 @@ data class ComicSpeechBubble(
     val verticalTextOverride: Boolean? = null,
     val sfxStyle: ComicSfxStyle? = null,
     val caption: ComicCaption? = null,
-    val captionStyle: ComicCaptionStyle? = null
+    val captionStyle: ComicCaptionStyle? = null,
+    val placementZone: ComicBubblePlacementZone = ComicBubblePlacementZone.IN_PANEL,
+    val targetSubPanel: ComicBubbleSubPanel = ComicBubbleSubPanel.PRIMARY
 )
 
 @Serializable
@@ -458,9 +486,14 @@ data class ComicPanel(
     val compositeLayout: WebtoonCompositeLayout? = null,
     val secondaryImagePath: String = "",
     val insetFocusPrompt: String = "",
+    val secondaryCropFocusX: Float = 0.5f,
+    val secondaryCropFocusY: Float = 0.5f,
+    val compositeSecondaryRatio: Float = 0.36f,
+    val compositeDiagonalAngleOffset: Float = 0.08f,
     val actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE,
     val eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
     val poseTemplateTag: String = "",
+    val director: com.huangguo.drama.domain.model.ComicDirectorSnapshot? = null,
     // Request-only: the project lock replaces the built-in style prefix, never the no-text constraint.
     @kotlinx.serialization.Transient val customStyleApplied: Boolean = false
 ) {
@@ -530,18 +563,28 @@ fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel): ComicP
         compositeLayout = merge(compositeLayout, expected.compositeLayout, draft.compositeLayout),
         secondaryImagePath = merge(secondaryImagePath, expected.secondaryImagePath, draft.secondaryImagePath),
         insetFocusPrompt = merge(insetFocusPrompt, expected.insetFocusPrompt, draft.insetFocusPrompt),
+        secondaryCropFocusX = merge(secondaryCropFocusX, expected.secondaryCropFocusX, draft.secondaryCropFocusX),
+        secondaryCropFocusY = merge(secondaryCropFocusY, expected.secondaryCropFocusY, draft.secondaryCropFocusY),
+        compositeSecondaryRatio = merge(compositeSecondaryRatio, expected.compositeSecondaryRatio, draft.compositeSecondaryRatio),
+        compositeDiagonalAngleOffset = merge(compositeDiagonalAngleOffset, expected.compositeDiagonalAngleOffset, draft.compositeDiagonalAngleOffset),
         actionBeat = merge(actionBeat, expected.actionBeat, draft.actionBeat),
         eyeLine = merge(eyeLine, expected.eyeLine, draft.eyeLine),
-        poseTemplateTag = merge(poseTemplateTag, expected.poseTemplateTag, draft.poseTemplateTag)
+        poseTemplateTag = merge(poseTemplateTag, expected.poseTemplateTag, draft.poseTemplateTag),
+        director = merge(director, expected.director, draft.director)
     )
     return if (merged.visualPrompt != visualPrompt || merged.cameraAngle != cameraAngle ||
         merged.characterNames != characterNames || merged.aspect != aspect ||
-        merged.lightingKey != lightingKey || merged.accentColorHint != accentColorHint) merged.invalidateDrawing()
+        merged.lightingKey != lightingKey || merged.accentColorHint != accentColorHint ||
+        merged.director != director) merged.invalidateDrawing()
     else if (merged.effects != effects || merged.bubbles != bubbles ||
         merged.gutterTransition != gutterTransition ||
         merged.gutterHeightMultiplier != gutterHeightMultiplier ||
         merged.compositeLayout != compositeLayout ||
-        merged.secondaryImagePath != secondaryImagePath) merged.copy(renderedPath = "") else merged
+        merged.secondaryImagePath != secondaryImagePath ||
+        merged.secondaryCropFocusX != secondaryCropFocusX ||
+        merged.secondaryCropFocusY != secondaryCropFocusY ||
+        merged.compositeSecondaryRatio != compositeSecondaryRatio ||
+        merged.compositeDiagonalAngleOffset != compositeDiagonalAngleOffset) merged.copy(renderedPath = "") else merged
 }
 
 @Serializable

@@ -951,42 +951,65 @@ class ImageGenerationService(
                 }
             }
         }
+        val faceOnlyCropForUndress = panelCtx?.wardrobeState?.trim()?.uppercase().let { ws ->
+            ws == "INNERWEAR_HALF_OFF" || ws == "FULLY_UNDRESSED_DRAPED"
+        }
         val uploadedCache = mutableMapOf<String, String>()
-        suspend fun uploadRef(rawPath: String): String? {
+        val tempCrops = mutableListOf<File>()
+        suspend fun uploadRef(rawPath: String, cropFaceOnly: Boolean = false): String? {
             val clean = rawPath.trim()
             if (clean.isEmpty()) return null
-            uploadedCache[clean]?.let { return it }
+            val cacheKey = if (cropFaceOnly) "face::$clean" else clean
+            uploadedCache[cacheKey]?.let { return it }
             val isRemote = clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)
             val tempDownload: File? = if (isRemote) {
                 downloadComfyTempReference(clean)
             } else null
-            val localFile = tempDownload ?: File(clean.removePrefix("file://"))
+            val rawLocalFile = tempDownload ?: File(clean.removePrefix("file://"))
+            val localFile = if (cropFaceOnly && rawLocalFile.isFile && rawLocalFile.length() > 0L) {
+                cropCharacterHeadPortrait(rawLocalFile)?.also { tempCrops += it } ?: rawLocalFile
+            } else rawLocalFile
             return try {
                 if (!localFile.isFile || localFile.length() == 0L) return null
                 val uploaded = comfyClient.uploadImage(config, localFile).wireImageName()
-                uploadedCache[clean] = uploaded
+                uploadedCache[cacheKey] = uploaded
                 uploaded
             } finally {
                 tempDownload?.delete()
             }
         }
 
-        val controlNetName = if (config.comfyUi.controlNet.enabled || config.comfyUi.secondaryControlNet.enabled) {
-            controlNetImagePath?.trim()?.takeIf(String::isNotEmpty)?.let { uploadRef(it) }
-                ?: ComfyUiWorkflowBuilder.selectControlNetReferencePath(effectiveBindings, config.comfyUi.controlNet.source)
-                    ?.let { uploadRef(it) }
-        } else null
+        val charPathsForFaceCrop = if (faceOnlyCropForUndress) {
+            effectiveBindings.filter { it.kind == com.huangguo.drama.comic.ComicReferenceKind.CHARACTER }
+                .map { it.path.trim() }.filter(String::isNotEmpty).toSet()
+        } else emptySet()
 
-        val regionalCharAName = panelCtx?.regionalCharacterAImagePath?.trim()?.takeIf(String::isNotEmpty)?.let { uploadRef(it) }
-        val regionalCharBName = panelCtx?.regionalCharacterBImagePath?.trim()?.takeIf(String::isNotEmpty)?.let { uploadRef(it) }
+        val (controlNetName, regionalCharAName, regionalCharBName, ipAdapterStyleNames, ipAdapterIdentityNames) = try {
+            val cnName = if (config.comfyUi.controlNet.enabled || config.comfyUi.secondaryControlNet.enabled) {
+                controlNetImagePath?.trim()?.takeIf(String::isNotEmpty)?.let { uploadRef(it) }
+                    ?: ComfyUiWorkflowBuilder.selectControlNetReferencePath(effectiveBindings, config.comfyUi.controlNet.source)
+                        ?.let { uploadRef(it) }
+            } else null
 
-        val (ipAdapterStyleNames, ipAdapterIdentityNames) = if (config.comfyUi.ipAdapter.enabled) {
-            val (rawStyle, rawIdentity) = ComfyUiWorkflowBuilder.splitIpAdapterReferencePaths(
-                effectiveBindings,
-                config.comfyUi.ipAdapter.maxImages
-            )
-            rawStyle.mapNotNull { uploadRef(it) }.distinct() to rawIdentity.mapNotNull { uploadRef(it) }.distinct()
-        } else emptyList<String>() to emptyList()
+            val regA = panelCtx?.regionalCharacterAImagePath?.trim()?.takeIf(String::isNotEmpty)?.let {
+                uploadRef(it, cropFaceOnly = faceOnlyCropForUndress)
+            }
+            val regB = panelCtx?.regionalCharacterBImagePath?.trim()?.takeIf(String::isNotEmpty)?.let {
+                uploadRef(it, cropFaceOnly = faceOnlyCropForUndress)
+            }
+
+            val (styleNames, idNames) = if (config.comfyUi.ipAdapter.enabled) {
+                val (rawStyle, rawIdentity) = ComfyUiWorkflowBuilder.splitIpAdapterReferencePaths(
+                    effectiveBindings,
+                    config.comfyUi.ipAdapter.maxImages
+                )
+                rawStyle.mapNotNull { uploadRef(it) }.distinct() to
+                    rawIdentity.mapNotNull { uploadRef(it, cropFaceOnly = it.trim() in charPathsForFaceCrop) }.distinct()
+            } else emptyList<String>() to emptyList()
+            ComfyUploadedRefBundle(cnName, regA, regB, styleNames, idNames)
+        } finally {
+            tempCrops.forEach { runCatching { it.delete() } }
+        }
         val ipAdapterNames = (ipAdapterStyleNames + ipAdapterIdentityNames).distinct()
 
         val validOrig = originalImageFile?.takeIf { it.isFile && it.length() > 0L }
@@ -1026,7 +1049,8 @@ class ImageGenerationService(
 
         val styleSnap = panelCtx?.styleSnapshot
         val (strippedPositive, strippedNegative) = PromptCompiler.splitInlineNegativeForComfy(prompt, negativePrompt)
-        val (compiledPositive, effectiveNegative) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
+        val refBindings = ComfyDanbooruTagCompiler.extractReferenceBindingInstructions(strippedPositive)
+        val (effectivePositive, effectiveNegative) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
             modelName = config.modelName,
             cleanPositive = strippedPositive,
             cleanNegative = strippedNegative,
@@ -1035,20 +1059,7 @@ class ImageGenerationService(
             includeLightCensoring = config.comfyUi.includeLightCensoringTags,
             characterNames = panelCtx?.characterNames.orEmpty()
         )
-        // 保留上游参考图槽位绑定说明（如「第1张图用于角色「甲」」），避免被纯中文场景词剥离逻辑误删，且严格去重只出现 1 次。
-        val refBindings = Regex("""第\d+张图用于[^；。\n]+""")
-            .findAll(strippedPositive)
-            .map { it.value.trim() }
-            .distinct()
-            .filterNot { compiledPositive.contains(it) }
-            .toList()
-        val effectivePositive = if (refBindings.isEmpty()) {
-            compiledPositive
-        } else {
-            listOf(compiledPositive, refBindings.joinToString("；"))
-                .filter { it.isNotBlank() }
-                .joinToString(", ")
-        }
+        // 参考图槽位说明（如「第1张图用于角色「甲」」）不再拼进英文 CLIP 提示词，改为写入节点 _meta（0 Token 消耗）。
         val compiled = ComfyUiWorkflowBuilder.compile(
             ComfyUiPromptRequest(
                 config = config.comfyUi,
@@ -1074,7 +1085,9 @@ class ImageGenerationService(
                 regionalSubjectBPrompt = panelCtx?.regionalSubjectBPrompt.orEmpty(),
                 regionalCharacterAIpImageName = regionalCharAName,
                 regionalCharacterBIpImageName = regionalCharBName,
-                forceRegionalMode = panelCtx?.regionalModeOverride
+                forceRegionalMode = panelCtx?.regionalModeOverride,
+                referenceBindingsMeta = refBindings.joinToString("；"),
+                wardrobeState = panelCtx?.wardrobeState.orEmpty()
             )
         )
         if (requireInpaint && "Inpaint" !in compiled.appliedFeatures) {
@@ -1083,6 +1096,48 @@ class ImageGenerationService(
         }
         return comfyClient.generate(config, compiled, outputFile)
     }
+
+    private data class ComfyUploadedRefBundle(
+        val controlNetName: String?,
+        val regionalCharAName: String?,
+        val regionalCharBName: String?,
+        val styleNames: List<String>,
+        val identityNames: List<String>
+    )
+
+    /** 脱卸/半褪镜头优先按检测到的人脸/肤色簇动态裁剪头部肖像作为 IP-Adapter 锁脸参考，阻断全衣纹理泄露。 */
+    private fun cropCharacterHeadPortrait(sourceFile: File): File? = runCatching {
+        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        val src = BitmapFactory.decodeFile(sourceFile.absolutePath, opts) ?: return@runCatching null
+        try {
+            if (src.width < 64 || src.height < 64) return@runCatching null
+            val detected = com.huangguo.drama.comic.ComicBubblePlacement.detectPrimaryFaceBox(src)
+            val (left, top, cropW, cropH) = if (detected != null) {
+                val fw = (detected.right - detected.left) * src.width
+                val fh = (detected.bottom - detected.top) * src.height
+                val l = (detected.left * src.width - fw * 0.28f).toInt().coerceIn(0, src.width - 32)
+                val t = (detected.top * src.height - fh * 0.35f).toInt().coerceIn(0, src.height - 32)
+                val r = (detected.right * src.width + fw * 0.28f).toInt().coerceIn(l + 32, src.width)
+                val b = (detected.bottom * src.height + fh * 0.20f).toInt().coerceIn(t + 32, src.height)
+                listOf(l, t, r - l, b - t)
+            } else {
+                val cw = (src.width * 0.70f).toInt().coerceIn(32, src.width)
+                val ch = (src.height * 0.42f).toInt().coerceIn(32, src.height)
+                listOf(((src.width - cw) / 2).coerceAtLeast(0), 0, cw, ch)
+            }
+            val cropped = Bitmap.createBitmap(src, left, top, cropW, cropH)
+            try {
+                keyframesDir.mkdirs()
+                val out = File.createTempFile(".comfy_face_", ".png", keyframesDir)
+                out.outputStream().use { fos -> cropped.compress(Bitmap.CompressFormat.PNG, 95, fos) }
+                out
+            } finally {
+                if (cropped !== src && !cropped.isRecycled) cropped.recycle()
+            }
+        } finally {
+            if (!src.isRecycled) src.recycle()
+        }
+    }.getOrNull()
 
     private suspend fun downloadComfyTempReference(url: String, prefix: String = ".comfy_ref_"): File = withContext(Dispatchers.IO) {
         keyframesDir.mkdirs()

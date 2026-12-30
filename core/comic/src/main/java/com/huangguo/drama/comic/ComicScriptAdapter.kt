@@ -3,6 +3,7 @@ package com.huangguo.drama.comic
 import com.huangguo.drama.agent.AgentLlmMessage
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.CharacterNameMatcher
+import com.huangguo.drama.domain.model.ComicDirectorSnapshot
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ToptoonScriptRules
 import com.huangguo.drama.domain.model.WebtoonActionBeat
@@ -84,8 +85,8 @@ object ComicScriptAdapter {
     private const val MAX_CHAPTER_CHUNKS = 4
     private const val MAX_TOTAL_CHUNKED_CHARS = DEFAULT_CHUNK_MAX_CHARS * MAX_CHAPTER_CHUNKS
     private const val MIN_TARGET_PANELS = 4
-    const val MAX_LLM_PANELS = 36
-    private const val MAX_PARSED_LLM_PANELS = 64
+    const val MAX_LLM_PANELS = 80
+    private const val MAX_PARSED_LLM_PANELS = 96
     private const val MAX_LLM_BUBBLES_PER_PANEL = 4
     private const val MAX_NARRATION_CHARS = 42
 
@@ -1223,6 +1224,39 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             ?.let { runCatching { WebtoonEyeLine.valueOf(it) }.getOrNull() }
             ?: WebtoonEyeLine.NONE
         val poseTemplateTag = obj.stringField("pose_template_tag", "poseTemplateTag").orEmpty().trim()
+        val secondaryCropFocusX = ((obj["secondary_crop_focus_x"] ?: obj["secondaryCropFocusX"]) as? JsonPrimitive)
+            ?.contentOrNull?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
+        val secondaryCropFocusY = ((obj["secondary_crop_focus_y"] ?: obj["secondaryCropFocusY"]) as? JsonPrimitive)
+            ?.contentOrNull?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
+        val compositeSecondaryRatio = ((obj["composite_secondary_ratio"] ?: obj["compositeSecondaryRatio"]) as? JsonPrimitive)
+            ?.contentOrNull?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0.20f, 0.55f) ?: 0.36f
+        val compositeDiagonalAngleOffset = ((obj["composite_diagonal_angle_offset"] ?: obj["compositeDiagonalAngleOffset"]) as? JsonPrimitive)
+            ?.contentOrNull?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(-0.25f, 0.25f) ?: 0.08f
+
+        val rawCharWardrobeObj = (obj["character_wardrobe_states"] ?: obj["characterWardrobeStates"]) as? JsonObject
+        val charWardrobeStates = rawCharWardrobeObj?.entries?.mapNotNull { (k, v) ->
+            val name = k.trim()
+            val state = (v as? JsonPrimitive)?.contentOrNull?.trim()?.uppercase(Locale.ROOT).orEmpty()
+            if (name.isEmpty() || state.isEmpty()) null else name to state
+        }?.toMap().orEmpty()
+        val director = ComicDirectorSnapshot(
+            shotAngle = obj.stringField("shot_angle", "shotAngle").orEmpty().trim().uppercase(Locale.ROOT),
+            panelRhythm = obj.stringField("panel_rhythm", "panelRhythm").orEmpty().trim().uppercase(Locale.ROOT),
+            lightingPreset = obj.stringField("lighting_preset", "lightingPreset").orEmpty().trim().uppercase(Locale.ROOT),
+            twoShotStaging = obj.stringField("two_shot_staging", "twoShotStaging").orEmpty().trim().uppercase(Locale.ROOT),
+            dominantCharacterName = obj.stringField("dominant_character", "dominantCharacter", "dominantCharacterId").orEmpty().trim(),
+            spatialAnchor = obj.stringField("spatial_anchor", "spatialAnchor").orEmpty().trim().uppercase(Locale.ROOT),
+            heightContrast = obj.stringField("height_contrast", "heightContrast").orEmpty().trim().uppercase(Locale.ROOT),
+            wardrobeState = obj.stringField("wardrobe_state", "wardrobeState").orEmpty().trim().uppercase(Locale.ROOT),
+            characterWardrobeStates = charWardrobeStates,
+            microExpression = obj.stringField("micro_expression", "microExpression").orEmpty().trim().uppercase(Locale.ROOT),
+            detailInsertFocus = obj.stringField("detail_insert_focus", "detailInsertFocus").orEmpty().trim().uppercase(Locale.ROOT),
+            triadLayering = obj.stringField("triad_layering", "triadLayering").orEmpty().trim().uppercase(Locale.ROOT),
+            povMode = obj.stringField("pov_mode", "povMode").orEmpty().trim().uppercase(Locale.ROOT),
+            bubbleStyle = obj.stringField("bubble_style", "bubbleStyle").orEmpty().trim().uppercase(Locale.ROOT),
+            innerMonologue = obj.stringField("inner_monologue", "innerMonologue").orEmpty().trim(),
+            sfxText = obj.stringField("sfx_text", "sfxText").orEmpty().trim()
+        ).takeIf { it.hasAnyDirective() }
 
         return ComicPanel(
             id = panelId,
@@ -1244,9 +1278,14 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             gutterHeightMultiplier = gutterHeightMultiplier,
             compositeLayout = compositeLayout,
             insetFocusPrompt = insetFocusPrompt,
+            secondaryCropFocusX = secondaryCropFocusX,
+            secondaryCropFocusY = secondaryCropFocusY,
+            compositeSecondaryRatio = compositeSecondaryRatio,
+            compositeDiagonalAngleOffset = compositeDiagonalAngleOffset,
             actionBeat = actionBeat,
             eyeLine = eyeLine,
-            poseTemplateTag = poseTemplateTag
+            poseTemplateTag = poseTemplateTag,
+            director = director
         )
     }
 
@@ -1273,6 +1312,14 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             val speaker = obj.stringField("speaker", "character", "name").orEmpty().trim()
             val type = parseBubbleType(obj.stringField("type", "bubble_type", "bubbleType"))
             val anchor = parseBubbleAnchor(obj.stringField("anchor", "position", "placement"), idx, readingDirection)
+            val placementZone = parseBubblePlacementZone(
+                obj.stringField("placement_zone", "placementZone"),
+                anchor
+            )
+            val targetSubPanel = when (obj.stringField("target_sub_panel", "targetSubPanel")?.trim()?.uppercase(Locale.ROOT)) {
+                "SECONDARY", "INSET", "SUB", "副格", "插格" -> ComicBubbleSubPanel.SECONDARY
+                else -> ComicBubbleSubPanel.PRIMARY
+            }
             fun coordinate(key: String, default: Float) =
                 (obj[key] as? JsonPrimitive)?.content?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: default
             ComicSpeechBubble(
@@ -1280,8 +1327,11 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
                 speaker = speaker,
                 text = text,
                 type = type,
-                anchor = anchor, normalizedX = coordinate("normalized_x", anchor.defaultX),
-                normalizedY = coordinate("normalized_y", anchor.defaultY)
+                anchor = anchor,
+                normalizedX = coordinate("normalized_x", anchor.defaultX.coerceIn(0f, 1f)),
+                normalizedY = coordinate("normalized_y", anchor.defaultY.coerceIn(0f, 1f)),
+                placementZone = placementZone,
+                targetSubPanel = targetSubPanel
             )
         }
         require(format == ComicFormat.ILLUSTRATION_PAGE || bubbles.size <= MAX_LLM_BUBBLES_PER_PANEL) {
@@ -1368,8 +1418,28 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             normalized == "BC" || normalized == "BOTTOM" || normalized.contains("中下") || normalized.contains("正下") || normalized.contains("底部") ->
                 ComicBubbleAnchor.BOTTOM_CENTER
             normalized == "BR" || normalized.contains("右下") -> ComicBubbleAnchor.BOTTOM_RIGHT
+            normalized.contains("GUTTER_TOP") || normalized.contains("上留白") -> ComicBubbleAnchor.GUTTER_TOP
+            normalized.contains("GUTTER_BOTTOM") || normalized.contains("下留白") -> ComicBubbleAnchor.GUTTER_BOTTOM
+            normalized.contains("OVERLAP_TOP") || normalized.contains("跨上") -> ComicBubbleAnchor.BORDER_OVERLAP_TOP
+            normalized.contains("OVERLAP_BOTTOM") || normalized.contains("跨下") -> ComicBubbleAnchor.BORDER_OVERLAP_BOTTOM
             normalized.contains("CUSTOM") || normalized.contains("自定义") -> ComicBubbleAnchor.CUSTOM
             else -> fallback
+        }
+    }
+
+    private fun parseBubblePlacementZone(raw: String?, anchor: ComicBubbleAnchor): ComicBubblePlacementZone {
+        val norm = raw?.trim()?.uppercase(Locale.ROOT)?.replace('-', '_')?.replace(' ', '_').orEmpty()
+        ComicBubblePlacementZone.entries.firstOrNull { it.name == norm }?.let { return it }
+        return when {
+            norm.contains("GUTTER_ABOVE") || norm.contains("上留白") -> ComicBubblePlacementZone.GUTTER_ABOVE
+            norm.contains("GUTTER_BELOW") || norm.contains("下留白") -> ComicBubblePlacementZone.GUTTER_BELOW
+            norm.contains("STRADDLE_TOP") || norm.contains("跨上") -> ComicBubblePlacementZone.STRADDLE_TOP
+            norm.contains("STRADDLE_BOTTOM") || norm.contains("跨下") -> ComicBubblePlacementZone.STRADDLE_BOTTOM
+            anchor == ComicBubbleAnchor.GUTTER_TOP -> ComicBubblePlacementZone.GUTTER_ABOVE
+            anchor == ComicBubbleAnchor.GUTTER_BOTTOM -> ComicBubblePlacementZone.GUTTER_BELOW
+            anchor == ComicBubbleAnchor.BORDER_OVERLAP_TOP -> ComicBubblePlacementZone.STRADDLE_TOP
+            anchor == ComicBubbleAnchor.BORDER_OVERLAP_BOTTOM -> ComicBubblePlacementZone.STRADDLE_BOTTOM
+            else -> ComicBubblePlacementZone.IN_PANEL
         }
     }
 

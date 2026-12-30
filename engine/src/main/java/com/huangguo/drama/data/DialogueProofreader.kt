@@ -31,10 +31,17 @@ data class ProofreadDialogueLine(
     val issues: List<DialogueLintIssue> = emptyList()
 )
 
+/** 跨话对白与物理状态承接快照：将上一话末尾的敬语/称谓亲密度及物理痕迹无缝延续至下一话。 */
+data class EpisodeContinuityCarryover(
+    val honorificByPair: Map<String, String> = emptyMap(),
+    val intimatePairs: Set<String> = emptySet(),
+    val physicalTraces: Set<String> = emptySet()
+)
+
 /**
  * 纯台词批量校对引擎（类 CSP Story Editor）：
- * 剥离画面描述纯读整章台词，自动高亮违反 `voiceCard.neverSayExamples` 禁说词
- * 或 `RELATIONSHIP_ADDRESS` 称呼矩阵的句子。
+ * 剥离画面描述纯读整章台词，自动高亮违反 `voiceCard.neverSayExamples` 禁说词、
+ * `RELATIONSHIP_ADDRESS` 称呼矩阵、跨话敬语/称谓回退及物理痕迹丢失的句子。
  */
 object DialogueProofreader {
 
@@ -44,6 +51,8 @@ object DialogueProofreader {
     private val POLITE_YOU_REGEX = Regex("""(?<![您])您(?![们])""")
     private val CASUAL_YOU_REGEX = Regex("""(?<![你迷])你(?![们好啊])""")
     private val FORMAL_TITLE_SUFFIX_REGEX = Regex("""([\u4e00-\u9fa5]{1,2})(总|先生|小姐|老师|前辈|学长|学姐|夫人|少爷|董事|经理|医生|律师)""")
+    private val PHYSICAL_TRACE_TERMS = listOf("湿发", "汗湿", "红痕", "吻痕", "指印", "衣衫凌乱", "衣领敞开", "领口微散", "发丝凌乱", "眼眶泛红", "伤痕", "渗血")
+    private val TRACE_RESET_CUE_REGEX = Regex("""吹干|擦干|洗净|换上|换好|整理好|扣好|上药|包扎|次日|第二天|几天后|数日后|清晨|翌日""")
 
     const val DEFAULT_MAX_WEBTOON_BUBBLE_CHARS = 28
 
@@ -85,16 +94,24 @@ object DialogueProofreader {
         characterProfiles: Map<String, CharacterContinuityProfile>,
         resolvedByShotIndex: Map<Int, ResolvedShotContinuity>,
         extraBubblesByShotId: Map<String, List<WebtoonExtraBubble>> = emptyMap(),
-        maxBubbleChars: Int = DEFAULT_MAX_WEBTOON_BUBBLE_CHARS
+        maxBubbleChars: Int = DEFAULT_MAX_WEBTOON_BUBBLE_CHARS,
+        priorCarryover: EpisodeContinuityCarryover? = null
     ): List<ProofreadDialogueLine> {
         val charById = characters.associateBy { it.id }
         val lines = mutableListOf<ProofreadDialogueLine>()
-        // Track honorific & formal/intimate address state per (speakerId, targetId) across the episode
-        val honorificByPair = mutableMapOf<String, String>() // "您" or "你"
+        // Track honorific & formal/intimate address state per (speakerId, targetId), seeded from previous episode
+        val honorificByPair = priorCarryover?.honorificByPair?.toMutableMap() ?: mutableMapOf()
         val addressTierByPair = mutableMapOf<String, String>() // "FORMAL:<term>" or "INTIMATE:<term>"
-        val sawIntimateByPair = mutableSetOf<String>()
+        val sawIntimateByPair = priorCarryover?.intimatePairs?.toMutableSet() ?: mutableSetOf()
+        val carriedTraces = priorCarryover?.physicalTraces.orEmpty()
+        val orderedShots = shots.sortedBy { it.shotIndex }
+        var checkedCrossEpTraces = false
+        val chapterTextJoined = orderedShots.joinToString(" ") { "${it.visualPrompt} ${it.dialogue} ${it.narration}" }
+        val traceResetInChapter = TRACE_RESET_CUE_REGEX.containsMatchIn(
+            orderedShots.take(4).joinToString(" ") { "${it.visualPrompt} ${it.dialogue} ${it.narration}" }
+        )
 
-        for (shot in shots.sortedBy { it.shotIndex }) {
+        for (shot in orderedShots) {
             val rawDialogue = shot.dialogue.trim()
             val extraLines = extraBubblesByShotId[shot.id].orEmpty()
                 .filter { it.text.isNotBlank() }
@@ -275,6 +292,24 @@ object DialogueProofreader {
                     )
                 }
 
+                if (!checkedCrossEpTraces && carriedTraces.isNotEmpty() && !traceResetInChapter) {
+                    checkedCrossEpTraces = true
+                    val missing = carriedTraces.filterNot { chapterTextJoined.contains(it) }
+                    if (missing.isNotEmpty()) {
+                        issues += DialogueLintIssue(
+                            episodeId = episode.id,
+                            episodeNumber = episode.episodeNumber,
+                            shotIndex = shot.shotIndex,
+                            speakerId = speakerId,
+                            speakerName = speakerName,
+                            dialogueLine = speechText,
+                            kind = "PHYSICAL_TRACE_LOST",
+                            message = "上一话末尾保留的物理痕迹（${missing.joinToString("、")}）在本话未承接，且未见吹干/换衣/转场线索",
+                            severity = DialogueLintSeverity.WARNING
+                        )
+                    }
+                }
+
                 lines += ProofreadDialogueLine(
                     episodeId = episode.id,
                     episodeNumber = episode.episodeNumber,
@@ -287,6 +322,62 @@ object DialogueProofreader {
             }
         }
         return lines
+    }
+
+    /** 从本话末尾提取可跨话继承的敬语/称呼亲密度与未清除物理痕迹快照。 */
+    fun extractEpisodeCarryover(
+        shots: List<StoryboardShot>,
+        characters: List<CharacterAsset>,
+        priorCarryover: EpisodeContinuityCarryover? = null
+    ): EpisodeContinuityCarryover {
+        val charById = characters.associateBy { it.id }
+        val honorificByPair = priorCarryover?.honorificByPair?.toMutableMap() ?: mutableMapOf()
+        val intimatePairs = priorCarryover?.intimatePairs?.toMutableSet() ?: mutableSetOf()
+        val traces = priorCarryover?.physicalTraces?.toMutableSet() ?: mutableSetOf()
+
+        for (shot in shots.sortedBy { it.shotIndex }) {
+            val combined = "${shot.visualPrompt} ${shot.dialogue} ${shot.narration}"
+            if (TRACE_RESET_CUE_REGEX.containsMatchIn(combined)) {
+                traces.clear()
+            }
+            for (term in PHYSICAL_TRACE_TERMS) {
+                if (combined.contains(term)) traces += term
+            }
+            for (rawLine in shot.dialogue.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }) {
+                val match = SPEAKER_PREFIX_REGEX.matchEntire(rawLine)
+                val speakerLabel = match?.groupValues?.get(1)?.trim().orEmpty()
+                val speechText = match?.groupValues?.get(2)?.trim().orEmpty().ifBlank { rawLine }
+                val speaker = resolveSpeaker(speakerLabel, shot.characterIds, characters, charById) ?: continue
+                val unquoted = QUOTED_SEGMENT_REGEX.replace(speechText, "")
+                val partnerIds = shot.characterIds.filter { it != speaker.id && it in charById }
+                val singlePartner = partnerIds.singleOrNull()
+                if (singlePartner != null) {
+                    val key = "${speaker.id}->$singlePartner"
+                    val hasPolite = POLITE_YOU_REGEX.containsMatchIn(unquoted)
+                    val hasCasual = CASUAL_YOU_REGEX.containsMatchIn(unquoted)
+                    if (hasPolite && !hasCasual) honorificByPair[key] = "您"
+                    else if (hasCasual && !hasPolite) honorificByPair[key] = "你"
+                }
+                for (pid in partnerIds) {
+                    val target = charById[pid] ?: continue
+                    val targetName = target.name.trim()
+                    if (targetName.length < 2) continue
+                    val key = "${speaker.id}->$pid"
+                    val given = if (targetName.length >= 3) targetName.drop(1) else targetName
+                    val petForm = "阿${targetName.last()}"
+                    val formalMatch = FORMAL_TITLE_SUFFIX_REGEX.findAll(unquoted)
+                        .firstOrNull { it.groupValues[1] == targetName.take(1) || it.groupValues[1] == targetName.take(2) }
+                    if (unquoted.contains(petForm) || (formalMatch == null && (unquoted.contains(targetName) || (given.length >= 2 && unquoted.contains(given))))) {
+                        intimatePairs += key
+                    }
+                }
+            }
+        }
+        return EpisodeContinuityCarryover(
+            honorificByPair = honorificByPair,
+            intimatePairs = intimatePairs,
+            physicalTraces = traces
+        )
     }
 
     /** 导出剥离画面描述后的纯台词校对文本。 */

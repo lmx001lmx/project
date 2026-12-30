@@ -849,6 +849,15 @@ private fun ShotRegionRepairDialog(
     var rectBoxes by remember(shotId) { mutableStateOf<List<NormalizedMaskBox>>(emptyList()) }
     var activePoints by remember(shotId) { mutableStateOf<List<Offset>>(emptyList()) }
     var canvasSize by remember(shotId) { mutableStateOf(IntSize.Zero) }
+    var detectedFaceBox by remember(shotId, keyframeLocalPath) { mutableStateOf<NormalizedMaskBox?>(null) }
+    androidx.compose.runtime.LaunchedEffect(shotId, keyframeLocalPath) {
+        detectedFaceBox = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val file = java.io.File(keyframeLocalPath)
+            if (file.isFile && file.length() > 0L) {
+                com.huangguo.drama.comic.ComicBubblePlacement.detectPrimaryFaceBox(file)
+            } else null
+        }
+    }
     val aspect = remember(keyframeLocalPath) {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(keyframeLocalPath, opts)
@@ -981,10 +990,15 @@ private fun ShotRegionRepairDialog(
                             selectedPreset = preset
                             instruction = preset.instruction
                             denoise = preset.recommendedDenoise
-                            rectBoxes = listOf(preset.defaultBox)
+                            rectBoxes = listOf(preset.resolveBoxAroundFace(detectedFaceBox))
                         }
                     }
                 }
+                Text(
+                    text = if (detectedFaceBox != null) "已基于画面人脸/肤色簇动态定位修复框（可继续拖动涂抹微调）" else "未检出明显人脸区域，当前使用默认构图框（建议手动微调）",
+                    fontSize = 10.5.sp,
+                    color = if (detectedFaceBox != null) HuangguoColors.MangoGold else HuangguoColors.TextMuted
+                )
                 OutlinedTextField(
                     value = instruction,
                     onValueChange = { instruction = it },

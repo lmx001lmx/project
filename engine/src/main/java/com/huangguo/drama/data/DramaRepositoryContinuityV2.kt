@@ -329,13 +329,25 @@ suspend fun DramaRepository.proofreadEpisodeDialogue(
             .mapValues { it.value.extraBubbles }
             .filterValues { it.isNotEmpty() }
     }.getOrDefault(emptyMap())
+    val priorCarryover = runCatching {
+        val earlierEps = dao.getProjectEpisodes(projectId).map { it.toDomain() }
+            .filter { it.episodeNumber < episode.episodeNumber }
+            .sortedBy { it.episodeNumber }
+        var acc: EpisodeContinuityCarryover? = null
+        for (prevEp in earlierEps) {
+            val prevShots = dao.getEpisodeShots(prevEp.id).map { it.toDomain() }
+            acc = DialogueProofreader.extractEpisodeCarryover(prevShots, chars, priorCarryover = acc)
+        }
+        acc
+    }.getOrNull()
     DialogueProofreader.proofreadChapter(
         episode = episode,
         shots = shots,
         characters = chars,
         characterProfiles = profiles,
         resolvedByShotIndex = bundle.resolvedByShotIndex,
-        extraBubblesByShotId = extraBubblesByShotId
+        extraBubblesByShotId = extraBubblesByShotId,
+        priorCarryover = priorCarryover
     )
 }
 

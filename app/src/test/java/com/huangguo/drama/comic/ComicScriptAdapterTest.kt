@@ -62,7 +62,7 @@ class ComicScriptAdapterTest {
         val panel = """{"visual_prompt":"雨巷"}"""
         val bubbles = List(5) { """{"text":"台词$it"}""" }.joinToString(",")
         val responses = listOf(
-            AgentLlmTurnResult("""{"panels":[${List(37) { panel }.joinToString(",")}]}"""),
+            AgentLlmTurnResult("""{"panels":[${List(81) { panel }.joinToString(",")}]}"""),
             AgentLlmTurnResult("""{"panels":[{"visual_prompt":"巷口","bubbles":[$bubbles]}]}"""),
             AgentLlmTurnResult("""{"panels":[$panel]}""", finishReason = "length")
         )
@@ -77,7 +77,7 @@ class ComicScriptAdapterTest {
         }
         val pipeline = ComicGenerationPipeline(ComicBookStore(tempFolder.root), llmBackend = backend,
             panelImageGenerator = { _, _, _, _ -> error("unexpected drawing") })
-        for ((i, reason) in listOf("37 格", "5 个气泡", "截断").withIndex()) {
+        for ((i, reason) in listOf("81 格", "5 个气泡", "截断").withIndex()) {
             val error = runCatching { pipeline.adaptChapter("p", "c$i", "雨巷", "路灯亮起。", llmProfile = profile, apiKey = "mock") }.exceptionOrNull()
             assertTrue(error.toString(), reason in error?.message.orEmpty())
         }
@@ -932,9 +932,9 @@ class ComicScriptAdapterTest {
         val clampedHigh = ComicScriptAdapter.buildComicScriptMessages(
             chapterTitle = "上限钳制",
             chapterText = "雨夜天台。",
-            targetPanelCount = 80
+            targetPanelCount = 120
         )
-        assertTrue(clampedHigh[0].content.orEmpty().contains("36 格"))
+        assertTrue(clampedHigh[0].content.orEmpty().contains("80 格"))
     }
 
     @Test

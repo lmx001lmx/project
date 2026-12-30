@@ -7,6 +7,37 @@ private val PREVIOUS_REF_BREAKER_REGEX = Regex(
     """换装|换衣|脱衣|脱下|褪去|浴袍|睡衣|礼服|次日|第二天|几天后|数日后|闪回|回忆|梦境|转场|切至|来到|回到"""
 )
 
+private val WARDROBE_PROGRESSION_RANK: Map<String, Int> = mapOf(
+    "NEAT" to 0,
+    "SLIGHTLY_LOOSE" to 1,
+    "DISHEVELED_FLUSHED" to 2,
+    "HEAVY_TENSION" to 3,
+    "OUTERWEAR_REMOVED" to 4,
+    "INNERWEAR_HALF_OFF" to 5,
+    "FULLY_UNDRESSED_DRAPED" to 6
+)
+
+private fun panelBreaksPreviousByWardrobe(previous: ComicPanel, current: ComicPanel): Boolean {
+    val curState = current.director?.wardrobeState?.trim()?.uppercase().orEmpty()
+    val prevState = previous.director?.wardrobeState?.trim()?.uppercase().orEmpty()
+    if (curState in setOf("OUTERWEAR_REMOVED", "INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")) {
+        return true
+    }
+    val curRank = WARDROBE_PROGRESSION_RANK[curState]
+    val prevRank = WARDROBE_PROGRESSION_RANK[prevState] ?: 0
+    if (curRank != null && curRank >= 2 && prevRank <= 1) return true
+    val curMap = current.director?.characterWardrobeStates.orEmpty()
+    if (curMap.values.any { it.trim().uppercase() in setOf("OUTERWEAR_REMOVED", "INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED") }) {
+        return true
+    }
+    val prevMap = previous.director?.characterWardrobeStates.orEmpty()
+    return curMap.any { (name, st) ->
+        val cr = WARDROBE_PROGRESSION_RANK[st.trim().uppercase()] ?: return@any false
+        val pr = WARDROBE_PROGRESSION_RANK[prevMap[name]?.trim()?.uppercase().orEmpty()] ?: prevRank
+        cr >= 2 && pr <= 1
+    }
+}
+
 @Serializable
 data class ComicProp(
     val name: String,
@@ -314,7 +345,7 @@ fun ComicBibleState?.referencesFor(
                 previous.sceneName.trim().equals(panel.sceneName.trim(), ignoreCase = true)
             val outfitOrTimeBreak = PREVIOUS_REF_BREAKER_REGEX.containsMatchIn(
                 "${panel.visualPrompt} ${panel.cameraAngle}"
-            )
+            ) || panelBreaksPreviousByWardrobe(previous, panel)
             if (sameScene && !outfitOrTimeBreak) {
                 bindings += ComicImageBinding(previous.imagePath.trim(), "上一格衔接，延续光影、色温和背景布局，按当前分镜改变动作和镜头", ComicReferenceKind.PREVIOUS)
                 addedPreviousPanel = true

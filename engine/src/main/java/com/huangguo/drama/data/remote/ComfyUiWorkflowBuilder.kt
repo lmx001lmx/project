@@ -79,7 +79,11 @@ data class ComfyUiPromptRequest(
     val regionalSubjectBPrompt: String = "",
     val regionalCharacterAIpImageName: String? = null,
     val regionalCharacterBIpImageName: String? = null,
-    val forceRegionalMode: ComfyUiRegionalMode? = null
+    val forceRegionalMode: ComfyUiRegionalMode? = null,
+    /** 参考图槽位绑定说明，写入正向 CLIPTextEncode 的 _meta（不进入 CLIP 文本，0 Token 消耗）。 */
+    val referenceBindingsMeta: String = "",
+    /** 7 阶着装凌乱度状态：脱卸/半褪镜头自动切换低服饰泄露 IP-Adapter 权重策略。 */
+    val wardrobeState: String = ""
 )
 
 data class ComfyUiCompiledWorkflow(
@@ -731,27 +735,24 @@ object ComfyUiWorkflowBuilder {
                     val combineABId = idGen.next()
                     val combineBaseId = idGen.next()
                     val family = ComfyDanbooruTagCompiler.detectModelFamily(checkpoint)
-                    fun compileRegional(raw: String): String {
-                        val trimmed = raw.trim()
-                        if (family == ComfyDanbooruTagCompiler.ModelFamily.GENERAL || trimmed.isEmpty()) return trimmed
-                        val (compiledPos, _) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
+                    fun compileRegional(raw: String, label: String): String {
+                        val (tags, dropped) = ComfyDanbooruTagCompiler.compileRegionalTags(
                             modelName = checkpoint,
-                            cleanPositive = trimmed,
-                            cleanNegative = "",
+                            rawText = raw,
                             includeLightCensoring = config.includeLightCensoringTags
                         )
-                        val prefix = family.qualityPrefix
-                        return if (prefix.isNotBlank() && compiledPos.startsWith(prefix)) {
-                            compiledPos.removePrefix(prefix).trimStart(',', ' ').ifBlank { trimmed }
-                        } else compiledPos
+                        if (dropped) {
+                            notices += "分域提示词[$label]未命中英文 Tag 词典，已跳过纯中文原文以避免浪费 CLIP Token（建议在角色设定补充英文外貌标签）"
+                        }
+                        return if (family == ComfyDanbooruTagCompiler.ModelFamily.GENERAL) raw.trim() else tags
                     }
                     nodes[encAId] = MutableNode(
                         "CLIPTextEncode",
-                        linkedMapOf("text" to JsonPrimitive(compileRegional(request.regionalSubjectAPrompt)), "clip" to clipLink)
+                        linkedMapOf("text" to JsonPrimitive(compileRegional(request.regionalSubjectAPrompt, "A")), "clip" to clipLink)
                     )
                     nodes[encBId] = MutableNode(
                         "CLIPTextEncode",
-                        linkedMapOf("text" to JsonPrimitive(compileRegional(request.regionalSubjectBPrompt)), "clip" to clipLink)
+                        linkedMapOf("text" to JsonPrimitive(compileRegional(request.regionalSubjectBPrompt, "B")), "clip" to clipLink)
                     )
                     nodes[maskCondAId] = MutableNode(
                         "ConditioningSetMask",
@@ -967,9 +968,20 @@ object ComfyUiWorkflowBuilder {
         // Optional IP-Adapter (supports independent STYLE vs identity/scene/continuity paths)
         if (config.ipAdapter.enabled) {
             val maxIp = config.ipAdapter.maxImages.coerceIn(0, 8)
+            val regionalExcludedNames = if (hasRegionalIpImgs) {
+                setOfNotNull(
+                    request.regionalCharacterAIpImageName?.trim()?.takeIf(String::isNotEmpty),
+                    request.regionalCharacterBIpImageName?.trim()?.takeIf(String::isNotEmpty)
+                )
+            } else emptySet()
             val explicitStyleImages = request.ipAdapterStyleImageNames.map(String::trim).filter(String::isNotEmpty).distinct()
-            val explicitIdentityImages = request.ipAdapterIdentityImageNames.map(String::trim).filter(String::isNotEmpty).distinct()
-            val combinedFallback = request.ipAdapterImageNames.map(String::trim).filter(String::isNotEmpty).distinct()
+            // 分域 MaskedIPA(2) 生效时剔除已按 attn_mask 绑定区域 A/B 的角色图，避免全局无遮罩混脸抵消隔离效果
+            val explicitIdentityImages = request.ipAdapterIdentityImageNames.map(String::trim)
+                .filter { it.isNotEmpty() && it !in regionalExcludedNames }
+                .distinct()
+            val combinedFallback = request.ipAdapterImageNames.map(String::trim)
+                .filter { it.isNotEmpty() && it !in regionalExcludedNames }
+                .distinct()
             val styleImages = explicitStyleImages.take(maxIp)
             val identityImages = explicitIdentityImages.filterNot { it in styleImages }.take((maxIp - styleImages.size).coerceAtLeast(0))
             val hasSplitInput = config.ipAdapter.splitStyleAndIdentity && (styleImages.isNotEmpty() || identityImages.isNotEmpty())
@@ -1072,9 +1084,23 @@ object ComfyUiWorkflowBuilder {
                             parts += "style=${styleImages.size}"
                         }
                         if (identityImages.isNotEmpty()) {
-                            val (iStart, iEnd) = orderedRange(config.ipAdapter.identityStartAt, config.ipAdapter.identityEndAt, 0f, 1f)
+                            val isUndressedShot = request.wardrobeState.trim().uppercase() in setOf(
+                                "INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED"
+                            )
+                            val isFaceIdPreset = config.ipAdapter.preset.contains("FACEID", ignoreCase = true)
+                            val (rawStart, rawEnd) = orderedRange(config.ipAdapter.identityStartAt, config.ipAdapter.identityEndAt, 0f, 1f)
+                            val iStart = rawStart
+                            val iEnd = when {
+                                isUndressedShot && !isFaceIdPreset -> rawEnd.coerceAtMost(0.72f).coerceAtLeast(iStart)
+                                isUndressedShot && isFaceIdPreset -> rawEnd.coerceAtMost(0.85f).coerceAtLeast(iStart)
+                                else -> rawEnd
+                            }
                             val iWeight = config.ipAdapter.identityWeight.finiteCoerceIn(0f, 2f, 0.75f).toDouble()
-                            val iType = config.ipAdapter.identityWeightType.trim().ifBlank { "linear" }
+                            val configuredType = config.ipAdapter.identityWeightType.trim().ifBlank { "linear" }
+                            val iType = if (isUndressedShot && !isFaceIdPreset) "ease in-out" else configuredType
+                            if (isUndressedShot && !isFaceIdPreset) {
+                                notices += "脱卸镜头已自动降低全局 IP-Adapter 服饰泄露（weight_type=ease in-out, end_at=${"%.2f".format(Locale.US, iEnd)}；推荐配合 FaceID 预设）"
+                            }
                             val idIpaId = idGen.next()
                             nodes[idIpaId] = MutableNode(
                                 "IPAdapterAdvanced",
@@ -1118,7 +1144,20 @@ object ComfyUiWorkflowBuilder {
                     val regMaskB = regionalMaskBLink
                     val regIpaLoader = sharedIpaLoaderLink
                     if (hasRegionalIpImgs && regMaskA != null && regMaskB != null && regIpaLoader != null) {
+                        val isUndressedShot = request.wardrobeState.trim().uppercase() in setOf(
+                            "INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED"
+                        )
+                        val isFaceIdPreset = config.ipAdapter.preset.contains("FACEID", ignoreCase = true)
                         val charW = config.regional.perCharacterIpWeight.finiteCoerceIn(0f, 2f, 0.72f).toDouble()
+                        val charWeightType = if (isUndressedShot && !isFaceIdPreset) "ease in-out" else "linear"
+                        val charEndAt = when {
+                            isUndressedShot && !isFaceIdPreset -> 0.72
+                            isUndressedShot && isFaceIdPreset -> 0.85
+                            else -> 1.0
+                        }
+                        if (isUndressedShot && !isFaceIdPreset) {
+                            notices += "分域 MaskedIPA(2) 已切换低服饰泄露策略（weight_type=ease in-out, end_at=0.72）"
+                        }
                         val charImgAId = idGen.next()
                         val charImgBId = idGen.next()
                         val ipaAId = idGen.next()
@@ -1133,10 +1172,10 @@ object ComfyUiWorkflowBuilder {
                                 "image" to link(charImgAId, 0),
                                 "attn_mask" to regMaskA,
                                 "weight" to JsonPrimitive(charW),
-                                "weight_type" to JsonPrimitive("linear"),
+                                "weight_type" to JsonPrimitive(charWeightType),
                                 "combine_embeds" to JsonPrimitive(combineEmbeds),
                                 "start_at" to JsonPrimitive(0.0),
-                                "end_at" to JsonPrimitive(1.0),
+                                "end_at" to JsonPrimitive(charEndAt),
                                 "embeds_scaling" to JsonPrimitive(embedsScaling)
                             )
                         )
@@ -1148,10 +1187,10 @@ object ComfyUiWorkflowBuilder {
                                 "image" to link(charImgBId, 0),
                                 "attn_mask" to regMaskB,
                                 "weight" to JsonPrimitive(charW),
-                                "weight_type" to JsonPrimitive("linear"),
+                                "weight_type" to JsonPrimitive(charWeightType),
                                 "combine_embeds" to JsonPrimitive(combineEmbeds),
                                 "start_at" to JsonPrimitive(0.0),
-                                "end_at" to JsonPrimitive(1.0),
+                                "end_at" to JsonPrimitive(charEndAt),
                                 "embeds_scaling" to JsonPrimitive(embedsScaling)
                             )
                         )
@@ -1388,11 +1427,17 @@ object ComfyUiWorkflowBuilder {
             }
         }
 
+        if (request.referenceBindingsMeta.isNotBlank() && roles.positiveNodeId.isNotEmpty()) {
+            nodes[roles.positiveNodeId]?.meta?.put("reference_bindings", JsonPrimitive(request.referenceBindingsMeta.trim()))
+        }
         val finalGraph = buildJsonObject {
             nodes.forEach { (id, node) ->
                 put(id, buildJsonObject {
                     put("class_type", node.classType)
                     put("inputs", JsonObject(node.inputs))
+                    if (node.meta.isNotEmpty()) {
+                        put("_meta", JsonObject(node.meta))
+                    }
                 })
             }
         }
@@ -1408,7 +1453,11 @@ object ComfyUiWorkflowBuilder {
         )
     }
 
-    private data class MutableNode(val classType: String, val inputs: LinkedHashMap<String, JsonElement>)
+    private data class MutableNode(
+        val classType: String,
+        val inputs: LinkedHashMap<String, JsonElement>,
+        val meta: LinkedHashMap<String, JsonElement> = linkedMapOf()
+    )
 
     private data class SplitRegionSpec(
         val aw: Int, val ah: Int,
@@ -1445,7 +1494,9 @@ object ComfyUiWorkflowBuilder {
                 ?: throw IllegalArgumentException("节点 #$id 缺少有效的 class_type")
             val inputs = LinkedHashMap<String, JsonElement>()
             (obj["inputs"] as? JsonObject)?.forEach { (k, v) -> inputs[k] = v }
-            out[id] = MutableNode(classType, inputs)
+            val meta = LinkedHashMap<String, JsonElement>()
+            (obj["_meta"] as? JsonObject)?.forEach { (k, v) -> meta[k] = v }
+            out[id] = MutableNode(classType, inputs, meta)
         }
         return out
     }
