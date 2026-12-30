@@ -280,7 +280,7 @@ internal fun compactPromptForNaturalLanguageCloud(
     val modelAdapted = if (isAgnes) adaptPromptForAgnesManhwa(safeBase) else safeBase
     val budget = maxChars.coerceAtLeast(1)
     val normalized = modelAdapted.replace(Regex("""[ \t]{2,}"""), " ").trim()
-    if (normalized.length <= budget) {
+    if (normalized.length <= budget && !isAgnes) {
         return normalized.replace(Regex("""\s*\n+\s*"""), " ").trim()
     }
     val coarseSegments = normalized

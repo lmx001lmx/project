@@ -163,11 +163,13 @@ class AgnesAndSunburstAdaptationTest {
         )
         val sunburstAlias = ImageModelConfig(
             providerType = ImageProviderType.OPENAI_COMPAT,
+            apiKey = "sk-test",
             modelName = "group/t",
             modelFamily = ImageModelFamily.GPT_IMAGE_26_SUNBURST
         )
         val agnesAlias = ImageModelConfig(
             providerType = ImageProviderType.OPENAI_COMPAT,
+            apiKey = "sk-test",
             modelName = "group/2",
             modelFamily = ImageModelFamily.AGNES_IMAGE_25_FLASH
         )

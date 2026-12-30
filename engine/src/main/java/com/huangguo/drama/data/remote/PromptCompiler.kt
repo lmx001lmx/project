@@ -543,9 +543,7 @@ object PromptCompiler {
             }
             if (label.isNotEmpty()) hints += "主光方向：$label"
         }
-        if (winningLightingSource == LightingSource.COLOR_SCRIPT &&
-            colorScript != null && colorScript.lightingTokens.isNotBlank()
-        ) {
+        if (colorScript != null && colorScript.lightingTokens.isNotBlank()) {
             val label = colorScript.label.trim().ifBlank { colorScript.id }
             hints += "色彩脚本（$label）：${colorScript.lightingTokens.trim()}"
         }
