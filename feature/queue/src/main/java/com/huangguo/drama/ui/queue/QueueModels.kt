@@ -222,6 +222,7 @@ fun QueueTaskItem.failureGroup(): String = when (errorCategory.ifBlank {
     BatchGenerationWorker.ERROR_CATEGORY_AUTH -> "鉴权"
     BatchGenerationWorker.ERROR_CATEGORY_QUOTA -> "额度"
     BatchGenerationWorker.ERROR_CATEGORY_BUDGET -> "预算"
+    BatchGenerationWorker.ERROR_CATEGORY_MODERATION -> "审核拒图"
     BatchGenerationWorker.ERROR_CATEGORY_INVALID_INPUT -> "输入参数"
     else -> "其他"
 }

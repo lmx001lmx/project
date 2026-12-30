@@ -131,7 +131,8 @@ data class ComicBibleState(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val cloudSafetyTier: com.huangguo.drama.domain.model.WebtoonCloudSafetyTier? = null
 ) {
     companion object {
-        const val DEFAULT_MAX_REFERENCE_IMAGES: Int = 4
+        /** 默认 6 张以容纳「画风(1) + 双人/三人角色(2–3) + 上一格(1) + 场景(1)」，避免双人戏静默裁掉场景图。 */
+        const val DEFAULT_MAX_REFERENCE_IMAGES: Int = 6
         const val MAX_REFERENCE_IMAGES_LIMIT: Int = 10
     }
 

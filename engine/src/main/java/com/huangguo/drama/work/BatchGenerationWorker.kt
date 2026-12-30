@@ -1096,6 +1096,7 @@ class BatchGenerationWorker(
         const val ERROR_CATEGORY_TIMEOUT = "timeout"
         const val ERROR_CATEGORY_NETWORK = "network_error"
         const val ERROR_CATEGORY_SERVER = "server_error"
+        const val ERROR_CATEGORY_MODERATION = "moderation_blocked"
         const val ERROR_CATEGORY_UNKNOWN = "unknown_error"
         const val KEY_STAGE = "stage"
         const val KEY_STATUS_MESSAGE = "status_message"
@@ -1190,6 +1191,28 @@ class BatchGenerationWorker(
         private val HTTP_429_REGEX = Regex("(?<!\\d)429(?!\\d)")
         private val HTTP_5XX_REGEX = Regex("(?<!\\d)5\\d{2}(?!\\d)")
 
+        private val MODERATION_BLOCK_REGEX = Regex(
+            """content_policy|content\s+policy|moderation|safety\s+(?:system|filter)|policy\s+violation|nsfw|sexual|explicit\s+content|inappropriate|审核未通过|审核拒绝|审核拦截|安全策略|敏感词|违规|拒图|风控|被拒绝生成""",
+            RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * 对被云端风控（`moderation_blocked`）拦截的提示词做安全视觉转译，便于批量一键改写重试。
+         */
+        fun rewritePromptForModerationRetry(
+            prompt: String,
+            safetyTier: com.huangguo.drama.domain.model.WebtoonCloudSafetyTier =
+                com.huangguo.drama.domain.model.WebtoonCloudSafetyTier.SILHOUETTE_MIST
+        ): String {
+            val sanitized = safetyTier.sanitizeCloudVisualPrompt(prompt).trim()
+            val safeFramingCue = "tasteful romantic webtoon silhouette framing, soft backlight mist and flowing drapery, focus on expressive eyes and emotion"
+            return if (sanitized.contains("silhouette framing", ignoreCase = true)) {
+                sanitized
+            } else {
+                listOf(sanitized, safeFramingCue).filter { it.isNotBlank() }.joinToString(", ")
+            }
+        }
+
         fun classifyWorkerError(throwable: Throwable): Pair<String, Boolean> {
             val chain = generateSequence(throwable) { it.cause }.take(6).toList()
             if (chain.any { it is BudgetExceededException }) {
@@ -1199,8 +1222,16 @@ class BatchGenerationWorker(
                 return ERROR_CATEGORY_INVALID_INPUT to false
             }
 
+            val combinedMessage = chain
+                .mapNotNull { it.message?.trim()?.takeIf(String::isNotEmpty) }
+                .joinToString(" | ")
+            val lower = combinedMessage.lowercase(Locale.ROOT)
             val httpCode = chain.filterIsInstance<AdapterException>()
                 .firstOrNull { it.httpCode in 400..599 }?.httpCode ?: 0
+            // 优先识别审核拒图（HTTP 400/422/451 或消息含 content_policy/moderation/风控），避免被泛化为 invalid_input。
+            if (httpCode == 451 || MODERATION_BLOCK_REGEX.containsMatchIn(combinedMessage)) {
+                return ERROR_CATEGORY_MODERATION to false
+            }
             when (httpCode) {
                 401, 403 -> return ERROR_CATEGORY_AUTH to false
                 402 -> return ERROR_CATEGORY_QUOTA to false
@@ -1210,10 +1241,6 @@ class BatchGenerationWorker(
                 in 500..599 -> return ERROR_CATEGORY_SERVER to true
             }
 
-            val combinedMessage = chain
-                .mapNotNull { it.message?.trim()?.takeIf(String::isNotEmpty) }
-                .joinToString(" | ")
-            val lower = combinedMessage.lowercase(Locale.ROOT)
             if (lower.contains("预算熔断") || lower.contains("超出预算") || lower.contains("预算超限") || lower.contains("预算已超限") ||
                 lower.contains("budget exceeded")) return ERROR_CATEGORY_BUDGET to false
 

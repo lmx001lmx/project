@@ -20,21 +20,21 @@ private val WARDROBE_PROGRESSION_RANK: Map<String, Int> = mapOf(
 private fun panelBreaksPreviousByWardrobe(previous: ComicPanel, current: ComicPanel): Boolean {
     val curState = current.director?.wardrobeState?.trim()?.uppercase().orEmpty()
     val prevState = previous.director?.wardrobeState?.trim()?.uppercase().orEmpty()
-    if (curState in setOf("OUTERWEAR_REMOVED", "INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")) {
-        return true
-    }
     val curRank = WARDROBE_PROGRESSION_RANK[curState]
     val prevRank = WARDROBE_PROGRESSION_RANK[prevState] ?: 0
-    if (curRank != null && curRank >= 2 && prevRank <= 1) return true
-    val curMap = current.director?.characterWardrobeStates.orEmpty()
-    if (curMap.values.any { it.trim().uppercase() in setOf("OUTERWEAR_REMOVED", "INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED") }) {
+    // 仅在褪衣阶数发生跃迁（curRank > prevRank）时断开上一格参考；同阶段连续格保留上一格以锁住床单、光影与湿发连续性。
+    if (curRank != null && curRank > prevRank && (curRank >= 2 || prevRank == 0 && curRank >= 4)) {
         return true
     }
+    if (curRank != null && prevRank < 4 && curRank >= 4) {
+        return true
+    }
+    val curMap = current.director?.characterWardrobeStates.orEmpty()
     val prevMap = previous.director?.characterWardrobeStates.orEmpty()
     return curMap.any { (name, st) ->
         val cr = WARDROBE_PROGRESSION_RANK[st.trim().uppercase()] ?: return@any false
         val pr = WARDROBE_PROGRESSION_RANK[prevMap[name]?.trim()?.uppercase().orEmpty()] ?: prevRank
-        cr >= 2 && pr <= 1
+        (cr >= 2 && cr > pr) || (cr >= 4 && pr < 4)
     }
 }
 
@@ -215,8 +215,20 @@ data class ComicImageBinding(
     companion object {
         fun style(path: String, isPrimary: Boolean = true) =
             ComicImageBinding(path, "画风参考，仅借鉴线条、明暗、配色和质感，不复制人物与构图", ComicReferenceKind.STYLE, isPrimary = isPrimary)
-        fun character(path: String, name: String, isPrimary: Boolean = true) =
-            ComicImageBinding(path, "角色「${name.trim()}」的身份参考，保持五官、发型、体型和服装，不与他人混用", ComicReferenceKind.CHARACTER, name.trim(), isPrimary = isPrimary)
+        fun character(
+            path: String,
+            name: String,
+            isPrimary: Boolean = true,
+            preserveWardrobe: Boolean = true
+        ): ComicImageBinding {
+            val clean = name.trim()
+            val purpose = if (preserveWardrobe) {
+                "角色「${clean}」的身份参考，保持五官、发型、体型和服装，不与他人混用"
+            } else {
+                "角色「${clean}」的纯身份参考，仅保持五官、发型与体型，忽略参考图原有服装，严格遵循当前分镜着装与褪衣状态，不与他人混用"
+            }
+            return ComicImageBinding(path, purpose, ComicReferenceKind.CHARACTER, clean, isPrimary = isPrimary)
+        }
         fun scene(path: String, name: String, isPrimary: Boolean = true) =
             ComicImageBinding(path, "场景「${name.trim()}」的空间布局与环境参考", ComicReferenceKind.SCENE, name.trim(), isPrimary = isPrimary)
         fun prop(path: String, name: String) =

@@ -885,9 +885,10 @@ internal suspend fun DramaRepository.readDirectorOverlayForComicPanel(
         ) ?: buildList {
             if (panel.actionBeat.promptDirective.isNotBlank()) add(panel.actionBeat.promptDirective)
             if (panel.eyeLine.promptDirective.isNotBlank()) add(panel.eyeLine.promptDirective)
-            if (!suppressCompositeDirective && panel.compositeLayout != null && panel.compositeLayout != WebtoonCompositeLayout.NONE) {
+            val localLayout = panel.compositeLayout
+            if (!suppressCompositeDirective && localLayout != null && localLayout != WebtoonCompositeLayout.NONE) {
                 val focus = panel.insetFocusPrompt.trim().takeIf { it.isNotEmpty() }?.let { "（副格聚焦：$it）" }.orEmpty()
-                add("${panel.compositeLayout.promptDirective}$focus")
+                add("${localLayout.promptDirective}$focus")
             }
         }
         val directNeg = dir?.toAntiReclothingNegative(panel.characterNames).orEmpty()

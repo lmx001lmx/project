@@ -99,9 +99,8 @@ data class ImageModelConfig(
     fun effectiveReferenceLimit(): Int = when (providerType) {
         ImageProviderType.COMFYUI -> comfyUi.effectiveReferenceBudget()
         ImageProviderType.LOCAL_KEYFRAME -> 0
-        ImageProviderType.OPENAI_COMPAT ->
-            if (usesLocalAssetUpload()) maxReferenceImages.coerceIn(0, MAX_DIRECT_EDIT_REFERENCE_LIMIT)
-            else maxReferenceImages.coerceIn(0, DEFAULT_CLOUD_REFERENCE_LIMIT)
+        // Legacy JSON defaults maxReferenceImages to 4; explicit user raises (5..10) are honored even without magpie/direct-edits flags.
+        ImageProviderType.OPENAI_COMPAT -> maxReferenceImages.coerceIn(0, MAX_DIRECT_EDIT_REFERENCE_LIMIT)
         ImageProviderType.DASHSCOPE_WANX_IMG -> maxReferenceImages.coerceIn(0, DEFAULT_CLOUD_REFERENCE_LIMIT)
     }
 

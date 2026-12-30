@@ -321,16 +321,21 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
             }
             val shotChars = shot.characterIds.mapNotNull { cid -> allProjectChars.firstOrNull { it.id == cid } }
             val charBindings = refUrls.mapNotNull { url ->
+                val cleanUrl = url.trim()
+                val fileName = File(cleanUrl).name
                 val matchedChar = shotChars.firstOrNull { ch ->
-                    val cleanUrl = url.trim()
-                    cleanUrl.isNotEmpty() && (
-                        ch.referenceImageUrl.trim() == cleanUrl ||
-                            ch.turnaroundImageUrl.trim() == cleanUrl ||
-                            ch.referenceImageUrl.trim().endsWith(File(cleanUrl).name) && File(cleanUrl).name.isNotBlank() ||
-                            ch.turnaroundImageUrl.trim().endsWith(File(cleanUrl).name) && File(cleanUrl).name.isNotBlank()
+                    val ref = ch.referenceImageUrl.trim()
+                    cleanUrl.isNotEmpty() && ref.isNotEmpty() && (
+                        ref == cleanUrl ||
+                            (fileName.isNotBlank() && ref.endsWith(fileName))
                         )
                 }
-                matchedChar?.let { ComicImageBinding.character(url, it.name) }
+                matchedChar?.let { ch ->
+                    val ws = preview.settings.characterWardrobeStates[ch.name]
+                        ?: preview.settings.characterWardrobeStates[ch.id]
+                        ?: preview.settings.wardrobeState
+                    ComicImageBinding.character(url, ch.name, preserveWardrobe = !ws.suppressesBaseWardrobe)
+                }
             }
             val wardrobeByName = buildMap {
                 preview.settings.characterWardrobeStates.forEach { (k, st) ->

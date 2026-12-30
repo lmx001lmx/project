@@ -93,7 +93,7 @@ object ComicBubblePlacement {
     }
 
     /**
-     * 针对韩漫/顶通厚涂柔和肤质的简易肤色惩罚热力图：
+     * 针对韩漫/顶通厚涂柔和肤质的肤色惩罚热力图（兼顾暖光日常与 `DARK_ROOM_RIM` 暗室冷青蓝逆光肤色）：
      * 避免原对比度避让算法误把光滑脸颊、肩颈与胸腹皮肤判为“低细节干净留白区”而贴上气泡。
      */
     internal fun skinToneMap(pixels: IntArray, w: Int, h: Int): FloatArray {
@@ -106,8 +106,24 @@ object ComicBubblePlacement {
             val b = p and 255
             val delta = r - b
             val isWarmSkin = r >= 145 && g >= 100 && b >= 75 && r > g && g >= b && delta in 18..110
+            val weight = if (isWarmSkin) {
+                1f
+            } else {
+                // 暗室冷光/月光逆光（DARK_ROOM_RIM）下偏冷偏暗的韩漫肤色兜底判定
+                val luma = 0.299f * r + 0.587f * g + 0.114f * b
+                val maxC = max(r, max(g, b))
+                val minC = min(r, min(g, b))
+                val sat = if (maxC > 0) (maxC - minC).toFloat() / maxC.toFloat() else 0f
+                val isCoolRimSkin = luma in 52f..178f &&
+                    r >= 58 && g >= 50 && b >= 52 &&
+                    (r - g) in -10..42 &&
+                    abs(r - b) <= 58 &&
+                    sat in 0.06f..0.40f &&
+                    (r >= b - 24)
+                if (isCoolRimSkin) 0.72f else 0f
+            }
             val cell = (y * GRID / h) * GRID + x * GRID / w
-            if (isWarmSkin) map[cell] += 1f
+            if (weight > 0f) map[cell] += weight
             counts[cell]++
         }
         return FloatArray(map.size) { map[it] / max(1, counts[it]) }
@@ -163,45 +179,115 @@ object ComicBubblePlacement {
         }
     }
 
-    /** 根据 24x24 肤色热力图定位上半幅主肤色簇（纯函数，便于单测）。 */
+    /**
+     * 根据 24x24 肤色热力图定位上半幅主人物头部簇（纯函数，便于单测）：
+     * 使用连通域拆分避免双人紧贴或大面积肩颈/胸背露肤把质心拉偏到胸口或两人正中间，
+     * 并对纵长连体肤色块自动截断聚焦至上方头部核心区。
+     */
     fun detectUpperSkinClusterBox(skinMap: FloatArray): NormalizedMaskBox? {
         if (skinMap.size != GRID * GRID) return null
-        var sumW = 0f
-        var sumX = 0f
-        var sumY = 0f
-        val maxRow = (GRID * 0.65f).toInt().coerceAtLeast(1)
-        for (y in 0 until maxRow) {
-            for (x in 0 until GRID) {
-                val v = skinMap[y * GRID + x]
-                if (v >= 0.40f) {
+        val maxRow = (GRID * 0.62f).toInt().coerceAtLeast(1)
+        val visited = BooleanArray(maxRow * GRID)
+        data class Cluster(
+            val sumW: Float,
+            val cx: Float,
+            val cy: Float,
+            val minX: Int,
+            val maxX: Int,
+            val minY: Int,
+            val maxY: Int,
+            val varX: Float,
+            val varY: Float
+        )
+        val clusters = mutableListOf<Cluster>()
+        val queueX = IntArray(maxRow * GRID)
+        val queueY = IntArray(maxRow * GRID)
+
+        for (sy in 0 until maxRow) {
+            for (sx in 0 until GRID) {
+                val startIdx = sy * GRID + sx
+                if (visited[startIdx] || skinMap[startIdx] < 0.40f) continue
+                var head = 0
+                var tail = 0
+                queueX[tail] = sx; queueY[tail] = sy; tail++
+                visited[startIdx] = true
+
+                var sumW = 0f; var sumX = 0f; var sumY = 0f
+                var minX = sx; var maxX = sx; var minY = sy; var maxY = sy
+                val cells = mutableListOf<Pair<Int, Int>>()
+                while (head < tail) {
+                    val x = queueX[head]; val y = queueY[head]; head++
+                    val v = skinMap[y * GRID + x]
                     sumW += v
                     sumX += (x + 0.5f) / GRID * v
                     sumY += (y + 0.5f) / GRID * v
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                    cells += x to y
+                    // 4-connected neighbors
+                    if (x > 0 && !visited[y * GRID + x - 1] && skinMap[y * GRID + x - 1] >= 0.40f) {
+                        visited[y * GRID + x - 1] = true; queueX[tail] = x - 1; queueY[tail] = y; tail++
+                    }
+                    if (x + 1 < GRID && !visited[y * GRID + x + 1] && skinMap[y * GRID + x + 1] >= 0.40f) {
+                        visited[y * GRID + x + 1] = true; queueX[tail] = x + 1; queueY[tail] = y; tail++
+                    }
+                    if (y > 0 && !visited[(y - 1) * GRID + x] && skinMap[(y - 1) * GRID + x] >= 0.40f) {
+                        visited[(y - 1) * GRID + x] = true; queueX[tail] = x; queueY[tail] = y - 1; tail++
+                    }
+                    if (y + 1 < maxRow && !visited[(y + 1) * GRID + x] && skinMap[(y + 1) * GRID + x] >= 0.40f) {
+                        visited[(y + 1) * GRID + x] = true; queueX[tail] = x; queueY[tail] = y + 1; tail++
+                    }
                 }
-            }
-        }
-        if (sumW < 2.2f) return null
-        val cx = sumX / sumW
-        val cy = sumY / sumW
-        var varX = 0f
-        var varY = 0f
-        for (y in 0 until maxRow) {
-            for (x in 0 until GRID) {
-                val v = skinMap[y * GRID + x]
-                if (v >= 0.40f) {
-                    val dx = (x + 0.5f) / GRID - cx
-                    val dy = (y + 0.5f) / GRID - cy
+                if (sumW < 2.2f) continue
+                val cx = sumX / sumW
+                val cy = sumY / sumW
+                var varX = 0f; var varY = 0f
+                for ((cxCell, cyCell) in cells) {
+                    val v = skinMap[cyCell * GRID + cxCell]
+                    val dx = (cxCell + 0.5f) / GRID - cx
+                    val dy = (cyCell + 0.5f) / GRID - cy
                     varX += dx * dx * v
                     varY += dy * dy * v
                 }
+                clusters += Cluster(sumW, cx, cy, minX, maxX, minY, maxY, varX / sumW, varY / sumW)
             }
         }
-        val rx = (kotlin.math.sqrt(varX / sumW) * 1.45f).coerceIn(0.14f, 0.34f)
-        val ry = (kotlin.math.sqrt(varY / sumW) * 1.55f).coerceIn(0.14f, 0.32f)
-        val l = (cx - rx).coerceIn(0f, 0.84f)
-        val t = (cy - ry).coerceIn(0f, 0.84f)
-        val r = (cx + rx).coerceIn((l + 0.14f).coerceAtMost(1f), 1f)
-        val b = (cy + ry).coerceIn((t + 0.14f).coerceAtMost(1f), 1f)
+        val best = clusters.maxByOrNull { c ->
+            val topBias = (1.05f - c.cy * 0.65f).coerceAtLeast(0.25f)
+            val widthNorm = (c.maxX - c.minX + 1).toFloat() / GRID
+            val heightNorm = (c.maxY - c.minY + 1).toFloat() / GRID
+            // Penalize huge horizontally merged two-body blobs so we lock onto a crisp head cluster.
+            val compactnessPenalty = if (widthNorm > 0.55f) 0.55f else 1.0f
+            val torsoPenalty = if (c.minY > (GRID * 0.35f).toInt() && heightNorm > 0.20f) 0.6f else 1.0f
+            kotlin.math.min(c.sumW, 18f) * topBias * compactnessPenalty * torsoPenalty
+        } ?: return null
+
+        val boxLeftRaw = best.minX.toFloat() / GRID
+        val boxRightRaw = (best.maxX + 1).toFloat() / GRID
+        val boxTopRaw = best.minY.toFloat() / GRID
+        val boxBottomRaw = (best.maxY + 1).toFloat() / GRID
+        val widthNorm = boxRightRaw - boxLeftRaw
+        val heightNorm = boxBottomRaw - boxTopRaw
+        // If a face seamlessly merges into bare neck/chest/torso below, crop to the upper head core.
+        val targetBottom = if (heightNorm > 0.32f || boxBottomRaw > 0.50f) {
+            (boxTopRaw + heightNorm.coerceAtMost(0.28f)).coerceAtLeast(boxTopRaw + 0.14f)
+        } else {
+            boxBottomRaw
+        }
+        val centerX = if (widthNorm > 0.52f) {
+            // Merged dual-character shoulder/torso region: use variance-clamped focus around cluster top centroid.
+            best.cx
+        } else {
+            (boxLeftRaw + boxRightRaw) * 0.5f
+        }
+        val rx = (kotlin.math.sqrt(best.varX) * 1.45f).coerceIn(0.12f, 0.26f)
+        val halfSpanX = if (widthNorm > 0.52f) rx else (widthNorm * 0.56f).coerceIn(0.12f, 0.28f)
+        val l = (centerX - halfSpanX).coerceIn(0f, 0.84f)
+        val t = (boxTopRaw - 0.02f).coerceIn(0f, 0.84f)
+        val r = (centerX + halfSpanX).coerceIn((l + 0.14f).coerceAtMost(1f), 1f)
+        val b = (targetBottom + 0.02f).coerceIn((t + 0.14f).coerceAtMost(1f), 1f)
         return NormalizedMaskBox(l, t, r, b)
     }
 

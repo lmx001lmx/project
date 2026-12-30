@@ -2290,12 +2290,13 @@ class ComicGenerationPipeline(
                 val lower = name.trim().lowercase(Locale.ROOT)
                 if (lower.isEmpty()) continue
                 if (allowedCharacters != null && lower !in allowedCharacters) continue
+                val keepBaseWardrobe = panel.director?.suppressesBaseWardrobeFor(name) != true
                 val bibleEntry = bibleCharsByName[lower]?.takeIf { it.locked }
                 val bibleRefs = bibleEntry?.allReferencePaths().orEmpty()
                 if (bibleRefs.isNotEmpty()) {
                     // Locked current outfit/portrait references supersede stale base asset portraits.
                     bibleRefs.forEachIndexed { idx, path ->
-                        refs += ComicImageBinding.character(path, name, isPrimary = idx == 0)
+                        refs += ComicImageBinding.character(path, name, isPrimary = idx == 0, preserveWardrobe = keepBaseWardrobe)
                     }
                     continue
                 }
@@ -2304,13 +2305,13 @@ class ComicGenerationPipeline(
                 val resolved = (direct ?: fallback)?.takeIf { it.isNotEmpty() }
                 var hasPrimaryChar = false
                 if (resolved != null) {
-                    refs += ComicImageBinding.character(resolved, name, isPrimary = true)
+                    refs += ComicImageBinding.character(resolved, name, isPrimary = true, preserveWardrobe = keepBaseWardrobe)
                     hasPrimaryChar = true
                 }
                 // Unlocked entries only had a single portrait; keep extra angles after the primary reference.
                 normalizedCharMultiRefs[lower].orEmpty().forEach { raw ->
                     raw.trim().takeIf { it.isNotEmpty() }?.let {
-                        refs += ComicImageBinding.character(it, name, isPrimary = !hasPrimaryChar)
+                        refs += ComicImageBinding.character(it, name, isPrimary = !hasPrimaryChar, preserveWardrobe = keepBaseWardrobe)
                         hasPrimaryChar = true
                     }
                 }

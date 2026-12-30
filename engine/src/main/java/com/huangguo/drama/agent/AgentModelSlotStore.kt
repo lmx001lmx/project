@@ -883,7 +883,7 @@ class AgentModelSlotStore(
                 magpieMode = magpie,
                 useImageArray = targetType == ImageProviderType.OPENAI_COMPAT && !directUpload && imageArray,
                 useEditsDirectUpload = targetType == ImageProviderType.OPENAI_COMPAT && directUpload,
-                maxReferenceImages = if (targetType == ImageProviderType.OPENAI_COMPAT && directUpload) maxRefs else maxRefs.coerceIn(0, ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT),
+                maxReferenceImages = if (targetType == ImageProviderType.OPENAI_COMPAT) maxRefs.coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT) else maxRefs.coerceIn(0, ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT),
                 comfyUi = mergedComfy,
                 maxRetries = imageProfile.maxRetries?.coerceIn(0, ImageModelConfig.MAX_RETRIES_LIMIT)
                     ?: existingImg.effectiveMaxRetries(),
