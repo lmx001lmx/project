@@ -20,6 +20,7 @@ import com.huangguo.drama.data.TwoShotStaging
 import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonBubbleStyle
 import com.huangguo.drama.data.WebtoonExtraBubble
+import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.WebtoonMicroExpression
 import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.domain.model.ShotScale
@@ -753,8 +754,8 @@ class SingleShotAiRewriter(
                 dialogue = if (dialogueRaw != null) dialogueRaw.trim() else fallbackShot.dialogue,
                 rationale = rationaleRaw?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_RATIONALE,
                 narration = narrationRaw?.trim() ?: fallbackShot.narration,
-                innerMonologue = monologueRaw?.trim() ?: fallbackShot.innerMonologue,
-                sfxText = sfxRaw?.trim() ?: fallbackShot.sfxText,
+                innerMonologue = monologueRaw?.trim() ?: fallbackContext?.innerMonologue.orEmpty(),
+                sfxText = sfxRaw?.trim() ?: fallbackContext?.sfxText.orEmpty(),
                 extraBubbles = extraBubbles,
                 microExpression = obj.firstEnumOrDefault(
                     fallbackContext?.microExpression ?: WebtoonMicroExpression.NONE,

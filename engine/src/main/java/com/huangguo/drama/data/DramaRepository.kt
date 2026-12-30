@@ -2037,7 +2037,7 @@ class DramaRepository(
         lockedShotsMutex.withLock {
             withContext(Dispatchers.IO) {
                 val current = synchronized(lockedShotsReadLock) {
-                    (cachedLockedShotIds ?: readLockedShotIdsFromDisk()).toMutableSet()
+                    (cachedLockedShotIds ?: readLockedShotIdsFromDisk().getOrDefault(emptySet())).toMutableSet()
                 }
                 if (current.removeAll(cleanIds)) {
                     persistLockedShotIds(current)

@@ -1195,6 +1195,9 @@ class BatchGenerationWorker(
         private val HTTP_402_REGEX = Regex("(?<!\\d)402(?!\\d)")
         private val HTTP_429_REGEX = Regex("(?<!\\d)429(?!\\d)")
         private val HTTP_5XX_REGEX = Regex("(?<!\\d)5\\d{2}(?!\\d)")
+        private val MODERATION_BLOCK_REGEX = Regex(
+            "(?i)(content[_\\s-]?policy|moderation[_\\s-]?blocked|safety[_\\s-]?filter|policy[_\\s-]?violation|nsfw|unsafe\\s+content|sensitive\\s+content|审核拦截|内容审核|风控|违规内容|敏感内容)"
+        )
 
         internal const val SUNBURST_MAX_CONCURRENCY = 2
 
