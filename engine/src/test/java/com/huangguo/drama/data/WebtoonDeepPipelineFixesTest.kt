@@ -5,7 +5,7 @@ import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicPanelStatus
 import com.huangguo.drama.comic.ComicReferenceKind
-import com.huangguo.drama.comic.ComicRegionEditSupport
+import com.huangguo.drama.comic.ComicRegionMaskCompositor
 import com.huangguo.drama.comic.referencesFor
 import java.io.File
 import com.huangguo.drama.data.remote.ComfyDanbooruTagCompiler
@@ -136,7 +136,7 @@ class WebtoonDeepPipelineFixesTest {
         val rightFace = NormalizedMaskBox(0.55f, 0.25f, 0.85f, 0.55f)
         val faceBox = WebtoonRepairSemanticPreset.FACE_EYES.resolveBoxAroundFace(rightFace)
         assertTrue("修复框应随偏右人脸右移: $faceBox", (faceBox.left + faceBox.right) * 0.5f > 0.6f)
-        val blended = ComicRegionEditSupport.blendArgbWithAlpha(
+        val blended = ComicRegionMaskCompositor.blendArgbWithAlpha(
             orig = 0xFF000000.toInt(),
             edited = 0xFFFFFFFF.toInt(),
             alpha = 0.5f

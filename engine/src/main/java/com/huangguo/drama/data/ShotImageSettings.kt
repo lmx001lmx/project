@@ -1,5 +1,7 @@
 package com.huangguo.drama.data
 
+import com.huangguo.drama.domain.model.NormalizedMaskBox
+
 import android.net.Uri
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicExporter
@@ -1225,4 +1227,11 @@ suspend fun DramaRepository.quickUpdateShotWebtoonPreview(
             if (bubblePlacement != null) append(" · 气泡${bubblePlacement.label}")
         }
     }
+}
+
+/** 供 feature:studio 调用的人脸/肤色簇动态框选桥接，避免 UI 模块直接依赖 core:comic。 */
+fun detectSemanticRepairFaceBox(imagePath: String): NormalizedMaskBox? {
+    val file = File(imagePath.trim())
+    if (!file.isFile || file.length() == 0L) return null
+    return com.huangguo.drama.comic.ComicBubblePlacement.detectPrimaryFaceBox(file)
 }

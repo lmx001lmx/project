@@ -854,7 +854,7 @@ private fun ShotRegionRepairDialog(
         detectedFaceBox = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val file = java.io.File(keyframeLocalPath)
             if (file.isFile && file.length() > 0L) {
-                com.huangguo.drama.comic.ComicBubblePlacement.detectPrimaryFaceBox(file)
+                com.huangguo.drama.data.detectSemanticRepairFaceBox(file.absolutePath)
             } else null
         }
     }
