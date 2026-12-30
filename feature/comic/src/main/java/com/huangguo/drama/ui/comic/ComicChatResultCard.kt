@@ -155,7 +155,7 @@ fun ComicChatResultCard(
                                 if (target == null) onOpenReader(model.chapterId) else onOpenPanel(target)
                             }
                     ) {
-                        AsyncImage(
+                        ComicAsyncImage(
                             model = ImageRequest.Builder(context)
                                 .data(imageModel)
                                 .crossfade(true)

@@ -848,25 +848,30 @@ private fun ShotRegionRepairDialog(
     var strokes by remember(shotId) { mutableStateOf<List<RepairMaskStroke>>(emptyList()) }
     var rectBoxes by remember(shotId) { mutableStateOf<List<NormalizedMaskBox>>(emptyList()) }
     var activePoints by remember(shotId) { mutableStateOf<List<Offset>>(emptyList()) }
+    LaunchedEffect(busy) {
+        if (busy) activePoints = emptyList()
+    }
     var canvasSize by remember(shotId) { mutableStateOf(IntSize.Zero) }
     var detectedFaceBox by remember(shotId, keyframeLocalPath) { mutableStateOf<NormalizedMaskBox?>(null) }
+    var aspect by remember(shotId, keyframeLocalPath) { mutableStateOf(0.72f) }
     androidx.compose.runtime.LaunchedEffect(shotId, keyframeLocalPath) {
-        detectedFaceBox = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val (faceBox, decodedAspect) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val file = java.io.File(keyframeLocalPath)
-            if (file.isFile && file.length() > 0L) {
+            val box = if (file.isFile && file.length() > 0L) {
                 com.huangguo.drama.data.detectSemanticRepairFaceBox(file.absolutePath)
             } else null
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(keyframeLocalPath, opts)
+            val ratio = if (opts.outWidth > 0 && opts.outHeight > 0) {
+                (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.45f, 1.8f)
+            } else 0.72f
+            box to ratio
         }
-    }
-    val aspect = remember(keyframeLocalPath) {
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(keyframeLocalPath, opts)
-        if (opts.outWidth > 0 && opts.outHeight > 0) {
-            (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.45f, 1.8f)
-        } else 0.72f
+        detectedFaceBox = faceBox
+        aspect = decodedAspect
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = { if (!busy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.imePadding().padding(12.dp).widthIn(max = 560.dp).fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),

@@ -144,7 +144,9 @@ object ComicContinuity {
         .firstOrNull()
 
     private fun usableTail(chapter: ComicChapter): ComicPanel? =
-        chapter.panels.maxByOrNull { it.panelIndex }?.takeIf { !it.needsRedraw && it.isUsable() }
+        chapter.panels
+            .sortedByDescending { it.panelIndex }
+            .firstOrNull { !it.needsRedraw && it.isUsable() }
 
     fun resolveAnchorImagePath(previousChapter: ComicChapter?): String {
         val prev = previousChapter ?: return ""
@@ -157,9 +159,8 @@ object ComicContinuity {
     fun currentSnapshot(chapter: ComicChapter?): ComicChapterEndSnapshot? {
         val snapshot = chapter?.endSnapshot ?: return null
         if (snapshot.manuallyEdited) return snapshot
-        val tail = chapter.panels.maxByOrNull { it.panelIndex } ?: return null
-        return snapshot.takeIf { it.anchorPanelId == tail.id && it.anchorImagePath == tail.imagePath &&
-            !tail.needsRedraw && tail.isUsable() }
+        val tail = usableTail(chapter) ?: return null
+        return snapshot.takeIf { it.anchorPanelId == tail.id && it.anchorImagePath == tail.imagePath }
     }
 
     /** Extract a deterministic end-of-chapter snapshot without overwriting user-edited snapshots. */
@@ -352,7 +353,9 @@ object ComicContinuity {
         var idx = text.indexOf(term)
         var lastHit = -1
         while (idx >= 0) {
-            val prefix = text.substring((idx - 3).coerceAtLeast(0), idx)
+            val clauseStart = text.lastIndexOfAny(charArrayOf('，', '。', '；', '！', '？', ',', '.', ';', '\n'), (idx - 1).coerceAtLeast(0))
+                .let { if (it < 0) 0 else it + 1 }
+            val prefix = text.substring(maxOf(clauseStart, idx - 12), idx)
             if (!injuryNegationRegex.containsMatchIn(prefix)) {
                 lastHit = idx
             }

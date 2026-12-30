@@ -103,6 +103,8 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
                                         if (nextEnabled) "已开启跨章关系自动锁死（批量连载将自动升级阶段并写入新称呼）"
                                         else "已切回手动审阅关系更新提案"
                                     )
+                                }.onFailure { err ->
+                                    onStatus("更新自动锁死开关失败：${err.message ?: "未知错误"}")
                                 }
                             }
                         }
@@ -145,6 +147,8 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
                             updater(projectId, preset).onSuccess { updated ->
                                 scriptState = updated
                                 onStatus("已切换拆镜张力阶梯：${preset.label}")
+                            }.onFailure { err ->
+                                onStatus("切换拆镜张力阶梯失败：${err.message ?: "未知错误"}")
                             }
                         }
                     }
@@ -202,6 +206,8 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
                     fn(projectId, proposalId).onSuccess { next ->
                         scriptState = next
                         onStatus("已采纳关系更新提案并写回关系卡")
+                    }.onFailure { err ->
+                        onStatus("采纳关系更新提案失败：${err.message ?: "未知错误"}")
                     }
                 }
             },
@@ -211,6 +217,8 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
                     fn(projectId, proposalId).onSuccess { next ->
                         scriptState = next
                         onStatus("已忽略该条关系更新建议")
+                    }.onFailure { err ->
+                        onStatus("忽略关系更新建议失败：${err.message ?: "未知错误"}")
                     }
                 }
             },
@@ -220,6 +228,8 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
                     fn(projectId, card).onSuccess { next ->
                         scriptState = scriptState.copy(relationships = next)
                         onStatus("已保存跨章关系卡：${card.characterAName} × ${card.characterBName}")
+                    }.onFailure { err ->
+                        onStatus("保存跨章关系卡失败：${err.message ?: "未知错误"}")
                     }
                 }
             },
@@ -229,6 +239,8 @@ internal fun WebtoonScriptTensionAndRelationshipBar(
                     fn(projectId, cardId).onSuccess { next ->
                         scriptState = scriptState.copy(relationships = next)
                         onStatus("已删除关系状态卡")
+                    }.onFailure { err ->
+                        onStatus("删除关系状态卡失败：${err.message ?: "未知错误"}")
                     }
                 }
             },

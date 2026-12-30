@@ -31,6 +31,7 @@ import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageModelFamily
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.SceneAsset
 import kotlinx.coroutines.CancellationException
@@ -88,7 +89,8 @@ class CloudImagePanelContext(
     val bindings: List<ComicImageBinding> = emptyList(),
     val cloudSafetyTier: WebtoonCloudSafetyTier? = null,
     val compactPromptForNl: Boolean = true,
-    val forceHeadOnlyRef: Boolean = false
+    val forceHeadOnlyRef: Boolean = false,
+    val modelFamily: ImageModelFamily = ImageModelFamily.AUTO
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<CloudImagePanelContext>
 }
@@ -98,9 +100,109 @@ private val NL_CLOUD_MODEL_REGEX = Regex(
     RegexOption.IGNORE_CASE
 )
 
-/** 判断是否为依赖自然语言理解的商业云端生图模型（如 gpt-image-2.6-sunburst / agnes-image-2.5-flash）。 */
-fun isNaturalLanguageCloudModel(modelName: String): Boolean =
-    NL_CLOUD_MODEL_REGEX.containsMatchIn(modelName.trim())
+/** 判断是否为依赖自然语言理解的商业云端生图模型（支持显式 [modelFamily] 覆盖中转别名）。 */
+fun isNaturalLanguageCloudModel(
+    modelName: String,
+    modelFamily: ImageModelFamily = ImageModelFamily.AUTO
+): Boolean = when (modelFamily) {
+    ImageModelFamily.GPT_IMAGE_26_SUNBURST, ImageModelFamily.AGNES_IMAGE_25_FLASH -> true
+    ImageModelFamily.AUTO -> NL_CLOUD_MODEL_REGEX.containsMatchIn(modelName.trim())
+}
+
+private val AGNES_MODEL_REGEX = Regex("""(?:^|[/:])agnes(?:-image)?(?:-|/|${'$'})|agnes-image""", RegexOption.IGNORE_CASE)
+
+internal fun isAgnesImageModel(
+    modelName: String,
+    modelFamily: ImageModelFamily = ImageModelFamily.AUTO
+): Boolean = when (modelFamily) {
+    ImageModelFamily.AGNES_IMAGE_25_FLASH -> true
+    ImageModelFamily.GPT_IMAGE_26_SUNBURST -> false
+    ImageModelFamily.AUTO -> AGNES_MODEL_REGEX.containsMatchIn(modelName.trim())
+}
+
+/**
+ * 将条漫/分镜画幅映射到 Agnes Image 2.5 Flash 原生支持的 `ratio` 枚举值，
+ * 避免因缺少 `ratio` 参数或非标准 WxH 静默回退为 1:1 方形构图。
+ */
+internal fun resolveAgnesRatioParam(aspectRatio: String?, effectiveSize: String): String {
+    val raw = aspectRatio?.trim().orEmpty()
+    when (raw) {
+        "1:1", "3:4", "4:3", "16:9", "9:16", "2:3", "3:2", "21:9" -> return raw
+        "9:21", "1:2" -> return "9:16"
+        "4:5" -> return "3:4"
+        "5:4" -> return "4:3"
+    }
+    val dims = Regex("""(\d{1,5})\s*[xX×*]\s*(\d{1,5})""").find(effectiveSize.trim())
+    if (dims != null) {
+        val w = dims.groupValues[1].toIntOrNull() ?: 0
+        val h = dims.groupValues[2].toIntOrNull() ?: 0
+        if (w > 0 && h > 0) {
+            val r = w.toDouble() / h.toDouble()
+            return when {
+                r <= 0.62 -> "9:16"
+                r <= 0.71 -> "2:3"
+                r <= 0.88 -> "3:4"
+                r <= 1.14 -> "1:1"
+                r <= 1.42 -> "4:3"
+                r <= 1.64 -> "3:2"
+                r <= 2.05 -> "16:9"
+                else -> "21:9"
+            }
+        }
+    }
+    return "9:16"
+}
+
+/**
+ * 将像素尺寸映射为 Agnes Image 2.5 Flash 推荐档位（1K/2K/3K/4K），与 `ratio` 配合使用。
+ */
+internal fun resolveAgnesSizeTier(size: String): String {
+    val upper = size.trim().uppercase()
+    if (upper in setOf("1K", "2K", "3K", "4K")) return upper
+    val dims = Regex("""(\d{1,5})\s*[xX×*]\s*(\d{1,5})""").find(upper) ?: return "2K"
+    val w = dims.groupValues[1].toLongOrNull() ?: return "2K"
+    val h = dims.groupValues[2].toLongOrNull() ?: return "2K"
+    val area = w * h
+    return when {
+        area <= 1_200_000L -> "1K"
+        area <= 4_500_000L -> "2K"
+        area <= 9_500_000L -> "3K"
+        else -> "4K"
+    }
+}
+
+private val AGNES_BATHROOM_SCENE_REGEX = Regex("""卫生间|浴室|淋浴|花洒|水龙头|bathroom|shower""", RegexOption.IGNORE_CASE)
+private val AGNES_BEDSHEET_CONFLICT_REGEX = Regex("""柔软被褥[、,，]?床单褶皱|柔软被褥|床单褶皱|被褥遮挡""")
+private val AGNES_LV_BADGE_REGEX = Regex("""Lv\.\d+\s*""", RegexOption.IGNORE_CASE)
+private val AGNES_INLINE_NEG_REGEX = Regex("""[，,]\s*避免元素[：:][^。\n]*""")
+private val AGNES_STORY_BIBLE_REGEX = Regex("""(?:^|[。，,\n])\s*(?:全书美术与时代设定(?:锚点|摘要)（Story Bible）[：:]|【全书美术与时代设定(?:锚点|摘要)（Story Bible）】|【Story Bible】)[^。\n]*[。]?""")
+
+/**
+ * 面向 Agnes Image 2.5 Flash 的韩漫提示词净化与去写实偏置：
+ * 1) 剥离 Story Bible 背景长文与内联负面黑名单，防止权重稀释和反向触发；
+ * 2) 修正“卫生间场景 + 被褥遮挡”道具冲突，改为水汽/雾气遮挡；
+ * 3) 将容易劫持 Agnes 走写实剧照的摄影光学词转译为明确 2D 韩漫绘画词。
+ */
+internal fun adaptPromptForAgnesManhwa(prompt: String): String {
+    var out = AGNES_STORY_BIBLE_REGEX.replace(prompt, "")
+    out = AGNES_INLINE_NEG_REGEX.replace(out, "")
+    out = AGNES_LV_BADGE_REGEX.replace(out, "")
+    if (AGNES_BATHROOM_SCENE_REGEX.containsMatchIn(out)) {
+        out = AGNES_BEDSHEET_CONFLICT_REGEX.replace(out, "氤氲水汽与雾气自然遮挡")
+    }
+    val replacements = listOf(
+        Regex("""\bsemi-realistic\b""", RegexOption.IGNORE_CASE) to "stylized 2D manhwa",
+        Regex("""半写实""") to "2D韩漫厚涂",
+        Regex("""\bshallow depth of field\b""", RegexOption.IGNORE_CASE) to "softly blurred painted background",
+        Regex("""\bluminous dewy skin\b""", RegexOption.IGNORE_CASE) to "soft airbrushed cel-shaded skin",
+        Regex("""\bsubtle specular highlights\b""", RegexOption.IGNORE_CASE) to "delicate painted highlights",
+        Regex("""\bno photorealism\b""", RegexOption.IGNORE_CASE) to "strictly 2D digital webtoon illustration"
+    )
+    for ((pattern, replacement) in replacements) {
+        out = pattern.replace(out, replacement)
+    }
+    return out
+}
 
 private val NL_SAFE_ARTIFACT_NEGATIVES = Regex(
     """^(?:no\s+)?(?:text|watermark|watermarks|logo|logos|signature|signatures|caption|captions|speech\s*bubbles?|gibberish|garbled\s*text|subtitles?|文字|水印|字幕|气泡|签名|标语)$""",
@@ -118,10 +220,14 @@ private val NL_POLLUTING_NEGATIVE_REGEX = Regex(
  * - gpt-image / agnes-image 等模型剔除衣物/身体/防穿回/长串畸变词，防止正向末尾 ". Avoid: ..." 引发注意力污染或云端风控，
  *   仅保留最多 4 个简短纯净的无文字/无水印画质护栏词。
  */
-internal fun sanitizeNegativeForNaturalLanguageCloud(modelName: String, negativePrompt: String): String {
+internal fun sanitizeNegativeForNaturalLanguageCloud(
+    modelName: String,
+    negativePrompt: String,
+    modelFamily: ImageModelFamily = ImageModelFamily.AUTO
+): String {
     val trimmed = negativePrompt.trim()
     if (trimmed.isEmpty()) return ""
-    if (!isNaturalLanguageCloudModel(modelName)) return trimmed
+    if (!isNaturalLanguageCloudModel(modelName, modelFamily)) return trimmed
     val kept = linkedSetOf<String>()
     trimmed.split(Regex("[,，;；\n]+"))
         .map { it.trim() }
@@ -135,12 +241,19 @@ internal fun sanitizeNegativeForNaturalLanguageCloud(modelName: String, negative
 }
 
 /** 按商业云端模型差异化分配自然语言提示词预算（sunburst 容量更充裕，flash 更精炼）。 */
-internal fun resolveCloudPromptBudget(modelName: String): Int {
-    val m = modelName.trim().lowercase()
-    return when {
-        m.contains("sunburst") || m.contains("gpt-image") -> 1600
-        m.contains("agnes-image") || m.contains("flash") -> 1050
-        else -> 1200
+internal fun resolveCloudPromptBudget(
+    modelName: String,
+    modelFamily: ImageModelFamily = ImageModelFamily.AUTO
+): Int = when (modelFamily) {
+    ImageModelFamily.GPT_IMAGE_26_SUNBURST -> 1600
+    ImageModelFamily.AGNES_IMAGE_25_FLASH -> 1050
+    ImageModelFamily.AUTO -> {
+        val m = modelName.trim().lowercase()
+        when {
+            m.contains("sunburst") || m.contains("gpt-image") -> 1600
+            m.contains("agnes-image") || m.contains("flash") -> 1050
+            else -> 1200
+        }
     }
 }
 
@@ -158,12 +271,15 @@ internal fun compactPromptForNaturalLanguageCloud(
     prompt: String,
     modelName: String,
     maxChars: Int = resolveCloudPromptBudget(modelName),
-    safetyTier: WebtoonCloudSafetyTier? = null
+    safetyTier: WebtoonCloudSafetyTier? = null,
+    modelFamily: ImageModelFamily = ImageModelFamily.AUTO
 ): String {
-    if (!isNaturalLanguageCloudModel(modelName)) return prompt
+    if (!isNaturalLanguageCloudModel(modelName, modelFamily)) return prompt
+    val isAgnes = isAgnesImageModel(modelName, modelFamily)
     val safeBase = safetyTier?.sanitizeCloudVisualPrompt(prompt) ?: prompt
+    val modelAdapted = if (isAgnes) adaptPromptForAgnesManhwa(safeBase) else safeBase
     val budget = maxChars.coerceAtLeast(1)
-    val normalized = safeBase.replace(Regex("""[ \t]{2,}"""), " ").trim()
+    val normalized = modelAdapted.replace(Regex("""[ \t]{2,}"""), " ").trim()
     if (normalized.length <= budget) {
         return normalized.replace(Regex("""\s*\n+\s*"""), " ").trim()
     }
@@ -183,8 +299,29 @@ internal fun compactPromptForNaturalLanguageCloud(
             }
         }
     }.distinct()
-    val subjectLead = segments.first()
-    val tailSegments = segments.drop(1)
+    val filteredSegments = if (isAgnes) {
+        segments.filterNot { seg ->
+            seg.startsWith("全书美术与时代设定锚点") ||
+                seg.startsWith("【全书美术与时代设定锚点") ||
+                seg.startsWith("【Story Bible】")
+        }.ifEmpty { segments }
+    } else {
+        segments
+    }
+    val styleSegment = if (isAgnes) {
+        filteredSegments.firstOrNull { seg ->
+            seg.startsWith("视觉画风") || seg.startsWith("【风格】")
+        }
+    } else {
+        null
+    }
+    val orderedSegments = if (styleSegment != null && filteredSegments.first() != styleSegment) {
+        listOf(styleSegment) + filteredSegments.filterNot { it == styleSegment }
+    } else {
+        filteredSegments
+    }
+    val subjectLead = orderedSegments.first()
+    val tailSegments = orderedSegments.drop(1)
     fun isHardLock(seg: String): Boolean {
         val l = seg.lowercase()
         return l.contains("wardrobe state") || l.contains("严禁画回") ||
@@ -209,7 +346,8 @@ internal fun compactPromptForNaturalLanguageCloud(
             l.contains("safe zone") || l.contains("情绪氛围") ||
             l.contains("spatial identity lock") || l.contains("two-shot") ||
             l.contains("character appearance lock") || l.contains("光影") ||
-            l.contains("lighting")
+            l.contains("lighting") || l.contains("height contrast") ||
+            l.contains("biting lower lip") || l.contains("trembling") || l.contains("faceless")
     }
     val hardLocks = tailSegments.filter(::isHardLock)
         .sortedByDescending { seg ->
@@ -367,13 +505,8 @@ private val missingEditEndpoint = Regex(
     "unknown (endpoint|route)|(?:endpoint|route) (?:not found|unsupported)|cannot post .*/images/edits|404 page not found|接口不存在",
     RegexOption.IGNORE_CASE
 )
-private val imageRefusal = Regex(
-    """content[_ -]?(?:policy|filter)|policy[_ -]?violation|sensitive[_ -]?content|safety[_ -]?(?:violation|block|system)|moderation[_ -]?(?:block(?:ed)?|flagged|reject(?:ed)?)|nsfw|sexually?\s+explicit|\bsexual\b|rejected\s+by\s+(?:the\s+)?safety|审核未通过|内容违规|安全策略|敏感内容|风控|色情|低俗|违规内容|违禁词|涉黄|不符合[^\n。]{0,16}(?:规范|政策)""",
-    RegexOption.IGNORE_CASE
-)
-
 internal fun isImageModerationRefusal(message: String): Boolean =
-    message.isNotBlank() && imageRefusal.containsMatchIn(message)
+    isModerationRefusalMessage(message)
 
 /** 轮询是免费的 GET：只有限流与网关/服务端错误值得再试，其余状态码必须立刻暴露。 */
 private fun isTransientPollStatus(code: Int): Boolean = code == 429 || code in 500..599
@@ -541,10 +674,12 @@ class ImageGenerationService(
         styleImageUrls: List<String> = emptyList()
     ): Result<File> = try {
         val cloudCtx = coroutineContext[CloudImagePanelContext]
+        val effectiveFamily = cloudCtx?.modelFamily?.takeIf { it != ImageModelFamily.AUTO }
+            ?: config.modelFamily
         val isNlOpenAi = config.providerType == ImageProviderType.OPENAI_COMPAT &&
-            isNaturalLanguageCloudModel(config.modelName)
+            isNaturalLanguageCloudModel(config.modelName, effectiveFamily)
         val effectiveTurnaroundNeg = if (isNlOpenAi) {
-            sanitizeNegativeForNaturalLanguageCloud(config.modelName, customNegativePrompt)
+            sanitizeNegativeForNaturalLanguageCloud(config.modelName, customNegativePrompt, effectiveFamily)
         } else {
             customNegativePrompt
         }
@@ -585,12 +720,13 @@ class ImageGenerationService(
                 when (effectiveConfig.providerType) {
                     ImageProviderType.OPENAI_COMPAT -> {
                         val turnaroundCloudCtx = coroutineContext[CloudImagePanelContext]
-                        val turnaroundPrompt = if (isNaturalLanguageCloudModel(effectiveConfig.modelName)) {
-                            if (turnaroundCloudCtx?.compactPromptForNl == true) {
+                        val turnaroundPrompt = if (isNaturalLanguageCloudModel(effectiveConfig.modelName, effectiveFamily)) {
+                            if (turnaroundCloudCtx?.compactPromptForNl == true || effectiveFamily != ImageModelFamily.AUTO) {
                                 compactPromptForNaturalLanguageCloud(
                                     prompt = prompt,
                                     modelName = effectiveConfig.modelName,
-                                    safetyTier = turnaroundCloudCtx.cloudSafetyTier
+                                    safetyTier = turnaroundCloudCtx?.cloudSafetyTier,
+                                    modelFamily = effectiveFamily
                                 )
                             } else {
                                 turnaroundCloudCtx?.cloudSafetyTier?.sanitizeCloudVisualPrompt(prompt) ?: prompt
@@ -599,11 +735,12 @@ class ImageGenerationService(
                             prompt
                         }
                         generateViaOpenAiCompat(
-                            config = effectiveConfig,
+                            config = effectiveConfig.copy(modelFamily = effectiveFamily),
                             prompt = turnaroundPrompt,
                             outputFile = outputFile,
                             referenceImageUrls = refUrls,
-                            seed = seed
+                            seed = seed,
+                            aspectRatio = com.huangguo.drama.domain.model.ComicAspectRatio.LANDSCAPE_16_9.ratio
                         )
                     }
                     ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
@@ -939,18 +1076,24 @@ class ImageGenerationService(
         return withRedactedErrors(effectiveConfig.apiKey) {
             when (effectiveConfig.providerType) {
                 ImageProviderType.OPENAI_COMPAT -> {
-                    val safeNeg = sanitizeNegativeForNaturalLanguageCloud(effectiveConfig.modelName, negativePrompt)
                     val cloudCtxSafe = coroutineContext[CloudImagePanelContext]
-                    val appendAvoid = (comicStaging || cloudCtxSafe?.compactPromptForNl == true) && safeNeg.isNotBlank()
+                    val effectiveFamily = cloudCtxSafe?.modelFamily?.takeIf { it != ImageModelFamily.AUTO }
+                        ?: effectiveConfig.modelFamily
+                    val safeNeg = sanitizeNegativeForNaturalLanguageCloud(effectiveConfig.modelName, negativePrompt, effectiveFamily)
+                    val appendAvoid = !isAgnesImageModel(effectiveConfig.modelName, effectiveFamily) &&
+                        (comicStaging || cloudCtxSafe?.compactPromptForNl == true) &&
+                        safeNeg.isNotBlank()
                     val avoidReserve = if (appendAvoid) safeNeg.length + 9 else 0
                     val shouldCompact = cloudCtxSafe?.compactPromptForNl == true ||
+                        effectiveFamily != ImageModelFamily.AUTO ||
                         (cloudCtxSafe?.compactPromptForNl != false && comicStaging)
                     val compacted = if (shouldCompact) {
                         compactPromptForNaturalLanguageCloud(
                             prompt = prompt,
                             modelName = effectiveConfig.modelName,
-                            maxChars = (resolveCloudPromptBudget(effectiveConfig.modelName) - avoidReserve).coerceAtLeast(320),
-                            safetyTier = cloudCtxSafe?.cloudSafetyTier
+                            maxChars = (resolveCloudPromptBudget(effectiveConfig.modelName, effectiveFamily) - avoidReserve).coerceAtLeast(320),
+                            safetyTier = cloudCtxSafe?.cloudSafetyTier,
+                            modelFamily = effectiveFamily
                         )
                     } else if (cloudCtxSafe?.cloudSafetyTier != null) {
                         cloudCtxSafe.cloudSafetyTier.sanitizeCloudVisualPrompt(prompt)
@@ -963,11 +1106,12 @@ class ImageGenerationService(
                         compacted
                     }
                     generateViaOpenAiCompat(
-                        config = effectiveConfig,
+                        config = effectiveConfig.copy(modelFamily = effectiveFamily),
                         prompt = cloudPrompt,
                         outputFile = outputFile,
                         referenceImageUrls = referenceImageUrls,
-                        seed = seed
+                        seed = seed,
+                        aspectRatio = aspectRatio
                     )
                 }
                 ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
@@ -1053,19 +1197,22 @@ class ImageGenerationService(
             localMask != null &&
             maskRatio != null &&
             maskRatio > 0f
-        val cleanNegative = sanitizeNegativeForNaturalLanguageCloud(effectiveConfig.modelName, negativePrompt)
+        val editCloudCtx = coroutineContext[CloudImagePanelContext]
+        val editFamily = editCloudCtx?.modelFamily?.takeIf { it != ImageModelFamily.AUTO }
+            ?: effectiveConfig.modelFamily
+        val cleanNegative = sanitizeNegativeForNaturalLanguageCloud(effectiveConfig.modelName, negativePrompt, editFamily)
         val editPrefix = "Regional inpaint edit on the original frame: "
         val editKeepSuffix = ". Strictly keep unmasked areas consistent in linework, colors, lighting and character identity."
-        val negativeSuffix = if (cleanNegative.isNotEmpty()) " Avoid: $cleanNegative" else ""
-        val editCloudCtx = coroutineContext[CloudImagePanelContext]
-        val compactedInstruction = if (isNaturalLanguageCloudModel(effectiveConfig.modelName)) {
-            val budgetChars = (resolveCloudPromptBudget(effectiveConfig.modelName) -
+        val negativeSuffix = if (cleanNegative.isNotEmpty() && !isAgnesImageModel(effectiveConfig.modelName, editFamily)) " Avoid: $cleanNegative" else ""
+        val compactedInstruction = if (isNaturalLanguageCloudModel(effectiveConfig.modelName, editFamily)) {
+            val budgetChars = (resolveCloudPromptBudget(effectiveConfig.modelName, editFamily) -
                 editPrefix.length - editKeepSuffix.length - negativeSuffix.length).coerceAtLeast(240)
             compactPromptForNaturalLanguageCloud(
                 prompt = cleanInstruction,
                 modelName = effectiveConfig.modelName,
                 maxChars = budgetChars,
-                safetyTier = editCloudCtx?.cloudSafetyTier
+                safetyTier = editCloudCtx?.cloudSafetyTier,
+                modelFamily = editFamily
             )
         } else cleanInstruction
         val combinedPrompt = buildString {
@@ -1102,7 +1249,7 @@ class ImageGenerationService(
                             requireInpaint = true
                         )
                         else -> generateViaOpenAiCompatEdit(
-                            config = effectiveConfig,
+                            config = effectiveConfig.copy(modelFamily = editFamily),
                             prompt = combinedPrompt,
                             outputFile = outputFile,
                             originalImageFile = localOriginal!!,
@@ -1112,7 +1259,8 @@ class ImageGenerationService(
                             extraReferences = if (effectiveConfig.usesLocalAssetUpload()) referenceImageUrls.filterNot {
                                 it == originalReferenceUrl || it == maskReferenceUrl || it == localOriginal.absolutePath || it == localMask.absolutePath
                             }.distinct() else emptyList(),
-                            referenceInstructions = referenceInstructions
+                            referenceInstructions = referenceInstructions,
+                            aspectRatio = aspectRatio
                         )
                     }
                 } catch (_: MaskEditUnsupportedException) {
@@ -1167,7 +1315,7 @@ class ImageGenerationService(
                 "缺少有效的参考蒙版，未提交局部重绘"
             }
             withRedactedErrors(effectiveConfig.apiKey) {
-                generateViaOpenAiCompat(effectiveConfig, redrawPrompt, outputFile, refs, seed, budget)
+                generateViaOpenAiCompat(effectiveConfig.copy(modelFamily = editFamily), redrawPrompt, outputFile, refs, seed, budget, aspectRatio = aspectRatio)
             }
         } else generateKeyframe(
             config = effectiveConfig,
@@ -1457,39 +1605,9 @@ class ImageGenerationService(
         val identityNames: List<String>
     )
 
-    /** 脱卸/半褪镜头优先按检测到的人脸/肤色簇动态裁剪头部肖像作为 IP-Adapter 锁脸参考，阻断全衣纹理泄露。 */
-    private fun cropCharacterHeadPortrait(sourceFile: File): File? = runCatching {
-        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-        val src = BitmapFactory.decodeFile(sourceFile.absolutePath, opts) ?: return@runCatching null
-        try {
-            if (src.width < 64 || src.height < 64) return@runCatching null
-            val detected = com.huangguo.drama.comic.ComicBubblePlacement.detectPrimaryFaceBox(src)
-            val (left, top, cropW, cropH) = if (detected != null) {
-                val fw = (detected.right - detected.left) * src.width
-                val fh = (detected.bottom - detected.top) * src.height
-                val l = (detected.left * src.width - fw * 0.28f).toInt().coerceIn(0, src.width - 32)
-                val t = (detected.top * src.height - fh * 0.35f).toInt().coerceIn(0, src.height - 32)
-                val r = (detected.right * src.width + fw * 0.28f).toInt().coerceIn(l + 32, src.width)
-                val b = (detected.bottom * src.height + fh * 0.20f).toInt().coerceIn(t + 32, src.height)
-                listOf(l, t, r - l, b - t)
-            } else {
-                val cw = (src.width * 0.70f).toInt().coerceIn(32, src.width)
-                val ch = (src.height * 0.42f).toInt().coerceIn(32, src.height)
-                listOf(((src.width - cw) / 2).coerceAtLeast(0), 0, cw, ch)
-            }
-            val cropped = Bitmap.createBitmap(src, left, top, cropW, cropH)
-            try {
-                keyframesDir.mkdirs()
-                val out = File.createTempFile(".comfy_face_", ".png", keyframesDir)
-                out.outputStream().use { fos -> cropped.compress(Bitmap.CompressFormat.PNG, 95, fos) }
-                out
-            } finally {
-                if (cropped !== src && !cropped.isRecycled) cropped.recycle()
-            }
-        } finally {
-            if (!src.isRecycled) src.recycle()
-        }
-    }.getOrNull()
+    /** 脱卸/半褪镜头复用统一头部肖像裁剪实现（含 16:9 四视图定妆表正面裁剪回退），阻断全衣纹理泄露。 */
+    private fun cropCharacterHeadPortrait(sourceFile: File): File? =
+        com.huangguo.drama.comic.ComicBubblePlacement.cropCharacterHeadPortrait(sourceFile, keyframesDir)
 
     private suspend fun downloadComfyTempReference(url: String, prefix: String = ".comfy_ref_"): File = withContext(Dispatchers.IO) {
         keyframesDir.mkdirs()
@@ -1577,7 +1695,8 @@ class ImageGenerationService(
 
     private suspend fun generateViaOpenAiCompatEdit(
         config: ImageModelConfig, prompt: String, outputFile: File, originalImageFile: File, maskImageFile: File,
-        seed: Long?, budget: PaidRetryBudget, extraReferences: List<String>, referenceInstructions: List<String>
+        seed: Long?, budget: PaidRetryBudget, extraReferences: List<String>, referenceInstructions: List<String>,
+        aspectRatio: String? = null
     ): GeneratedKeyframeResult {
         val mask = File.createTempFile(".mask_native_", ".png", outputFile.parentFile ?: keyframesDir)
         try {
@@ -1592,7 +1711,7 @@ class ImageGenerationService(
                 comfyCtx = coroutineContext[ComfyUiPanelContext]
             )
             return uploadImageEdit(config, (listOf(prompt) + directions).joinToString(". "), outputFile,
-                listOf(originalImageFile.absolutePath) + extraReferences, budget, mask, seed, cropHeadOnlyPaths = cropPaths)
+                listOf(originalImageFile.absolutePath) + extraReferences, budget, mask, seed, cropHeadOnlyPaths = cropPaths, aspectRatio = aspectRatio)
         } finally {
             mask.delete()
         }
@@ -1630,9 +1749,9 @@ class ImageGenerationService(
     private suspend fun uploadImageEdit(
         config: ImageModelConfig, prompt: String, outputFile: File, paths: List<String>,
         budget: PaidRetryBudget, mask: File? = null, seed: Long? = null,
-        cropHeadOnlyPaths: Set<String> = emptySet()
+        cropHeadOnlyPaths: Set<String> = emptySet(), aspectRatio: String? = null
     ): GeneratedKeyframeResult = withContext(Dispatchers.IO) {
-        val isNlModel = isNaturalLanguageCloudModel(config.modelName)
+        val isNlModel = isNaturalLanguageCloudModel(config.modelName, config.modelFamily)
         val trimmedPaths = paths.map(String::trim)
         val effectivePaths = if (isNlModel) trimmedPaths.filter(String::isNotEmpty).distinct() else paths
         val effectivePrompt = if (isNlModel && effectivePaths != trimmedPaths) {
@@ -1642,19 +1761,28 @@ class ImageGenerationService(
         }
         val downloads = mutableListOf<File>()
         try {
+            val isAgnes25 = config.isAgnes25Flash()
+            val effectiveSizeStr = config.size.ifBlank { DEFAULT_IMAGE_SIZE }
             val form = MultipartBody.Builder().setType(MultipartBody.FORM)
                 .addFormDataPart("model", config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel })
                 .addFormDataPart("prompt", effectivePrompt)
-                .addFormDataPart("size", config.size.ifBlank { DEFAULT_IMAGE_SIZE })
-                .addFormDataPart("n", "1")
-            config.quality.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("quality", it) }
-            config.outputFormat.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("output_format", it) }
+            if (config.supportsAgnesRatioParam()) {
+                form.addFormDataPart("size", resolveAgnesSizeTier(effectiveSizeStr))
+                form.addFormDataPart("ratio", resolveAgnesRatioParam(aspectRatio, effectiveSizeStr))
+            } else {
+                form.addFormDataPart("size", effectiveSizeStr)
+            }
+            if (!isAgnes25) {
+                form.addFormDataPart("n", "1")
+                config.quality.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("quality", it) }
+                config.outputFormat.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("output_format", it) }
+            }
             val forceHeadOnly = coroutineContext[CloudImagePanelContext]?.forceHeadOnlyRef == true
             val suppressFidelityForHeadCrop = mask == null && (forceHeadOnly || cropHeadOnlyPaths.isNotEmpty())
             if (config.gptImageGeneration() != null && !suppressFidelityForHeadCrop) {
                 config.inputFidelity.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("input_fidelity", it) }
             }
-            val omitSeed = config.usesLocalAssetUpload() || config.gptImageGeneration() != null
+            val omitSeed = config.usesLocalAssetUpload() || config.gptImageGeneration() != null || config.isAgnes25Flash()
             if (seed != null && !omitSeed) form.addFormDataPart("seed", seed.toString())
             val field = if (effectivePaths.size > 1) "image[]" else "image"
             effectivePaths.forEachIndexed { index, path ->
@@ -1685,9 +1813,10 @@ class ImageGenerationService(
     private suspend fun generateViaOpenAiCompat(
         config: ImageModelConfig, prompt: String, outputFile: File,
         referenceImageUrls: List<String> = emptyList(), seed: Long? = null,
-        budget: PaidRetryBudget = PaidRetryBudget(config.effectiveMaxRetries())
+        budget: PaidRetryBudget = PaidRetryBudget(config.effectiveMaxRetries()),
+        aspectRatio: String? = null
     ): GeneratedKeyframeResult {
-        val isNlModel = isNaturalLanguageCloudModel(config.modelName)
+        val isNlModel = isNaturalLanguageCloudModel(config.modelName, config.modelFamily)
         val trimmedOriginal = referenceImageUrls.map(String::trim)
         val refs = trimmedOriginal.filter(String::isNotEmpty).distinct().take(config.effectiveReferenceLimit())
         val effectivePrompt = if (isNlModel && refs != trimmedOriginal) {
@@ -1700,28 +1829,45 @@ class ImageGenerationService(
                 cloudCtx = coroutineContext[CloudImagePanelContext],
                 comfyCtx = coroutineContext[ComfyUiPanelContext]
             )
-            return uploadImageEdit(config, effectivePrompt, outputFile, refs, budget, cropHeadOnlyPaths = cropPaths)
+            return uploadImageEdit(config, effectivePrompt, outputFile, refs, budget, cropHeadOnlyPaths = cropPaths, aspectRatio = aspectRatio)
         }
         require(refs.all(::isValidHttpUrl)) { "参考图尚未上传，请检查图床或启用直传；未改为纯文生图" }
+        val isAgnes25 = config.isAgnes25Flash()
+        val effectiveSizeStr = config.size.ifBlank { DEFAULT_IMAGE_SIZE }
         val json = buildJsonObject {
             put("model", config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel })
             put("prompt", effectivePrompt)
-            put("size", config.size.ifBlank { DEFAULT_IMAGE_SIZE })
-            put("n", 1)
-            config.quality.trim().takeIf { it.isNotEmpty() }?.let { put("quality", it) }
-            config.outputFormat.trim().takeIf { it.isNotEmpty() }?.let { put("output_format", it) }
-            if (seed != null && !config.usesLocalAssetUpload() && config.gptImageGeneration() == null) put("seed", seed)
+            if (config.supportsAgnesRatioParam()) {
+                put("size", resolveAgnesSizeTier(effectiveSizeStr))
+                put("ratio", resolveAgnesRatioParam(aspectRatio, effectiveSizeStr))
+            } else {
+                put("size", effectiveSizeStr)
+            }
+            if (!isAgnes25) {
+                put("n", 1)
+                config.quality.trim().takeIf { it.isNotEmpty() }?.let { put("quality", it) }
+                config.outputFormat.trim().takeIf { it.isNotEmpty() }?.let { put("output_format", it) }
+            }
+            val omitSeed = config.usesLocalAssetUpload() || config.gptImageGeneration() != null || isAgnes25
+            if (seed != null && !omitSeed) {
+                put("seed", seed)
+            }
             if (refs.isNotEmpty()) {
                 val images = buildJsonArray { refs.forEach { add(it) } }
-                if (config.useImageArray && refs.size > 1) put("image", images) else {
+                if (isAgnes25) {
+                    put("image", images)
+                } else if (config.useImageArray && refs.size > 1) {
+                    put("image", images)
+                } else {
                     put("image", refs.first())
                     // 自然语言云端模型单图仅发 image 字段，避免冗余 image_urls；非 NL 旧模型保留以兼容既有契约测试。
                     if (!config.useImageArray && (refs.size > 1 || !isNlModel)) put("image_urls", images)
                 }
             }
         }.toString()
+        val omitSeedTelemetry = config.usesLocalAssetUpload() || config.gptImageGeneration() != null || isAgnes25
         return submitImage(config, "generations", json.toRequestBody("application/json; charset=utf-8".toMediaType()),
-            outputFile, budget, refs.size, seed.takeUnless { config.usesLocalAssetUpload() })
+            outputFile, budget, refs.size, seed.takeUnless { omitSeedTelemetry })
     }
 
     private suspend fun generateViaDashScopeWanx(
@@ -1849,12 +1995,9 @@ class ImageGenerationService(
         val cleanNegative = negativePrompt.trim()
 
         fun encodeDataUrl(file: File): String {
-            val mime = when (file.extension.lowercase(Locale.ROOT)) {
-                "jpg", "jpeg" -> "image/jpeg"
-                "webp" -> "image/webp"
-                else -> "image/png"
-            }
-            require(file.isFile && file.length() in 1..IMAGE_LIMIT) { "局绘图片为空或超过 32 MB 上限" }
+            val maxDataUrlBytes = 10L * 1024L * 1024L
+            val mime = imageUploadMime(file)
+            require(file.isFile && file.length() in 1..maxDataUrlBytes) { "局绘图片为空或超过 10 MB Base64 安全上限" }
             val bytes = file.inputStream().use { input ->
                 val output = java.io.ByteArrayOutputStream()
                 val buffer = ByteArray(64 * 1024)
@@ -1863,7 +2006,7 @@ class ImageGenerationService(
                     val count = input.read(buffer)
                     if (count < 0) break
                     total += count
-                    require(total <= IMAGE_LIMIT) { "局绘图片超过 32 MB 上限" }
+                    require(total <= maxDataUrlBytes) { "局绘图片超过 10 MB Base64 安全上限" }
                     output.write(buffer, 0, count)
                 }
                 output.toByteArray()
@@ -2091,9 +2234,11 @@ class ImageGenerationService(
         for (attempt in 0..retries) {
             coroutineContext.ensureActive()
             val tmpFile = File.createTempFile(".image_", ".tmp", outputFile.parentFile ?: keyframesDir)
+            var retryAfterMs: Long? = null
             try {
                 support.executeCancellable(request, support.httpClient) { resp ->
                     if (!resp.isSuccessful) {
+                        retryAfterMs = HttpAdapterSupport.parseRetryAfterMs(resp.header("Retry-After"))
                         val errBody = resp.body?.boundedText().orEmpty()
                         throw AdapterException(resp.code, "下载关键帧图片失败 HTTP ${resp.code}", errBody)
                     }
@@ -2117,7 +2262,8 @@ class ImageGenerationService(
             } finally {
                 tmpFile.delete()
             }
-            delay(500L * (attempt + 1))
+            val backoffMs = (retryAfterMs ?: (500L * (attempt + 1))).coerceIn(250L, 15_000L)
+            delay(backoffMs)
         }
     }
 
@@ -2199,6 +2345,12 @@ class ImageGenerationService(
                 Bitmap.CompressFormat.WEBP
             }
             else -> Bitmap.CompressFormat.PNG
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeFile(input.absolutePath, bounds) }
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            val pixels = bounds.outWidth.toLong() * bounds.outHeight.toLong()
+            if (bounds.outWidth > 8192 || bounds.outHeight > 8192 || pixels > 16_000_000L) return false
         }
         val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
         val bitmap = runCatching { BitmapFactory.decodeFile(input.absolutePath, opts) }.getOrNull()

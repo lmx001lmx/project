@@ -172,11 +172,21 @@ internal fun writeProjectWebtoonScriptState(file: File, state: ProjectWebtoonScr
             pendingProposals = pendingKept,
             archivedProposals = mergedArchived
         )
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(relationshipJson.encodeToString(trimmed), Charsets.UTF_8)
-        if (!tmp.renameTo(file)) {
-            tmp.copyTo(file, overwrite = true)
-            tmp.delete()
+        val tmp = File(file.parentFile, ".${file.name}.${java.util.UUID.randomUUID()}.tmp")
+        try {
+            java.io.FileOutputStream(tmp).use { fos ->
+                fos.write(relationshipJson.encodeToString(trimmed).toByteArray(Charsets.UTF_8))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            try {
+                java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (e: Exception) {
+            runCatching { tmp.delete() }
+            throw e
         }
     }
 }

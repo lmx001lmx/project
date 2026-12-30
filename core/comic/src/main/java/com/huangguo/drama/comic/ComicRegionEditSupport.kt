@@ -167,7 +167,9 @@ object ComicRegionMaskCompositor {
         targetHeight: Int,
         featherRadiusPx: Int = if (minOf(targetWidth, targetHeight) < 64) 0 else (minOf(targetWidth, targetHeight) / 140).coerceIn(2, 8)
     ): Pair<ByteArray, Long> {
-        val total = targetWidth * targetHeight
+        val totalLong = targetWidth.toLong() * targetHeight.toLong()
+        require(totalLong in 1L..MAX_PIXELS) { "遮罩目标尺寸越界：${targetWidth}x${targetHeight}" }
+        val total = totalLong.toInt()
         val alpha = ByteArray(total)
         val maskRow = IntArray(mask.width)
         var lastMaskY = -1
@@ -202,12 +204,12 @@ object ComicRegionMaskCompositor {
                 val cur = dist[idx].toInt()
                 if (cur == 0) continue
                 var best = cur
-                if (x == 0 || y == 0 || x == targetWidth - 1 || y == targetHeight - 1) {
-                    best = 1
-                } else {
+                if (x > 0) {
                     val left = dist[idx - 1].toInt() + 1
-                    val up = dist[idx - targetWidth].toInt() + 1
                     if (left < best) best = left
+                }
+                if (y > 0) {
+                    val up = dist[idx - targetWidth].toInt() + 1
                     if (up < best) best = up
                 }
                 dist[idx] = best.coerceAtMost(inf).toByte()
@@ -364,16 +366,7 @@ object ComicRegionMaskCompositor {
                     rowBytes[cursor++] = ((outPixel ushr 24) and 0xFF).toByte()
                 }
             }
-            if (selectedCount == 0L) {
-                if (wrote && outputFile.exists()) runCatching { outputFile.delete() }
-                return ComicRegionCompositeResult(
-                    applied = false,
-                    outsideMaskPreserved = false,
-                    fullFrameRefinement = true,
-                    maskedPixelRatio = 0f,
-                    reason = "未检测到有效涂抹选区，按整图重绘处理"
-                )
-            }
+
             val ratio = if (total > 0L) selectedCount.toDouble().toFloat() / total.toDouble().toFloat() else 0f
             ComicRegionCompositeResult(
                 applied = true,
@@ -465,26 +458,46 @@ object ComicRegionMaskCompositor {
         } catch (_: Throwable) {
             return false
         }
+        val srcBitmap = (mask as? AndroidBitmapSource)?.bitmap?.takeIf { !it.isRecycled }
+        val scaledMask = if (srcBitmap != null) {
+            runCatching {
+                if (srcBitmap.width == dstWidth && srcBitmap.height == dstHeight) srcBitmap
+                else Bitmap.createScaledBitmap(srcBitmap, dstWidth, dstHeight, true)
+            }.getOrNull()
+        } else null
+        val ownsScaled = scaledMask != null && scaledMask !== srcBitmap
         return try {
             val outRow = IntArray(dstWidth)
-            var lastMaskY = -1
-            for (y in 0 until dstHeight) {
-                val sy = mapCoord(y, dstHeight, mask.height)
-                if (sy != lastMaskY) {
-                    mask.readRow(sy, maskRow)
-                    lastMaskY = sy
+            if (scaledMask != null) {
+                val srcRow = IntArray(dstWidth)
+                for (y in 0 until dstHeight) {
+                    scaledMask.getPixels(srcRow, 0, dstWidth, 0, y, dstWidth, 1)
+                    for (x in 0 until dstWidth) {
+                        outRow[x] = if (isMaskSelected(srcRow[x])) 0x00000000 else 0xFF000000.toInt()
+                    }
+                    bitmap.setPixels(outRow, 0, dstWidth, 0, y, dstWidth, 1)
                 }
-                for (x in 0 until dstWidth) {
-                    val sx = mapCoord(x, dstWidth, mask.width)
-                    outRow[x] = if (isMaskSelected(maskRow[sx])) 0x00000000 else 0xFF000000.toInt()
+            } else {
+                var lastMaskY = -1
+                for (y in 0 until dstHeight) {
+                    val sy = mapCoord(y, dstHeight, mask.height)
+                    if (sy != lastMaskY) {
+                        mask.readRow(sy, maskRow)
+                        lastMaskY = sy
+                    }
+                    for (x in 0 until dstWidth) {
+                        val sx = mapCoord(x, dstWidth, mask.width)
+                        outRow[x] = if (isMaskSelected(maskRow[sx])) 0x00000000 else 0xFF000000.toInt()
+                    }
+                    bitmap.setPixels(outRow, 0, dstWidth, 0, y, dstWidth, 1)
                 }
-                bitmap.setPixels(outRow, 0, dstWidth, 0, y, dstWidth, 1)
             }
             writeBitmapPngAtomically(outputFile, bitmap)
             true
         } catch (_: Throwable) {
             false
         } finally {
+            if (ownsScaled && !scaledMask.isRecycled) scaledMask.recycle()
             if (!bitmap.isRecycled) bitmap.recycle()
         }
     }
@@ -503,7 +516,7 @@ object ComicRegionMaskCompositor {
         val r = (argb ushr 16) and 0xFF
         val g = (argb ushr 8) and 0xFF
         val b = argb and 0xFF
-        return (r + g + b) >= 192
+        return maxOf(r, g, b) >= 96 || (r + g + b) >= 128
     }
 
     private fun mapCoord(coord: Int, dstSize: Int, srcSize: Int): Int {

@@ -91,10 +91,13 @@ object ComicScriptAdapter {
     private const val MAX_LLM_BUBBLES_PER_PANEL = 4
     private const val MAX_NARRATION_CHARS = 42
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     private val lenientJson = Json {
         ignoreUnknownKeys = true
         isLenient = true
         coerceInputValues = true
+        allowTrailingComma = true
+        explicitNulls = false
     }
 
     private val dialogueRegex = ComicDialogueRules.dialogueRegex
@@ -905,7 +908,7 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
 
     fun legacyDraftPanelEstimate(text: String): Int {
         val dialogueCount = dialogueRegex.findAll(text).count()
-        return ((dialogueCount * 0.9f + text.length / 260f).toInt()).coerceIn(6, 20)
+        return ((dialogueCount * 0.9f + text.length / 260f).toInt()).coerceIn(6, 40)
     }
 
     /** Explicit totals remain chapter-wide. An automatic long chapter gets a budget per source chunk. */
@@ -1569,6 +1572,60 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             sfxText = obj.stringField("sfx_text", "sfxText").orEmpty().trim()
         ).takeIf { it.hasAnyDirective() }
 
+        val effectiveBubbles = buildList {
+            val styleToken = director?.bubbleStyle.orEmpty()
+            var styledFirst = false
+            bubbles.forEach { b ->
+                if (!styledFirst && styleToken.isNotEmpty() && b.type == ComicBubbleType.SPEECH) {
+                    styledFirst = true
+                    val styled = when {
+                        styleToken.contains("WHISPER") || styleToken.contains("BREATH") ->
+                            b.copy(type = ComicBubbleType.WHISPER)
+                        styleToken.contains("SHOUT") || styleToken.contains("SPIK") ->
+                            b.copy(type = ComicBubbleType.SHOUT)
+                        styleToken.contains("THOUGHT") || styleToken.contains("CLOUD") ->
+                            b.copy(type = ComicBubbleType.THOUGHT)
+                        styleToken.contains("NARRAT") || styleToken.contains("BOX") ->
+                            b.copy(type = ComicBubbleType.NARRATION)
+                        styleToken.contains("GUTTER_ABOVE") ->
+                            b.copy(placementZone = ComicBubblePlacementZone.GUTTER_ABOVE, anchor = ComicBubbleAnchor.GUTTER_TOP)
+                        styleToken.contains("GUTTER_BELOW") || styleToken.contains("GUTTER") ->
+                            b.copy(placementZone = ComicBubblePlacementZone.GUTTER_BELOW, anchor = ComicBubbleAnchor.GUTTER_BOTTOM)
+                        else -> b
+                    }
+                    add(styled)
+                } else {
+                    add(b)
+                }
+            }
+            val mono = director?.innerMonologue.orEmpty().trim()
+            if (mono.isNotEmpty() && none { it.text.trim().equals(mono, ignoreCase = true) }) {
+                add(
+                    ComicSpeechBubble(
+                        id = "${panelId}_b_mono",
+                        speaker = director?.dominantCharacterName.orEmpty(),
+                        text = mono,
+                        type = ComicBubbleType.THOUGHT,
+                        anchor = ComicBubbleAnchor.TOP_LEFT,
+                        placementZone = ComicBubblePlacementZone.IN_PANEL
+                    )
+                )
+            }
+            val sfx = director?.sfxText.orEmpty().trim()
+            if (sfx.isNotEmpty() && none { it.type == ComicBubbleType.SFX && it.text.trim().equals(sfx, ignoreCase = true) }) {
+                add(
+                    ComicSpeechBubble(
+                        id = "${panelId}_b_sfx",
+                        speaker = "",
+                        text = sfx,
+                        type = ComicBubbleType.SFX,
+                        anchor = ComicBubbleAnchor.BOTTOM_RIGHT,
+                        placementZone = ComicBubblePlacementZone.IN_PANEL
+                    )
+                )
+            }
+        }
+
         return ComicPanel(
             id = panelId,
             panelIndex = index,
@@ -1579,7 +1636,7 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             cameraAngle = cameraAngle,
             characterNames = characters,
             sceneName = scene,
-            bubbles = bubbles,
+            bubbles = effectiveBubbles,
             imagePath = "",
             status = ComicPanelStatus.PENDING,
             revision = 1,
@@ -1646,8 +1703,15 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
                 targetSubPanel = targetSubPanel
             )
         }
-        require(format == ComicFormat.ILLUSTRATION_PAGE || bubbles.size <= MAX_LLM_BUBBLES_PER_PANEL) {
-            "单格返回 ${bubbles.size} 个气泡，超过 $MAX_LLM_BUBBLES_PER_PANEL 个上限，请增加分格后重试"
+        if (format != ComicFormat.ILLUSTRATION_PAGE && bubbles.size > MAX_LLM_BUBBLES_PER_PANEL) {
+            val head = bubbles.take(MAX_LLM_BUBBLES_PER_PANEL - 1)
+            val tail = bubbles.drop(MAX_LLM_BUBBLES_PER_PANEL - 1)
+            val anchorBubble = tail.first()
+            val mergedText = tail.joinToString("\n") { b ->
+                val clean = b.text.trim()
+                if (b.speaker.isNotBlank() && b.speaker != anchorBubble.speaker) "${b.speaker}：$clean" else clean
+            }
+            return head + anchorBubble.copy(text = mergedText)
         }
         return bubbles
     }

@@ -186,7 +186,7 @@ internal fun EditionManagerDialog(
                                 Column(Modifier.weight(1f)) {
                                     if (panel == null) Text("此版本无此格") else {
                                         if (panel.imagePath.isNotBlank()) {
-                                            AsyncImage(panel.imagePath, "第 ${index + 1} 格", contentScale = ContentScale.Fit,
+                                            ComicAsyncImage(panel.imagePath, "第 ${index + 1} 格", contentScale = ContentScale.Fit,
                                                 modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp))
                                         }
                                         Text(panel.visualPrompt, fontSize = 11.sp, color = HuangguoColors.TextSecondary)

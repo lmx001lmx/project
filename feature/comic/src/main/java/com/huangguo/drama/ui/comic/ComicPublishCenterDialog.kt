@@ -40,11 +40,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -159,6 +163,7 @@ fun ComicPublishCenterDialog(
     onExportBundle: (ComicPublishBundleAction, ComicBookPublishConfig) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val projectKey = chapters.firstOrNull()?.projectId.orEmpty()
     val selectionKey = chapters.map { it.projectId to it.id }
     val formState = remember(projectTitle, selectionKey) {
@@ -174,14 +179,16 @@ fun ComicPublishCenterDialog(
     var importError by remember(projectTitle, selectionKey) { mutableStateOf<String?>(null) }
     val allowOldImages = formState.allowOldImages
     val customCoverPath = formState.customCoverPath
+    val exportWidthPx = formState.exportWidthPx
     val visionRequired = requireVision()
     val busy = isBusy || importInProgress || exportState.running
-    ComicLibraryData(chapters, allowOldImages, visionRequired, customCoverPath, onDismiss = { if (!isBusy && !importInProgress) onDismiss() }, load = {
+    ComicLibraryData(chapters, allowOldImages, visionRequired, customCoverPath, exportWidthPx, onDismiss = { if (!busy) onDismiss() }, load = {
         ComicPublishPreflightChecker.checkChapters(
             chapters = chapters,
             allowOldImages = allowOldImages,
             requireVision = visionRequired,
-            customCoverPath = customCoverPath
+            customCoverPath = customCoverPath,
+            exportWidthPx = exportWidthPx
         )
     }) { findings ->
         val triggerImport: (() -> Unit)? = onImportEditableBundle?.let { callback ->
@@ -215,7 +222,9 @@ fun ComicPublishCenterDialog(
             onPickCustomCover = onPickCustomCover,
             onExportBundle = { action, config ->
                 if (projectKey.isNotBlank()) {
-                    runCatching { ComicPublishPreferencesStore.save(context.filesDir, projectKey, config) }
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { ComicPublishPreferencesStore.save(context.filesDir, projectKey, config) }
+                    }
                 }
                 onExportBundle(action, config)
             },
@@ -260,7 +269,7 @@ private fun ComicPublicationOptions(
     val hasBlockingErrors = findings.any { it.severity == ComicPreflightSeverity.ERROR }
     val publishConfig = formState.publishConfig()
 
-    StudioBottomSheet(onDismiss = { if (!isBusy && !importInProgress) onDismiss() }) {
+    StudioBottomSheet(onDismiss = { if (!busy) onDismiss() }) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -291,7 +300,7 @@ private fun ComicPublicationOptions(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    IconButton(enabled = !isBusy && !importInProgress, onClick = onDismiss) {
+                    IconButton(enabled = !busy, onClick = onDismiss) {
                         Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = HuangguoColors.TextSecondary)
                     }
                 }
@@ -356,7 +365,7 @@ private fun ComicPublicationOptions(
                                 Text("请至少选择 PDF 或 CBZ", color = HuangguoColors.ErrorInk)
                             }
                             formState.orderedChapterIds.forEachIndexed { index, id ->
-                                val selectedChapter = chapters.first { it.id == id }
+                                val selectedChapter = chapters.firstOrNull { it.id == id } ?: return@forEachIndexed
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text("第 ${selectedChapter.chapterNumber} 话 · ${selectedChapter.title}",
                                         modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -444,9 +453,10 @@ private fun ComicPublicationOptions(
                             OutlinedTextField(value = formState.synopsis, onValueChange = { formState.synopsis = it }, label = { Text("作品简介（写入 ComicInfo）") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
                             OutlinedTextField(value = formState.copyrightNotice, onValueChange = { formState.copyrightNotice = it }, label = { Text("版权声明") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             if (formState.customCoverPath.isNotBlank()) {
-                                AsyncImage(
-                                    model = File(formState.customCoverPath),
+                                ComicAsyncImage(
+                                    model = resolveComicImageModel(formState.customCoverPath),
                                     contentDescription = "自定义封面预览",
+                                    contentScale = ContentScale.Crop,
                                     modifier = Modifier.size(96.dp, 128.dp).clip(RoundedCornerShape(8.dp))
                                 )
                             }
@@ -489,6 +499,7 @@ private fun ComicPublicationOptions(
                                             formState.exportFormat = ComicExportFormat.JPEG
                                             formState.maxStripHeightPx = 8192
                                             formState.maxSliceBytes = 2_000_000L
+                                            formState.compressionQuality = 90
                                         }
                                         .padding(horizontal = 9.dp, vertical = 3.dp)
                                 ) {
@@ -544,7 +555,7 @@ private fun ComicPublicationOptions(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("图片压缩质量:", fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
-                                listOf(80, 95, 100).forEach { q ->
+                                listOf(80, 90, 95, 100).forEach { q ->
                                     val active = formState.compressionQuality == q
                                     Box(
                                         modifier = Modifier
@@ -710,7 +721,7 @@ private fun ComicPublicationOptions(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(enabled = !isBusy && !importInProgress, onClick = onDismiss) { Text("关闭", color = HuangguoColors.TextSecondary) }
+                    TextButton(enabled = !busy, onClick = onDismiss) { Text("关闭", color = HuangguoColors.TextSecondary) }
                 }
             }
         }

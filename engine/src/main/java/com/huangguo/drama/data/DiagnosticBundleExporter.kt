@@ -90,7 +90,17 @@ object DiagnosticBundleExporter {
         val dir = File(appFilesDir, CRASH_LOGS_DIR_NAME).apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(timestampMs))
         val target = File(dir, "crash_$stamp.log")
-        target.writeText(reportText, Charsets.UTF_8)
+        val tmp = File(dir, ".crash_${stamp}_${java.util.UUID.randomUUID()}.tmp")
+        try {
+            tmp.writeText(reportText, Charsets.UTF_8)
+            try {
+                java.nio.file.Files.move(tmp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                java.nio.file.Files.move(tmp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            if (tmp.exists()) runCatching { tmp.delete() }
+        }
 
         val keepLimit = maxFiles.coerceAtLeast(1)
         val existing = dir.listFiles { f -> f.isFile && f.name.endsWith(".log") }

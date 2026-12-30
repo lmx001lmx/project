@@ -1330,7 +1330,11 @@ class NovelAgentComicToolExecutor(
                 it.content.trim()
             }.distinct()
         } else replaced?.selectedCharacterNames
-        val seed = if ("seed" in args) requireNotNull((args["seed"] as? JsonPrimitive)?.longOrNull) { "seed 必须是整数" } else replaced?.seed
+        val seed = if ("seed" in args) {
+            val rawSeed = args["seed"]
+            if (rawSeed == null || rawSeed is JsonNull) null
+            else requireNotNull((rawSeed as? JsonPrimitive)?.longOrNull) { "seed 必须是整数或 null" }
+        } else replaced?.seed
         val aspect = when (val raw = args.optionalStr("aspect").trim()) {
             "" -> replaced?.defaultAspect ?: if (format == ComicFormat.ILLUSTRATION_PAGE) ComicPanelAspect.PORTRAIT_2_3 else run {
                 val ratio = repository?.observeProject(projectId)?.first()?.aspectRatio
@@ -1725,10 +1729,10 @@ class NovelAgentComicToolExecutor(
             }
 
             val fontScaleDouble = obj.optionalDouble("font_scale") ?: 1.0
-            if (!fontScaleDouble.isFinite() || fontScaleDouble <= 0.0) {
-                return errorResult("参数校验失败：bubbles[$idx].font_scale 必须是正数")
+            if (!fontScaleDouble.isFinite() || fontScaleDouble < 0.5 || fontScaleDouble > 2.0) {
+                return errorResult("参数校验失败：bubbles[$idx].font_scale 必须在 0.5 到 2.0 之间")
             }
-            val fontScale = fontScaleDouble.toFloat().coerceIn(0.5f, 2.0f)
+            val fontScale = fontScaleDouble.toFloat()
 
             val bubbleId = obj.optionalStr("id").trim().ifBlank { "${panel.id}_b${idx + 1}" }
             ComicSpeechBubble(
@@ -2525,32 +2529,44 @@ class NovelAgentComicToolExecutor(
         return try {
             val targetPanels = resolveDirectorPanelTargets(chapter, args)
 
-            val rawGutter = args.optionalStr("gutter_transition").trim()
-            val parsedGutter = if (rawGutter.isEmpty()) null else {
-                WebtoonGutterTransition.entries.firstOrNull {
-                    it.name.equals(rawGutter, ignoreCase = true) || it.label == rawGutter || it.shortBadge == rawGutter
-                } ?: throw IllegalArgumentException("不支持的 gutter_transition：$rawGutter")
+            val parsedGutter = if ("gutter_transition" !in args) null else {
+                val rawGutter = args.optionalStr("gutter_transition").trim()
+                if (rawGutter.isEmpty()) WebtoonGutterTransition.DEFAULT else {
+                    WebtoonGutterTransition.entries.firstOrNull {
+                        it.name.equals(rawGutter, ignoreCase = true) || it.label == rawGutter || it.shortBadge == rawGutter
+                    } ?: throw IllegalArgumentException("不支持的 gutter_transition：$rawGutter")
+                }
             }
-            val rawComposite = args.optionalStr("composite_layout").trim()
-            val parsedComposite = if (rawComposite.isEmpty()) null else {
-                WebtoonCompositeLayout.entries.firstOrNull {
-                    it.name.equals(rawComposite, ignoreCase = true) || it.label == rawComposite || it.shortBadge == rawComposite
-                } ?: throw IllegalArgumentException("不支持的 composite_layout：$rawComposite")
+            val parsedComposite = if ("composite_layout" !in args) null else {
+                val rawComposite = args.optionalStr("composite_layout").trim()
+                if (rawComposite.isEmpty()) WebtoonCompositeLayout.NONE else {
+                    WebtoonCompositeLayout.entries.firstOrNull {
+                        it.name.equals(rawComposite, ignoreCase = true) || it.label == rawComposite || it.shortBadge == rawComposite
+                    } ?: throw IllegalArgumentException("不支持的 composite_layout：$rawComposite")
+                }
             }
-            val rawActionBeat = args.optionalStr("action_beat").trim()
-            val parsedActionBeat = if (rawActionBeat.isEmpty()) null else {
-                WebtoonActionBeat.entries.firstOrNull {
-                    it.name.equals(rawActionBeat, ignoreCase = true) || it.label == rawActionBeat || it.shortBadge == rawActionBeat
-                } ?: throw IllegalArgumentException("不支持的 action_beat：$rawActionBeat")
+            val parsedActionBeat = if ("action_beat" !in args) null else {
+                val rawActionBeat = args.optionalStr("action_beat").trim()
+                if (rawActionBeat.isEmpty()) WebtoonActionBeat.NONE else {
+                    WebtoonActionBeat.entries.firstOrNull {
+                        it.name.equals(rawActionBeat, ignoreCase = true) || it.label == rawActionBeat || it.shortBadge == rawActionBeat
+                    } ?: throw IllegalArgumentException("不支持的 action_beat：$rawActionBeat")
+                }
             }
-            val rawEyeLine = args.optionalStr("eye_line").trim()
-            val parsedEyeLine = if (rawEyeLine.isEmpty()) null else {
-                WebtoonEyeLine.entries.firstOrNull {
-                    it.name.equals(rawEyeLine, ignoreCase = true) || it.label == rawEyeLine || it.shortBadge == rawEyeLine
-                } ?: throw IllegalArgumentException("不支持的 eye_line：$rawEyeLine")
+            val parsedEyeLine = if ("eye_line" !in args) null else {
+                val rawEyeLine = args.optionalStr("eye_line").trim()
+                if (rawEyeLine.isEmpty()) WebtoonEyeLine.NONE else {
+                    WebtoonEyeLine.entries.firstOrNull {
+                        it.name.equals(rawEyeLine, ignoreCase = true) || it.label == rawEyeLine || it.shortBadge == rawEyeLine
+                    } ?: throw IllegalArgumentException("不支持的 eye_line：$rawEyeLine")
+                }
             }
-            val gutterMult = args.optionalDouble("gutter_height_multiplier")?.toFloat()
-                ?.takeIf { it.isFinite() }?.coerceIn(0.2f, 5.0f)
+            val gutterMult = if ("gutter_height_multiplier" in args && args["gutter_height_multiplier"] !is JsonNull) {
+                val raw = args.optionalDouble("gutter_height_multiplier")
+                    ?: throw IllegalArgumentException("gutter_height_multiplier 必须是数字")
+                require(raw.isFinite() && raw in 0.2..5.0) { "gutter_height_multiplier 必须在 0.2 到 5.0 之间" }
+                raw.toFloat()
+            } else null
 
             // Pre-validate every enum-like director field BEFORE writing any panel (atomic batch guarantee).
             val directorOverrides = linkedMapOf<String, String?>()
@@ -2575,25 +2591,36 @@ class NovelAgentComicToolExecutor(
             val wardrobeLabels = WardrobeDishevelment.entries.map { it.label }
             val wardrobeNames = WardrobeDishevelment.entries.map { it.name }
             val wardrobeLabelMap = wardrobeLabels.zip(wardrobeNames).toMap()
-            val rawCharWardrobeMap: Map<String, String>? = if ("character_wardrobe_states" in args) {
+            val hasCharWardrobePatch = "character_wardrobe_states" in args
+            var clearAllCharWardrobes = false
+            val charWardrobeUpdates = linkedMapOf<String, String>()
+            val charWardrobeRemovals = linkedSetOf<String>()
+            if (hasCharWardrobePatch) {
                 val obj = args["character_wardrobe_states"]
-                if (obj == null || obj is JsonNull) null else {
+                if (obj == null || obj is JsonNull) {
+                    clearAllCharWardrobes = true
+                } else {
                     val jsonObj = obj as? JsonObject ?: throw IllegalArgumentException("character_wardrobe_states 必须是对象（角色名 -> 着装枚举）")
-                    buildMap {
+                    if (jsonObj.isEmpty()) {
+                        clearAllCharWardrobes = true
+                    } else {
                         jsonObj.forEach { (k, v) ->
                             val name = k.trim()
                             if (name.isEmpty()) return@forEach
                             require(v is JsonPrimitive && v.isString) { "character_wardrobe_states[$name] 必须是字符串" }
                             val stRaw = v.content.trim()
-                            if (stRaw.isEmpty()) return@forEach
-                            val normalized = normalizeDirectorEnumValue(
-                                "character_wardrobe_states[$name]", stRaw, wardrobeNames, wardrobeLabelMap
-                            )
-                            put(name, normalized)
+                            if (stRaw.isEmpty()) {
+                                charWardrobeRemovals += name
+                            } else {
+                                val normalized = normalizeDirectorEnumValue(
+                                    "character_wardrobe_states[$name]", stRaw, wardrobeNames, wardrobeLabelMap
+                                )
+                                charWardrobeUpdates[name] = normalized
+                            }
                         }
                     }
                 }
-            } else null
+            }
 
             val modelOverride: String? = if ("model_override" in args) {
                 val ov = args.optionalStr("model_override").trim()
@@ -2617,7 +2644,14 @@ class NovelAgentComicToolExecutor(
                         spatialAnchor = directorOverrides["spatial_anchor"] ?: baseDir.spatialAnchor,
                         heightContrast = directorOverrides["height_contrast"] ?: baseDir.heightContrast,
                         wardrobeState = directorOverrides["wardrobe_state"] ?: baseDir.wardrobeState,
-                        characterWardrobeStates = rawCharWardrobeMap ?: baseDir.characterWardrobeStates,
+                        characterWardrobeStates = when {
+                            !hasCharWardrobePatch -> baseDir.characterWardrobeStates
+                            clearAllCharWardrobes -> emptyMap()
+                            else -> LinkedHashMap(baseDir.characterWardrobeStates).apply {
+                                charWardrobeRemovals.forEach { remove(it) }
+                                putAll(charWardrobeUpdates)
+                            }
+                        },
                         microExpression = directorOverrides["micro_expression"] ?: baseDir.microExpression,
                         detailInsertFocus = directorOverrides["detail_insert_focus"] ?: baseDir.detailInsertFocus,
                         triadLayering = directorOverrides["triad_layering"] ?: baseDir.triadLayering,
@@ -2699,9 +2733,9 @@ class NovelAgentComicToolExecutor(
         action: String
     ): AgentToolExecutionResult {
         return try {
-            val hasSafety = "cloud_safety_tier" in args
-            val hasHarmonize = "harmonize_same_scene_tone" in args
-            val hasWarmGlow = "warm_glow_strength" in args
+            val hasSafety = args["cloud_safety_tier"] != null && args["cloud_safety_tier"] !is JsonNull
+            val hasHarmonize = args["harmonize_same_scene_tone"] != null && args["harmonize_same_scene_tone"] !is JsonNull
+            val hasWarmGlow = args["warm_glow_strength"] != null && args["warm_glow_strength"] !is JsonNull
             if (!hasSafety && !hasHarmonize && !hasWarmGlow) {
                 return errorResult("参数校验失败：update_project_render_policy 需要至少提供 cloud_safety_tier、harmonize_same_scene_tone 或 warm_glow_strength 之一")
             }
@@ -2825,6 +2859,8 @@ class NovelAgentComicToolExecutor(
             requireNotNull(comicBookStore.loadChapter(projectId, id)) { "找不到待装订的漫画章节：$id" }
         } ?: throw IllegalArgumentException("请提供 chapter_ids")
         val ids = selected.map { it.id }
+        require(ids.isNotEmpty()) { "chapter_ids 至少需要包含 1 个有效章节" }
+        require(ids.size == ids.distinct().size) { "chapter_ids 不能包含重复的章节 ID" }
         val title = args.optionalStr("title").trim()
         require(title.isNotEmpty() && title.length <= 100) { "合集标题须为 1–100 字" }
         context.onStatusUpdate("正在装订 ${ids.size} 话漫画合集《$title》…")

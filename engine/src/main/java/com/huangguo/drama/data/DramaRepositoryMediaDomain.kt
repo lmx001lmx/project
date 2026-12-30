@@ -138,11 +138,12 @@ internal suspend fun DramaRepository.prepareShotImage(
         sceneSpatialAnchor = v2SceneAnchor,
         sceneAnchorOverride = settings.sceneAnchorOverride,
         includeInlineNegativeClause = imgCfg.providerType != ImageProviderType.COMFYUI &&
-            !isNaturalLanguageCloudModel(imgCfg.modelName),
+            !isNaturalLanguageCloudModel(imgCfg.modelName, imgCfg.modelFamily),
         actionBeat = settings.actionBeat,
         eyeLine = settings.eyeLine,
         gutterTransition = settings.gutterTransition,
-        preserveNoTextConstraint = true
+        preserveNoTextConstraint = true,
+        compactForCloudNl = isNaturalLanguageCloudModel(imgCfg.modelName, imgCfg.modelFamily)
     )
     val sources = linkedSetOf<String>()
     fun include(raw: String?) {
@@ -357,7 +358,8 @@ internal suspend fun DramaRepository.generateShotKeyframeImpl(
                     characterWardrobeStates = wardrobeByName,
                     bindings = charBindings,
                     cloudSafetyTier = safetyTier,
-                    compactPromptForNl = isNaturalLanguageCloudModel(imgCfg.modelName)
+                    compactPromptForNl = isNaturalLanguageCloudModel(imgCfg.modelName, imgCfg.modelFamily),
+                    modelFamily = imgCfg.modelFamily
                 )
             ) { requestKeyframe() }
         } else {

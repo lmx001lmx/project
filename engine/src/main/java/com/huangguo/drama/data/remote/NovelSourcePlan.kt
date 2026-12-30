@@ -94,6 +94,7 @@ internal class NovelSourcePlan(
 ) {
     val startPosition get() = position(0)
     val creative = mode == ChapterScriptMode.CREATIVE || mode == ChapterScriptMode.TOPTOON_VISUAL
+    val allowsSilentBeats = mode == ChapterScriptMode.TOPTOON_VISUAL
     private fun position(index: Int) = "第${chapterNumber}章第${baseOffset + (passages.getOrNull(index)?.start ?: source.length) + 1}字符"
     private val passages = NovelSourcePassage.segments(source)
     private fun id(index: Int) = "S" + (index + 1).toString().padStart(3, '0')
@@ -111,7 +112,16 @@ internal class NovelSourcePlan(
             "请求第${chapterNumber}章，模型返回第${episode.episodeNumber}章，已停止写入"
         }
         var next = 0
+        var consecutiveSilentBeats = 0
         val shots = episode.shots.mapIndexed { index, shot ->
+            if (mode == ChapterScriptMode.TOPTOON_VISUAL && shot.sourceIds.isEmpty()) {
+                consecutiveSilentBeats++
+                require(consecutiveSilentBeats <= 3) {
+                    "第${index + 1}镜起连续无原文编号的静音呼吸格超过 3 格上限，请绑定原文 ${id(next.coerceAtMost(passages.lastIndex))}"
+                }
+                return@mapIndexed shot
+            }
+            consecutiveSilentBeats = 0
             val first = next
             require(shot.sourceIds.isNotEmpty()) { "第${index + 1}镜缺少原文编号，应从 ${id(next)}（${position(next)}）开始" }
             for (actual in shot.sourceIds) {
@@ -141,6 +151,9 @@ internal class NovelSourcePlan(
         return response.copy(bundle = response.bundle.copy(episodes = listOf(episode.copy(shots = shots))))
     }
 
-    fun remainingTail(shots: List<GeneratedShotItem>): String =
-        source.substring(passages[shots.sumOf { it.sourceIds.size }].start)
+    fun remainingTail(shots: List<GeneratedShotItem>): String {
+        val consumedCount = shots.sumOf { it.sourceIds.size }
+        if (consumedCount >= passages.size) return ""
+        return source.substring(passages[consumedCount].start)
+    }
 }

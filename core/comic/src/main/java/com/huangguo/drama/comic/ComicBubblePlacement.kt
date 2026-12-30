@@ -312,6 +312,11 @@ object ComicBubblePlacement {
                 val r = (detected.right * src.width + fw * 0.28f).toInt().coerceIn(l + 32, src.width)
                 val b = (detected.bottom * src.height + fh * 0.20f).toInt().coerceIn(t + 32, src.height)
                 listOf(l, t, r - l, b - t)
+            } else if (src.width.toFloat() / src.height.toFloat() >= 1.55f) {
+                // 16:9 多视图定妆表（正面/侧面/背面/特写）回退时裁切最左侧正面视图头部，避免跨视图截断。
+                val cw = (src.width * 0.28f).toInt().coerceIn(32, src.width)
+                val ch = (src.height * 0.40f).toInt().coerceIn(32, src.height)
+                listOf(0, 0, cw, ch)
             } else {
                 val cw = (src.width * 0.70f).toInt().coerceIn(32, src.width)
                 val ch = (src.height * 0.42f).toInt().coerceIn(32, src.height)
@@ -335,9 +340,13 @@ object ComicBubblePlacement {
     fun renderSemanticMaskPng(imageFile: File, box: NormalizedMaskBox, outputFile: File): Boolean = runCatching {
         val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         android.graphics.BitmapFactory.decodeFile(imageFile.absolutePath, opts)
-        val w = opts.outWidth.coerceIn(64, 2048)
-        val h = opts.outHeight.coerceIn(64, 2048)
-        if (opts.outWidth <= 0 || opts.outHeight <= 0) return@runCatching false
+        val srcW = opts.outWidth
+        val srcH = opts.outHeight
+        if (srcW <= 0 || srcH <= 0) return@runCatching false
+        val maxSide = max(srcW, srcH)
+        val scale = if (maxSide > 2048) 2048f / maxSide.toFloat() else 1f
+        val w = (srcW * scale).toInt().coerceIn(64, 2048)
+        val h = (srcH * scale).toInt().coerceIn(64, 2048)
         val mask = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         try {
             val bounds = box.toPixelBounds(w, h)
@@ -352,9 +361,21 @@ object ComicBubblePlacement {
                 android.graphics.RectF(bounds[0].toFloat(), bounds[1].toFloat(), bounds[2].toFloat(), bounds[3].toFloat()),
                 rx, ry, paint
             )
-            outputFile.parentFile?.mkdirs()
-            outputFile.outputStream().use { mask.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            true
+            val parent = outputFile.parentFile ?: return@runCatching false
+            parent.mkdirs()
+            val tmp = File.createTempFile(".semantic_mask_", ".tmp", parent)
+            val ok = try {
+                tmp.outputStream().use { mask.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            } catch (_: Exception) {
+                false
+            }
+            if (ok && tmp.isFile && tmp.length() > 0L) {
+                com.huangguo.drama.media.moveFileAtomically(tmp, outputFile)
+                true
+            } else {
+                runCatching { tmp.delete() }
+                false
+            }
         } finally {
             if (!mask.isRecycled) mask.recycle()
         }
@@ -386,6 +407,15 @@ object ComicBubblePlacement {
         val skinCoverage = computeSkinCoverage(skinPenalty)
         val usePortraitCenterPrior = faces.isEmpty() && skinCoverage >= 0.12f
         val shouldOffloadToGutter = allowGutterFallback && skinCoverage >= 0.42f
+        val totalOffloadable = if (shouldOffloadToGutter) {
+            bubbles.count { b ->
+                movable(b) &&
+                    b.placementZone == ComicBubblePlacementZone.IN_PANEL &&
+                    b.targetSubPanel != ComicBubbleSubPanel.SECONDARY &&
+                    b.type != ComicBubbleType.NARRATION
+            }
+        } else 0
+        val aboveQuota = if (totalOffloadable >= 2) totalOffloadable / 2 else 0
         var offloadedCount = 0
         return bubbles.mapIndexed { i, bubble ->
             if (!movable(bubble)) return@mapIndexed bubble
@@ -395,10 +425,11 @@ object ComicBubblePlacement {
                 return@mapIndexed bubble
             }
             if (shouldOffloadToGutter && bubble.type != ComicBubbleType.NARRATION) {
-                val zone = if (offloadedCount % 2 == 0) {
-                    ComicBubblePlacementZone.GUTTER_BELOW
-                } else {
+                // 按从上到下的阅读顺序分配留白带：前半入上留白，后半入下留白（单条气泡默认放下方承接画面）。
+                val zone = if (offloadedCount < aboveQuota) {
                     ComicBubblePlacementZone.GUTTER_ABOVE
+                } else {
+                    ComicBubblePlacementZone.GUTTER_BELOW
                 }
                 offloadedCount++
                 return@mapIndexed bubble.copy(

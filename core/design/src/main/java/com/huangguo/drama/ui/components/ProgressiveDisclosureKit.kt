@@ -3,6 +3,7 @@ package com.huangguo.drama.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -140,6 +141,7 @@ fun DirectorDisclosureCard(
     ) {
         val headerBaseModifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .let { base ->
                 if (!headerTestTag.isNullOrBlank()) base.testTag(headerTestTag) else base
             }
@@ -264,6 +266,7 @@ fun CompactAdvancedToggleRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(rowShape)
             .background(bgColor)
             .border(width = 1.dp, color = borderColor, shape = rowShape)

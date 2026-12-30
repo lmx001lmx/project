@@ -712,7 +712,8 @@ object ComicPublishPreflightChecker {
         completeSelection: Boolean = true,
         checkDuplicates: Boolean = true,
         customCoverPath: String = "",
-        requireUniformReadingDirection: Boolean = false
+        requireUniformReadingDirection: Boolean = false,
+        exportWidthPx: Int = 0
     ): List<ComicPreflightFinding> {
         if (chapters.isEmpty()) {
             return listOf(
@@ -864,19 +865,23 @@ object ComicPublishPreflightChecker {
             }
             val orderedPanels = if (checkDuplicates) ch.panels.sortedBy { it.panelIndex } else emptyList()
             var prevDigest: String? = null
+            var prevPanelIndex: Int? = null
             orderedPanels.forEach { panel ->
                 val file = panel.imagePath.takeIf { it.isNotBlank() }?.let(::File)
                 val digest = file?.takeIf { it.isFile }?.let(::sha1Hex)
                 if (digest != null && digest == prevDigest) {
+                    val prevDisplay = (prevPanelIndex ?: panel.panelIndex) + 1
                     findings += ComicPreflightFinding(
                         ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
                         "CONSECUTIVE_DUPLICATE_IMAGE",
-                        "第 ${ch.chapterNumber} 话第 ${panel.panelIndex} 格与第 ${panel.panelIndex + 1} 格原图内容完全一致，疑似重复图"
+                        "第 ${ch.chapterNumber} 话第 $prevDisplay 格与第 ${panel.panelIndex + 1} 格原图内容完全一致，疑似重复图"
                     )
                 }
                 prevDigest = digest
+                prevPanelIndex = panel.panelIndex
             }
             val lowResPanels = mutableListOf<Int>()
+            val upscaledPanels = mutableListOf<Int>()
             val aspectMismatchPanels = mutableListOf<Int>()
             val bubbleOverflowPanels = mutableListOf<Int>()
             val bubbleCollisionPanels = mutableListOf<Int>()
@@ -891,6 +896,9 @@ object ComicPublishPreflightChecker {
                         val (w, h) = dims
                         if (minOf(w, h) < 480 || maxOf(w, h) < 640) {
                             lowResPanels += panel.panelIndex + 1
+                        }
+                        if (exportWidthPx > 0 && w > 0 && w < (exportWidthPx * 0.72f)) {
+                            upscaledPanels += panel.panelIndex + 1
                         }
                         val expectedRatio = panel.aspect.aspectRatio
                         val actualRatio = w.toFloat() / h.toFloat()
@@ -934,7 +942,8 @@ object ComicPublishPreflightChecker {
                 }
                 val activeBubbles = panel.bubbles.filter { it.text.isNotBlank() }
                 if (activeBubbles.isNotEmpty()) {
-                    val hasOverflow = activeBubbles.any { b ->
+                    val inPanelBubbles = activeBubbles.filter { it.placementZone == ComicBubblePlacementZone.IN_PANEL }
+                    val hasOverflow = inPanelBubbles.any { b ->
                         val len = b.text.trim().length
                         val scale = b.fontScale.coerceIn(0.6f, 2.0f)
                         val halfW = ((0.08f + len.coerceAtMost(40) * 0.009f) * scale).coerceAtMost(0.45f)
@@ -946,17 +955,19 @@ object ComicPublishPreflightChecker {
                     }
                     if (hasOverflow) bubbleOverflowPanels += panel.panelIndex + 1
                     var hasCollision = false
-                    for (i in activeBubbles.indices) {
-                        for (j in i + 1 until activeBubbles.size) {
-                            val a = activeBubbles[i]
-                            val b = activeBubbles[j]
-                            if (abs(a.normalizedX - b.normalizedX) < 0.14f &&
-                                abs(a.normalizedY - b.normalizedY) < 0.10f) {
-                                hasCollision = true
-                                break
+                    val collisionGroups = activeBubbles.groupBy { it.placementZone to it.targetSubPanel }
+                    outer@ for (group in collisionGroups.values) {
+                        for (i in group.indices) {
+                            for (j in i + 1 until group.size) {
+                                val a = group[i]
+                                val b = group[j]
+                                if (abs(a.normalizedX - b.normalizedX) < 0.14f &&
+                                    abs(a.normalizedY - b.normalizedY) < 0.10f) {
+                                    hasCollision = true
+                                    break@outer
+                                }
                             }
                         }
-                        if (hasCollision) break
                     }
                     if (hasCollision) bubbleCollisionPanels += panel.panelIndex + 1
                 }
@@ -966,6 +977,13 @@ object ComicPublishPreflightChecker {
                     ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
                     "LOW_PANEL_RESOLUTION",
                     "第 ${ch.chapterNumber} 话有 ${lowResPanels.size} 格分辨率偏低（如第 ${lowResPanels.take(3).joinToString("、")} 格），放大或高清导出可能模糊"
+                )
+            }
+            if (upscaledPanels.isNotEmpty()) {
+                findings += ComicPreflightFinding(
+                    ch.id, ch.chapterNumber, ch.title, ComicPreflightSeverity.WARNING,
+                    "PANEL_UPSCALED_FOR_EXPORT",
+                    "第 ${ch.chapterNumber} 话有 ${upscaledPanels.size} 格原图宽度显著低于导出宽度 ${exportWidthPx}px（如第 ${upscaledPanels.take(3).joinToString("、")} 格），放大导出可能模糊"
                 )
             }
             if (aspectMismatchPanels.isNotEmpty()) {
@@ -1368,7 +1386,7 @@ object ComicPublishExporter {
         )
         val sorted = chapters.sortedWith(comicReadingOrder)
         val projectId = sorted.first().projectId
-        val tempDir = File(outputZip.parentFile, ".raw_stage_${System.currentTimeMillis()}").apply { mkdirs() }
+        val tempDir = File(outputZip.parentFile, ".raw_stage_${java.util.UUID.randomUUID()}").apply { mkdirs() }
         val fmt = compressFormatFor(config.exportFormat)
         try {
             val entries = linkedMapOf<String, File>()
@@ -1420,7 +1438,7 @@ object ComicPublishExporter {
         )
         val sorted = chapters.sortedWith(comicReadingOrder)
         val projectId = sorted.first().projectId
-        val tempDir = File(outputZip.parentFile, ".layered_stage_${System.currentTimeMillis()}").apply { mkdirs() }
+        val tempDir = File(outputZip.parentFile, ".layered_stage_${java.util.UUID.randomUUID()}").apply { mkdirs() }
         val fmt = compressFormatFor(config.exportFormat)
         try {
             val entries = linkedMapOf<String, File>()
@@ -1483,7 +1501,7 @@ object ComicPublishExporter {
                     if (secPath.isNotEmpty()) {
                         val secFile = File(secPath)
                         if (secFile.isFile && ComicExporter.isDecodableImage(secFile)) {
-                            val ext = secFile.extension.lowercase(Locale.ROOT).takeIf { isImageMediaName("x.$it") } ?: "png"
+                            val ext = ComicExporter.imageExtension(secFile) ?: "png"
                             val entryName = String.format(Locale.ROOT, "secondary_panels/sec_%s_p%03d.%s", seqTag, panelPos + 1, ext)
                             addZipFileEntry(entries, entryName, secFile)
                             secondaryEntryByPanelIndex[panelPos] = entryName
@@ -1538,7 +1556,7 @@ object ComicPublishExporter {
         )
         val sorted = chapters.sortedWith(comicReadingOrder)
         val projectId = sorted.first().projectId
-        val tempDir = File(outputHtml.parentFile, ".html_stage_${System.currentTimeMillis()}").apply { mkdirs() }
+        val tempDir = File(outputHtml.parentFile, ".html_stage_${java.util.UUID.randomUUID()}").apply { mkdirs() }
         val fmt = compressFormatFor(config.exportFormat)
         try {
             val renderedImages = mutableListOf<File>()
@@ -2169,11 +2187,25 @@ object ComicPublishExporter {
         val gutterTransition: String? = null,
         val gutterHeightMultiplier: Float = 1.0f,
         val compositeLayout: String? = null,
+        val secondaryCropFocusX: Float = 0.5f,
+        val secondaryCropFocusY: Float = 0.5f,
+        val compositeSecondaryRatio: Float = 0.36f,
+        val compositeDiagonalAngleOffset: Float = 0.08f,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val insetFocusPrompt: String = "",
         val actionBeat: String? = null,
         val eyeLine: String? = null,
         val poseTemplateTag: String = "",
         val lightingKey: String? = null,
         val accentColorHint: String = "",
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val safeZoneHint: String = "",
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val cameraAngle: String = "",
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val characterNames: List<String> = emptyList(),
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val sceneName: String = "",
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val visualPrompt: String = "",
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val modelOverride: String = "",
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val effects: ComicPanelEffects? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val drawnStyle: ComicStyleSnapshot? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val director: com.huangguo.drama.domain.model.ComicDirectorSnapshot? = null,
         @EncodeDefault(EncodeDefault.Mode.NEVER) val occlusionRegions: List<ComicOcclusionRegion> = emptyList(),
         val bubbles: List<ComicLayeredBubbleExport> = emptyList()
     )
@@ -2192,6 +2224,7 @@ object ComicPublishExporter {
         val marginScale: Float = 1.0f
     )
 
+    @OptIn(ExperimentalSerializationApi::class)
     @Serializable
     private data class ComicLayeredChapterExport(
         val chapterNumber: Int,
@@ -2200,8 +2233,17 @@ object ComicPublishExporter {
         val subEpisodeTotal: Int? = null,
         val title: String,
         val format: ComicFormat = ComicFormat.WEBTOON_STRIP,
+        val artStyle: ComicArtStyle = ComicArtStyle.MANHWA_PAINTED,
         val readingDirection: ComicReadingDirection = ComicReadingDirection.LTR,
         val defaultAspect: ComicPanelAspect = ComicPanelAspect.WIDE_16_9,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val authorName: String = "",
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val tonePostProcess: ComicTonePostProcess? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val typography: ComicTypographyConfig? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val hookEnding: String = "",
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val editionLabel: String = "",
+        val isPrimaryEdition: Boolean = true,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val groupId: String = "",
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val continuityNotes: String = "",
         val layers: List<String> = listOf("raw_panels", "pages", "bubbles_and_chapters.json"),
         val relativePageFiles: List<String> = emptyList(),
         val panels: List<ComicLayeredPanelExport> = emptyList(),
@@ -2225,11 +2267,25 @@ object ComicPublishExporter {
                 gutterTransition = panel.gutterTransition?.name,
                 gutterHeightMultiplier = panel.gutterHeightMultiplier,
                 compositeLayout = panel.compositeLayout?.name,
+                secondaryCropFocusX = panel.secondaryCropFocusX,
+                secondaryCropFocusY = panel.secondaryCropFocusY,
+                compositeSecondaryRatio = panel.compositeSecondaryRatio,
+                compositeDiagonalAngleOffset = panel.compositeDiagonalAngleOffset,
+                insetFocusPrompt = panel.insetFocusPrompt,
                 actionBeat = panel.actionBeat.name.takeIf { it != "NONE" },
                 eyeLine = panel.eyeLine.name.takeIf { it != "NONE" },
                 poseTemplateTag = panel.poseTemplateTag,
                 lightingKey = panel.lightingKey?.name,
                 accentColorHint = panel.accentColorHint,
+                safeZoneHint = panel.safeZoneHint,
+                cameraAngle = panel.cameraAngle,
+                characterNames = panel.characterNames,
+                sceneName = panel.sceneName,
+                visualPrompt = panel.visualPrompt,
+                modelOverride = panel.modelOverride,
+                effects = panel.effects,
+                drawnStyle = panel.drawnStyle,
+                director = panel.director,
                 occlusionRegions = panel.occlusionRegions,
                 bubbles = panel.bubbles.map { bubble ->
                     ComicLayeredBubbleExport(
@@ -2284,8 +2340,17 @@ object ComicPublishExporter {
             subEpisodeTotal = subEpisodeTotal,
             title = title,
             format = format,
+            artStyle = artStyle,
             readingDirection = readingDirection,
             defaultAspect = defaultAspect,
+            authorName = authorName,
+            tonePostProcess = tonePostProcess,
+            typography = typography,
+            hookEnding = hookEnding,
+            editionLabel = editionLabel,
+            isPrimaryEdition = isPrimaryEdition,
+            groupId = groupId,
+            continuityNotes = continuityNotes,
             layers = layers,
             relativePageFiles = pageEntryNames,
             panels = exportedPanels,

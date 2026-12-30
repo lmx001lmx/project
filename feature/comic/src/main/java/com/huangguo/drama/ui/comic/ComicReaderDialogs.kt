@@ -177,7 +177,7 @@ internal fun ComicPanelLightboxDialog(
                         val model = remember(panel.imagePath, panel.revision) {
                             resolveComicImageModel(panel.imagePath)
                         }
-                        AsyncImage(
+                        ComicAsyncImage(
                             model = ImageRequest.Builder(context)
                                 .data(model)
                                 .memoryCacheKey("${panel.id}_lightbox_r${panel.revision}_${panel.imagePath}")

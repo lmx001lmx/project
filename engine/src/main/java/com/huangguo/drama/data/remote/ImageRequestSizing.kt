@@ -168,7 +168,7 @@ internal fun sizedForAspect(config: ImageModelConfig, requestedSize: String, pan
     val model = config.modelName.trim().lowercase().replace('.', '-')
     val version = seedream.find(model)?.groupValues?.get(1)
     val generation = config.gptImageGeneration()
-    val isAgnes = model.contains("agnes-image") || model.startsWith("agnes-") || model.contains("/agnes-")
+    val isAgnes = config.isAgnes25Flash() || model.contains("agnes-image") || model.startsWith("agnes-") || model.contains("/agnes-")
     val normalizedRequested = requestedSize.trim().uppercase()
     // Magpie speaks 1K/2K/4K tiers directly. Non-Magpie pixel-grid models keep bare K-tiers untouched
     // unless a concrete panel aspect (panelSize) is supplied, where 4K must map to the model's legal

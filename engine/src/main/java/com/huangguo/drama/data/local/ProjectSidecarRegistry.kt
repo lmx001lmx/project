@@ -522,15 +522,6 @@ object ProjectSidecarRegistry {
             }
         }
 
-        // Prune project-scoped webtoon pose templates directory (manifest + images/)
-        runCatching {
-            val (poseCount, poseBytes) = com.huangguo.drama.data.purgePoseTemplatesForProject(baseDir, cleanProjectId)
-            deletedCount += poseCount
-            freedBytes += poseBytes
-        }.onFailure { err ->
-            errors += "Failed to purge webtoon pose templates for $cleanProjectId: ${err.message}"
-        }
-
         return SidecarPurgeReport(
             projectId = cleanProjectId,
             deletedCount = deletedCount,

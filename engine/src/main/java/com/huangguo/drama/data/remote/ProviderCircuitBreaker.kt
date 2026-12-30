@@ -125,7 +125,9 @@ class ProviderCircuitBreaker(
 
     private fun recordSuccessLocked(key: String): PersistSnapshot? {
         if (key.isEmpty()) return null
+        entries.remove(key)
         entries[key] = CircuitEntry()
+        trimEntriesLocked()
         return preparePersistSnapshotLocked(clockMs())
     }
 
@@ -141,11 +143,12 @@ class ProviderCircuitBreaker(
     private fun recordFatalFailureLocked(key: String, reason: String): PersistSnapshot? {
         if (key.isEmpty()) return null
         val now = clockMs()
-        val entry = entries.getOrPut(key) { CircuitEntry() }
+        val entry = entries.remove(key) ?: CircuitEntry()
         entries[key] = CircuitEntry(
             consecutiveFailures = (entry.consecutiveFailures.toLong() + 1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
             lastError = redactSensitiveText(reason).trim().take(MAX_ERROR_LENGTH)
         )
+        trimEntriesLocked()
         return preparePersistSnapshotLocked(now)
     }
 
@@ -155,6 +158,7 @@ class ProviderCircuitBreaker(
         }
         val normalized = errorMessage.orEmpty().lowercase()
         if (normalized.isBlank()) return false
+        if (FATAL_HTTP_CODE_REGEX.containsMatchIn(normalized)) return true
         return FATAL_ERROR_KEYWORDS.any { keyword -> normalized.contains(keyword) }
     }
 
@@ -227,6 +231,15 @@ class ProviderCircuitBreaker(
                 lastError = redactSensitiveText(item.lastError).trim().take(MAX_ERROR_LENGTH)
             )
         }
+        trimEntriesLocked()
+    }
+
+    private fun trimEntriesLocked() {
+        val iterator = entries.entries.iterator()
+        while (entries.size > MAX_ENTRIES && iterator.hasNext()) {
+            iterator.next()
+            iterator.remove()
+        }
     }
 
     private fun preparePersistSnapshotLocked(now: Long): PersistSnapshot? {
@@ -291,14 +304,10 @@ class ProviderCircuitBreaker(
 
     companion object {
         private const val MAX_ERROR_LENGTH = 240
+        private const val MAX_ENTRIES = 64
+        private val FATAL_HTTP_CODE_REGEX = Regex("""\b(?:401|402|429|502|503|504)\b""")
 
         private val FATAL_ERROR_KEYWORDS = listOf(
-            "401",
-            "402",
-            "429",
-            "502",
-            "503",
-            "504",
             "quota",
             "insufficient",
             "balance",

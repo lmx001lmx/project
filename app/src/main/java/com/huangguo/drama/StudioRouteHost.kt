@@ -339,6 +339,16 @@ internal fun StudioRouteContent(
                     result.successCount
                 }
             },
+            onRetryFailedShotsWithFallback = { epId ->
+                runCatchingCancellable {
+                    val failedShots = shots.filter { it.episodeId == epId && it.status == ShotStatus.FAILED && it.id !in status.lockedShotIds }
+                    val result = repository.batchGenerateShotKeyframes(failedShots.map { it.id }, useFallbackModel = true)
+                    result.requireNotInterrupted()
+                    val lastError = result.lastError
+                    if (result.successCount == 0 && lastError != null) throw lastError
+                    result.successCount
+                }
+            },
             onImportNovelFile = { projId, file ->
                 repository.importNovelFile(projId, file).map { book ->
                     "已导入《${book.bookTitle}》共 ${book.chapters.size} 章（${book.totalWordCount} 字）"

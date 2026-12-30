@@ -140,7 +140,7 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
             roleTier = actor.roleTier
         )
 
-        val current = readIndexLocked()
+        val current = readIndexLocked(failOnIoError = true)
         val updatedActors = sortActors(current.actors.filterNot { it.id == normalizedId } + normalizedActor)
         writeIndexAtomicallyLocked(current.copy(actors = updatedActors))
         normalizedActor
@@ -184,7 +184,7 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
     fun deleteActor(actorId: String): Boolean = ProjectSidecarRegistry.withCanonicalPathLock(indexFile) {
         val normalizedId = actorId.trim()
         if (normalizedId.isEmpty()) return@withCanonicalPathLock false
-        val current = readIndexLocked()
+        val current = readIndexLocked(failOnIoError = true)
         val remaining = current.actors.filterNot { it.id == normalizedId }
         val removed = remaining.size != current.actors.size
         if (removed) {
@@ -222,7 +222,7 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
             updatedAtMs = if (scene.updatedAtMs > 0L) scene.updatedAtMs else System.currentTimeMillis()
         )
 
-        val current = readIndexLocked()
+        val current = readIndexLocked(failOnIoError = true)
         val updatedScenes = sortScenes(current.scenes.filterNot { it.id == normalizedId } + normalizedScene)
         writeIndexAtomicallyLocked(current.copy(scenes = updatedScenes))
         normalizedScene
@@ -258,7 +258,7 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
     fun deleteScene(sceneId: String): Boolean = ProjectSidecarRegistry.withCanonicalPathLock(indexFile) {
         val normalizedId = sceneId.trim()
         if (normalizedId.isEmpty()) return@withCanonicalPathLock false
-        val current = readIndexLocked()
+        val current = readIndexLocked(failOnIoError = true)
         val remaining = current.scenes.filterNot { it.id == normalizedId }
         val removed = remaining.size != current.scenes.size
         if (removed) {
@@ -348,12 +348,15 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
         }
     }
 
-    private fun readIndexLocked(): GlobalAssetLibraryIndex {
+    private fun readIndexLocked(failOnIoError: Boolean = false): GlobalAssetLibraryIndex {
         if (!indexFile.exists() || !indexFile.isFile) return GlobalAssetLibraryIndex()
         return try {
             val raw = indexFile.readText(Charsets.UTF_8).trim()
             if (raw.isEmpty()) return GlobalAssetLibraryIndex()
             json.decodeFromString(GlobalAssetLibraryIndex.serializer(), raw)
+        } catch (io: java.io.IOException) {
+            if (failOnIoError) throw io
+            GlobalAssetLibraryIndex()
         } catch (_: Exception) {
             backupCorruptIndexLocked()
             GlobalAssetLibraryIndex()

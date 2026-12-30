@@ -41,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,6 +70,8 @@ import coil.compose.AsyncImage
 import com.huangguo.drama.agent.VisionDefectBox
 import com.huangguo.drama.comic.ComicArtStyle
 import com.huangguo.drama.comic.ComicBubbleAnchor
+import com.huangguo.drama.comic.ComicOcclusionRegion
+import com.huangguo.drama.comic.ComicOcclusionStyle
 import com.huangguo.drama.comic.ComicBubbleType
 import com.huangguo.drama.comic.ComicChapter
 import com.huangguo.drama.comic.ComicGenerationPipeline
@@ -138,7 +141,7 @@ fun ComicPanelEditorDialog(
     val scope = rememberCoroutineScope()
     var saving by remember(panel.id) { mutableStateOf(false) }
     var saveError by remember(panel.id) { mutableStateOf<String?>(null) }
-    var structureAction by remember(panel, chapterVersion) { mutableStateOf<PanelStructureAction?>(null) }
+    var structureAction by remember(panel.id) { mutableStateOf<PanelStructureAction?>(null) }
     var pendingBlankAction by remember(panel.id) { mutableStateOf<PanelPendingAction?>(null) }
     var pendingStyleBubble by remember(panel.id) { mutableStateOf<ComicSpeechBubble?>(null) }
     var showDiscardConfirm by remember(panel.id) { mutableStateOf(false) }
@@ -147,7 +150,20 @@ fun ComicPanelEditorDialog(
     }
     val bubbleUndo = remember(panel.id) { mutableStateListOf<List<ComicSpeechBubble>>() }
     val bubbleRedo = remember(panel.id) { mutableStateListOf<List<ComicSpeechBubble>>() }
-    fun checkpointBubbles() {
+    var lastCheckpointAtMs by remember(panel.id) { mutableStateOf(0L) }
+    var lastCheckpointKey by remember(panel.id) { mutableStateOf<String?>(null) }
+    fun checkpointBubbles(coalesceKey: String? = null) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val isCoalesced = coalesceKey != null &&
+            coalesceKey == lastCheckpointKey &&
+            now - lastCheckpointAtMs < 600L &&
+            bubbleUndo.isNotEmpty()
+        lastCheckpointAtMs = now
+        lastCheckpointKey = coalesceKey
+        if (isCoalesced) {
+            bubbleRedo.clear()
+            return
+        }
         val snapshot = editableBubbles.toList()
         if (bubbleUndo.lastOrNull() != snapshot) bubbleUndo.add(snapshot)
         while (bubbleUndo.size > 50) bubbleUndo.removeAt(0)
@@ -155,7 +171,7 @@ fun ComicPanelEditorDialog(
     }
     var showPromptSection by remember(panel.id) { mutableStateOf(false) }
     var showMetadataSection by remember(panel.id) { mutableStateOf(false) }
-    var showDeletePanelConfirm by remember(panel, chapterVersion) { mutableStateOf(false) }
+    var showDeletePanelConfirm by remember(panel.id) { mutableStateOf(false) }
 
     var promptDraft by remember(panel.id) { mutableStateOf(panel.visualPrompt) }
     var cameraAngleDraft by remember(panel.id) { mutableStateOf(panel.cameraAngle) }
@@ -173,6 +189,10 @@ fun ComicPanelEditorDialog(
     var gutterMultiplierDraft by remember(panel.id) { mutableStateOf(panel.gutterHeightMultiplier) }
     var actionBeatDraft by remember(panel.id) { mutableStateOf(panel.actionBeat) }
     var eyeLineDraft by remember(panel.id) { mutableStateOf(panel.eyeLine) }
+    val editableOcclusions = remember(panel.id) {
+        mutableStateListOf<ComicOcclusionRegion>().apply { addAll(panel.occlusionRegions) }
+    }
+    var showOcclusionSection by remember(panel.id) { mutableStateOf(panel.occlusionRegions.isNotEmpty()) }
     val parsedCharacters = remember(charactersDraft) {
         charactersDraft.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
     }
@@ -187,6 +207,7 @@ fun ComicPanelEditorDialog(
         trimmedModelOverride != baseline.modelOverride || actionBeatDraft != baseline.actionBeat ||
         eyeLineDraft != baseline.eyeLine
     val hasDraft = drawingChanged || editableBubbles.toList() != baseline.bubbles || effectsDraft != baseline.effects ||
+        editableOcclusions.toList() != baseline.occlusionRegions ||
         effectiveGutterTransition != baseline.gutterTransition ||
         kotlin.math.abs(gutterMultiplierDraft - baseline.gutterHeightMultiplier) > 0.01f
     val canRestructure = !isBusy && !saving && !hasDraft
@@ -218,6 +239,8 @@ fun ComicPanelEditorDialog(
             eyeLineDraft = panel.eyeLine
             editableBubbles.clear()
             editableBubbles.addAll(panel.bubbles)
+            editableOcclusions.clear()
+            editableOcclusions.addAll(panel.occlusionRegions)
             bubbleUndo.clear(); bubbleRedo.clear()
         }
     }
@@ -260,6 +283,7 @@ fun ComicPanelEditorDialog(
             actionBeat = actionBeatDraft,
             eyeLine = eyeLineDraft,
             effects = effectsDraft,
+            occlusionRegions = editableOcclusions.toList(),
             bubbles = if (dropBlank) editableBubbles.filter { it.text.isNotBlank() } else editableBubbles.toList()
         )
         pendingBlankAction = null
@@ -715,7 +739,7 @@ fun ComicPanelEditorDialog(
                             onSelectBubble = { selectedBubbleIdx = it },
                             onUpdateBubble = { idx, updated ->
                                 if (idx in editableBubbles.indices) {
-                                    checkpointBubbles()
+                                    checkpointBubbles(coalesceKey = "canvas_$idx")
                                     editableBubbles[idx] = updated
                                 }
                             }
@@ -757,7 +781,7 @@ fun ComicPanelEditorDialog(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        AsyncImage(
+                                        ComicAsyncImage(
                                             model = resolveComicImageModel(panel.imagePath),
                                             contentDescription = "对比-当前成图",
                                             contentScale = ContentScale.Fit,
@@ -781,7 +805,7 @@ fun ComicPanelEditorDialog(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        AsyncImage(
+                                        ComicAsyncImage(
                                             model = resolveComicImageModel(activeComparePath),
                                             contentDescription = "对比-所选历史图",
                                             contentScale = ContentScale.Fit,
@@ -823,7 +847,7 @@ fun ComicPanelEditorDialog(
                                             )
                                             .padding(6.dp)
                                     ) {
-                                        AsyncImage(
+                                        ComicAsyncImage(
                                             model = resolveComicImageModel(path),
                                             contentDescription = "历史成图",
                                             contentScale = ContentScale.Fit,
@@ -885,7 +909,7 @@ fun ComicPanelEditorDialog(
                                 onSelect = { selectedBubbleIdx = idx },
                                 onUpdate = { updated ->
                                     selectedBubbleIdx = idx
-                                    checkpointBubbles()
+                                    checkpointBubbles(coalesceKey = "card_$idx")
                                     editableBubbles[idx] = updated
                                 },
                                 onDelete = {
@@ -1176,6 +1200,152 @@ fun ComicPanelEditorDialog(
                                             label = eye.shortBadge.ifBlank { eye.label },
                                             selected = eyeLineDraft == eye,
                                             onClick = { eyeLineDraft = eye }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 折叠区：圣光 / 水雾 / 马赛克遮挡层编辑（0 费用即时渲染生效）
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showOcclusionSection = !showOcclusionSection }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "遮挡特效层（圣光 / 水雾 / 马赛克 · ${editableOcclusions.size} 处）",
+                                color = HuangguoColors.TextPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = if (showOcclusionSection) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = HuangguoColors.TextMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        AnimatedVisibility(visible = showOcclusionSection) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        ComicOcclusionStyle.LIGHT_BEAM to "＋ 添加圣光",
+                                        ComicOcclusionStyle.STEAM_MIST to "＋ 添加水雾",
+                                        ComicOcclusionStyle.MOSAIC to "＋ 添加马赛克"
+                                    ).forEach { (style, label) ->
+                                        WarmSelectablePill(
+                                            label = label,
+                                            selected = false,
+                                            onClick = {
+                                                editableOcclusions.add(
+                                                    ComicOcclusionRegion(
+                                                        left = 0.25f,
+                                                        top = 0.35f,
+                                                        right = 0.75f,
+                                                        bottom = 0.65f,
+                                                        style = style,
+                                                        intensity = 0.82f
+                                                    )
+                                                )
+                                            }
+                                        )
+                                    }
+                                    if (editableOcclusions.isNotEmpty()) {
+                                        TextButton(onClick = { editableOcclusions.clear() }) {
+                                            Text("清空全部", color = HuangguoColors.CrimsonHot, fontSize = 11.5.sp)
+                                        }
+                                    }
+                                }
+                                editableOcclusions.forEachIndexed { oIdx, region ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(HuangguoColors.ObsidianBg)
+                                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "遮挡 #${oIdx + 1} · ${region.style.label}（强度 ${(region.intensity * 100).toInt()}%）",
+                                                color = HuangguoColors.TextPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            TextButton(onClick = { editableOcclusions.removeAt(oIdx) }) {
+                                                Text("删除", color = HuangguoColors.CrimsonHot, fontSize = 11.sp)
+                                            }
+                                        }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            listOf(
+                                                ComicOcclusionStyle.LIGHT_BEAM,
+                                                ComicOcclusionStyle.STEAM_MIST,
+                                                ComicOcclusionStyle.MOSAIC
+                                            ).forEach { st ->
+                                                WarmSelectablePill(
+                                                    label = st.label,
+                                                    selected = region.style == st,
+                                                    onClick = { editableOcclusions[oIdx] = region.copy(style = st) }
+                                                )
+                                            }
+                                        }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            listOf(
+                                                "上部" to (0.18f to 0.44f),
+                                                "居中" to (0.35f to 0.65f),
+                                                "下部" to (0.56f to 0.86f)
+                                            ).forEach { (posLabel, yRange) ->
+                                                val isMatch = kotlin.math.abs(region.top - yRange.first) < 0.04f &&
+                                                    kotlin.math.abs(region.bottom - yRange.second) < 0.04f
+                                                WarmSelectablePill(
+                                                    label = posLabel,
+                                                    selected = isMatch,
+                                                    onClick = {
+                                                        editableOcclusions[oIdx] = region.copy(
+                                                            top = yRange.first,
+                                                            bottom = yRange.second
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        Slider(
+                                            value = region.intensity.coerceIn(0.2f, 1.0f),
+                                            onValueChange = {
+                                                editableOcclusions[oIdx] = region.copy(intensity = it.coerceIn(0.2f, 1.0f))
+                                            },
+                                            valueRange = 0.2f..1.0f,
+                                            colors = warmPaperSliderColors()
                                         )
                                     }
                                 }
@@ -1628,7 +1798,7 @@ private fun PanelHistoryImageLightbox(path: String, onClose: () -> Unit) {
                 Text("点按放大查看", color = HuangguoColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 TextButton(onClick = onClose) { Text("关闭") }
             }
-            AsyncImage(
+            ComicAsyncImage(
                 model = resolveComicImageModel(path),
                 contentDescription = "历史成图大图",
                 contentScale = ContentScale.Fit,

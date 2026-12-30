@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,10 +21,17 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,6 +42,9 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import com.huangguo.drama.comic.ComicBubbleAnchor
+import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.request.ImageRequest
 import com.huangguo.drama.comic.ComicBubbleType
 import com.huangguo.drama.comic.ComicChapterSummary
 import com.huangguo.drama.comic.ComicPanel
@@ -268,5 +279,80 @@ internal fun resolveComicImageModel(path: String): Any {
         trimmed
     } else {
         File(trimmed)
+    }
+}
+
+@Composable
+internal fun ComicAsyncImage(
+    model: Any?,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    alignment: Alignment = Alignment.Center,
+    contentScale: ContentScale = ContentScale.Fit,
+    showRetryAction: Boolean = true
+) {
+    val context = LocalContext.current
+    var retryNonce by remember(model) { mutableIntStateOf(0) }
+    var loadFailed by remember(model, retryNonce) { mutableStateOf(false) }
+    val requestModel = remember(model, retryNonce, context) {
+        if (retryNonce == 0) {
+            model
+        } else {
+            when (model) {
+                is ImageRequest -> model.newBuilder()
+                    .memoryCacheKey("retry_${retryNonce}_${model.memoryCacheKey ?: model.data}")
+                    .build()
+                else -> ImageRequest.Builder(context)
+                    .data(model)
+                    .memoryCacheKey("retry_${retryNonce}_$model")
+                    .build()
+            }
+        }
+    }
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        AsyncImage(
+            model = requestModel,
+            contentDescription = contentDescription,
+            alignment = alignment,
+            contentScale = contentScale,
+            onState = { state ->
+                loadFailed = state is AsyncImagePainter.State.Error
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (loadFailed) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(HuangguoColors.SandContainer.copy(alpha = 0.92f))
+                    .padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "图片加载失败",
+                    color = HuangguoColors.TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (showRetryAction) {
+                    Text(
+                        text = "点此重试",
+                        color = HuangguoColors.MangoGold,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(HuangguoColors.SurfaceCard)
+                            .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .clickable { retryNonce++ }
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
     }
 }

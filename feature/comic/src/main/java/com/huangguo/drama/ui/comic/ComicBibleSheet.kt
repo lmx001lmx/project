@@ -1039,7 +1039,7 @@ private fun BibleReferenceField(
                     .crossfade(true)
                     .build()
             }
-            AsyncImage(
+            ComicAsyncImage(
                 model = request,
                 contentDescription = label,
                 contentScale = ContentScale.Crop,

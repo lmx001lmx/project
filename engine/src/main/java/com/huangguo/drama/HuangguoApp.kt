@@ -131,7 +131,10 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         val exportsDir = File(filesDir, "exports")
         val keyframesDir = File(filesDir, "keyframes")
 
-        ProviderCircuitBreaker.shared.attachPersistenceFile(File(filesDir, "provider_circuit_breaker.json"))
+        val breakerFile = File(filesDir, "provider_circuit_breaker.json")
+        appScope.launch(Dispatchers.IO) {
+            ProviderCircuitBreaker.shared.attachPersistenceFile(breakerFile)
+        }
         val imageService = ImageGenerationService(httpSupport, keyframesDir, circuitBreaker = ProviderCircuitBreaker.shared)
         val imageHostUploader = ImageHostUploader(okHttpClient)
         val scriptGenerator = LlmScriptGenerator(httpSupport, circuitBreaker = ProviderCircuitBreaker.shared)

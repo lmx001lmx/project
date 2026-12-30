@@ -1,5 +1,6 @@
 package com.huangguo.drama.agent
 
+import com.huangguo.drama.domain.model.ImageModelFamily
 import com.huangguo.drama.domain.model.ModelTimeout
 import kotlinx.serialization.Serializable
 
@@ -75,6 +76,11 @@ enum class AgentModelSlot(
         subtitle = "角色设定图、场景参考图与漫画分格画稿生成",
         isRequired = false
     ),
+    IMAGE_FALLBACK(
+        label = "绘图兜底",
+        subtitle = "主绘图模型触发审核拦截时自动切换的备用绘图模型（可绑定 Agnes 或中转别名如 group/2）",
+        isRequired = false
+    ),
     VISION(
         label = "视觉质检",
         subtitle = "多模态漫画一致性审核、人物造型核验与画稿瑕疵检测",
@@ -130,7 +136,9 @@ data class AgentModelProfile(
     val comfyUiWorkflowJson: String? = null,
     /** Optional estimated cost per image call in CNY (>= 0); null inherits global default. */
     val imageCostPerCallCny: Double? = null,
-    val imageMagpieMode: Boolean = false
+    val imageMagpieMode: Boolean = false,
+    /** Explicit underlying image model family for relay aliases (e.g. group/t, group/2). */
+    val imageModelFamily: ImageModelFamily = ImageModelFamily.AUTO
 ) {
     val requiresApiKey: Boolean
         get() = providerKind != AgentProviderKind.LOCAL_BUILTIN && providerKind != AgentProviderKind.COMFYUI

@@ -20,8 +20,9 @@ internal object LlmJsonPayloads {
     fun stripReasoningThinkBlocks(raw: String): String {
         if (raw.isEmpty()) return ""
         var cleaned = THINK_BLOCK_REGEX.replace(raw, "")
+        val openThink = cleaned.indexOf("<think", ignoreCase = true)
         val orphanThinkClose = cleaned.lastIndexOf("</think>", ignoreCase = true)
-        if (orphanThinkClose >= 0) {
+        if (openThink >= 0 && orphanThinkClose > openThink) {
             cleaned = cleaned.substring(orphanThinkClose + "</think>".length)
         }
         return cleaned.trim()

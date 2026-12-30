@@ -56,7 +56,8 @@ private val CORE_SLOTS = listOf(
 
 private val ADVANCED_SLOTS = listOf(
     AgentModelSlot.SCRIPT,
-    AgentModelSlot.VISION
+    AgentModelSlot.VISION,
+    AgentModelSlot.IMAGE_FALLBACK
 )
 
 @Composable

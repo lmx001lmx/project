@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint as AndroidPaint
 import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -126,6 +127,8 @@ internal fun ComicInpaintAndCandidatesDialog(
     initialInstruction: String = "",
     initialTab: Int = 0, // 0: 局部涂抹重绘, 1: 多候选抽卡对照
     isBusy: Boolean = false,
+    activeModelLabel: String = "",
+    supportsNativeMask: Boolean? = null,
     onDismiss: () -> Unit,
     onCancel: () -> Unit = {},
     onSubmitRegionInpaint: (panelId: String, maskPngFile: File, instruction: String, regionSummary: String) -> Unit,
@@ -158,18 +161,10 @@ internal fun ComicInpaintAndCandidatesDialog(
         panel.imagePath,
         panel.aspect
     ) {
-        val cleanPath = panel.imagePath.trim().removePrefix("file://")
+        val rawPath = panel.imagePath.trim()
         val measured = withContext(Dispatchers.IO) {
-            if (cleanPath.isEmpty()) return@withContext null
-            val file = File(cleanPath)
-            if (!file.isFile) return@withContext null
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, opts)
-            if (opts.outWidth > 0 && opts.outHeight > 0) {
-                opts.outWidth.toFloat() / opts.outHeight.toFloat()
-            } else {
-                null
-            }
+            val dims = decodeOrientedImageDimensions(rawPath, context.contentResolver) ?: return@withContext null
+            dims.first.toFloat() / dims.second.toFloat()
         }
         value = (measured ?: panel.aspect.aspectRatio).coerceIn(0.25f, 4.0f)
     }
@@ -210,6 +205,31 @@ internal fun ComicInpaintAndCandidatesDialog(
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                    if (activeModelLabel.isNotBlank() || supportsNativeMask != null) {
+                        val modeLabel = when (supportsNativeMask) {
+                            true -> "蒙版原生"
+                            false -> "参考重绘"
+                            null -> "自动模式"
+                        }
+                        val badgeText = listOfNotNull(activeModelLabel.takeIf { it.isNotBlank() }, modeLabel)
+                            .joinToString(" · ")
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(HuangguoColors.AccentSoftBg)
+                                .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = badgeText,
+                                color = HuangguoColors.MangoGold,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     IconButton(onClick = { if (!closeLocked) onDismiss() }, enabled = !closeLocked) {
                         Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = HuangguoColors.TextSecondary)
@@ -275,7 +295,8 @@ internal fun ComicInpaintAndCandidatesDialog(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(imageAspectRatio)
+                                .heightIn(max = 360.dp)
+                                .aspectRatio(imageAspectRatio, matchHeightConstraintsFirst = true)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(HuangguoColors.InsetSurface)
                                 .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(14.dp))
@@ -287,7 +308,7 @@ internal fun ComicInpaintAndCandidatesDialog(
                             val strokePx = with(density) { brushRadiusDp.dp.toPx() }
 
                             if (panel.imagePath.isNotBlank()) {
-                                AsyncImage(
+                                ComicAsyncImage(
                                     model = ImageRequest.Builder(context)
                                         .data(resolveComicImageModel(panel.imagePath))
                                         .memoryCacheKey("${panel.id}_r${panel.revision}_${panel.imagePath}")
@@ -366,15 +387,16 @@ internal fun ComicInpaintAndCandidatesDialog(
                                         )
                                         return
                                     }
+                                    val isClosedLasso = stroke.shape == "lasso" && points.size > 2
                                     val path = Path().apply {
                                         moveTo(points.first().x, points.first().y)
                                         for (i in 1 until points.size) lineTo(points[i].x, points[i].y)
-                                        if (stroke.shape == "lasso") close()
+                                        if (isClosedLasso) close()
                                     }
                                     drawPath(
                                         path = path,
                                         color = color,
-                                        style = if (stroke.shape == "lasso") androidx.compose.ui.graphics.drawscope.Fill else Stroke(width = stroke.widthPx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                        style = if (isClosedLasso) androidx.compose.ui.graphics.drawscope.Fill else Stroke(width = stroke.widthPx, cap = StrokeCap.Round, join = StrokeJoin.Round),
                                         blendMode = blendMode
                                     )
                                 }
@@ -577,7 +599,7 @@ internal fun ComicInpaintAndCandidatesDialog(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        AsyncImage(
+                                        ComicAsyncImage(
                                             model = ImageRequest.Builder(context)
                                                 .data(resolveComicImageModel(panel.imagePath))
                                                 .build(),
@@ -618,7 +640,7 @@ internal fun ComicInpaintAndCandidatesDialog(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        AsyncImage(
+                                        ComicAsyncImage(
                                             model = ImageRequest.Builder(context)
                                                 .data(resolveComicImageModel(compareCandidate.imagePath))
                                                 .build(),
@@ -672,7 +694,7 @@ internal fun ComicInpaintAndCandidatesDialog(
                                                 .clickable { selectedCompareCandidateId = cand.id }
                                                 .padding(2.dp)
                                         ) {
-                                            AsyncImage(
+                                            ComicAsyncImage(
                                                 model = ImageRequest.Builder(context)
                                                     .data(resolveComicImageModel(cand.imagePath))
                                                     .build(),
@@ -703,7 +725,7 @@ internal fun ComicInpaintAndCandidatesDialog(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    AsyncImage(
+                                    ComicAsyncImage(
                                         model = ImageRequest.Builder(context)
                                             .data(resolveComicImageModel(cand.imagePath))
                                             .build(),
@@ -800,7 +822,8 @@ internal fun ComicInpaintAndCandidatesDialog(
                                                     aspectRatio = aspectRatio,
                                                     panelId = panelId,
                                                     cacheDir = cacheDir,
-                                                    sourceImagePath = sourceImagePath
+                                                    sourceImagePath = sourceImagePath,
+                                                    contentResolver = context.contentResolver
                                                 ).also { generatedMask = it }
                                             }
                                         }
@@ -883,6 +906,44 @@ fun resolveInpaintMaskDimensions(
     }
 }
 
+private fun decodeOrientedImageDimensions(
+    rawPath: String,
+    contentResolver: android.content.ContentResolver?
+): Pair<Int, Int>? {
+    val trimmed = rawPath.trim()
+    if (trimmed.isEmpty()) return null
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    var orientation = ExifInterface.ORIENTATION_NORMAL
+    if (trimmed.startsWith("content://")) {
+        val resolver = contentResolver ?: return null
+        val uri = android.net.Uri.parse(trimmed)
+        runCatching {
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        }
+        orientation = runCatching {
+            resolver.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    } else {
+        val file = File(trimmed.removePrefix("file://"))
+        if (!file.isFile) return null
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        orientation = runCatching {
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    }
+    if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+    val swapped = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+        orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+        orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+        orientation == ExifInterface.ORIENTATION_TRANSVERSE
+    return if (swapped) opts.outHeight to opts.outWidth else opts.outWidth to opts.outHeight
+}
+
 private fun writeInpaintMask(
     strokes: List<InpaintStroke>,
     canvasWidthPx: Float,
@@ -890,18 +951,10 @@ private fun writeInpaintMask(
     aspectRatio: Float,
     panelId: String,
     cacheDir: File,
-    sourceImagePath: String = ""
+    sourceImagePath: String = "",
+    contentResolver: android.content.ContentResolver? = null
 ): File {
-    val sourceW = sourceImagePath.trim().removePrefix("file://").takeIf { it.isNotEmpty() }?.let { clean ->
-        runCatching {
-            val file = File(clean)
-            if (file.isFile) {
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, opts)
-                opts.outWidth.takeIf { it > 0 }
-            } else null
-        }.getOrNull()
-    } ?: 0
+    val sourceW = decodeOrientedImageDimensions(sourceImagePath, contentResolver)?.first ?: 0
     val (outW, outH) = resolveInpaintMaskDimensions(sourceW, aspectRatio)
     var bitmap: Bitmap? = null
     var maskFile: File? = null
@@ -1023,7 +1076,7 @@ private fun ComicCandidateLightboxDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     if (candidate.imagePath.isNotBlank()) {
-                        AsyncImage(
+                        ComicAsyncImage(
                             model = ImageRequest.Builder(context)
                                 .data(resolveComicImageModel(candidate.imagePath))
                                 .crossfade(false)

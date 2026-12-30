@@ -311,7 +311,9 @@ fun HuangguoRootApp(
                     onQueue = { navigateTopTab(TopTab.QUEUE.route) },
                     onCancelTask = { queue.cancelTask(it) },
                     onOpenProject = { projectId ->
-                        navController.navigate(buildStudioRoute(projectId)) { launchSingleTop = true }
+                        if (projectId.isNotBlank()) {
+                            navController.navigate(buildStudioRoute(projectId)) { launchSingleTop = true }
+                        }
                     }
                 )
             }
@@ -367,7 +369,9 @@ fun HuangguoRootApp(
                             },
                             onCancelTask = { queue.cancelTask(it) },
                             onOpenProject = { projectId ->
-                                navController.navigate(buildStudioRoute(projectId)) { launchSingleTop = true }
+                                if (projectId.isNotBlank()) {
+                                    navController.navigate(buildStudioRoute(projectId)) { launchSingleTop = true }
+                                }
                             }
                         )
                     }
@@ -425,7 +429,7 @@ fun HuangguoRootApp(
                     arguments = listOf(navArgument("projectId") { type = NavType.StringType })
                 ) { entry ->
                     val studioId = entry.arguments?.getString("projectId").orEmpty()
-                    var admitted by rememberSaveable(studioId, lifecycleRecords[studioId]) { mutableStateOf(false) }
+                    var admitted by rememberSaveable(studioId) { mutableStateOf(false) }
                     LaunchedEffect(studioId, lifecycleRecords[studioId]) {
                         val result = runCatchingCancellable {
                             !repository.isProjectTrashed(studioId) && repository.observeProject(studioId).first() != null

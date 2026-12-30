@@ -15,6 +15,7 @@ import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.workbench.discardWorkerCheckpoint
 import com.huangguo.drama.ui.workbench.loadCurrentWorkerCheckpointUiItems
 import com.huangguo.drama.work.BatchGenerationScheduler
+import com.huangguo.drama.work.BackgroundJobSpec
 import com.huangguo.drama.work.BatchGenerationWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -40,13 +41,14 @@ fun QueueRoute(
     var checkpointItems by remember { mutableStateOf<List<BatchCheckpointUiItem>>(emptyList()) }
     val pendingRetryIds = remember { mutableSetOf<String>() }
     val pendingResumes = remember { mutableSetOf<String>() }
+    var resolvingFallbackRetry by remember { mutableStateOf(false) }
     LaunchedEffect(context, workStatesKey) {
         checkpointItems = withContext(Dispatchers.IO) {
             runCatchingCancellable { loadCurrentWorkerCheckpointUiItems(context) }.getOrElse { emptyList() }
         }
     }
     // A paused batch must continue from its checkpoint: requeueing it fails the paused guard.
-    fun retryTasks(tasks: List<WorkInfo>, emptyNotice: String) {
+    fun retryTasks(tasks: List<WorkInfo>, emptyNotice: String, preferFallbackModel: Boolean = false) {
         val eligibleTasks = tasks.filter { it.id.toString() !in pendingRetryIds }
         if (eligibleTasks.isEmpty()) {
             if (tasks.isEmpty()) backgroundNotice = emptyNotice
@@ -71,13 +73,14 @@ fun QueueRoute(
                             BatchGenerationScheduler.resumeWork(
                                 context = context,
                                 workName = workName,
-                                policy = backgroundPolicy
+                                policy = backgroundPolicy,
+                                preferFallbackModel = preferFallbackModel
                             ) ?: error("断点已变化或无法恢复，请刷新队列后重试")
                         } else {
                             if (task.state == WorkInfo.State.SUCCEEDED) {
                                 error("任务已暂停，需从断点恢复；断点已变化或无法恢复，请刷新队列后重试")
                             }
-                            BatchGenerationScheduler.requeue(context, task, backgroundPolicy)
+                            BatchGenerationScheduler.requeue(context, task, backgroundPolicy, preferFallbackModel = preferFallbackModel)
                         }
                     }
                 }
@@ -143,6 +146,42 @@ fun QueueRoute(
                     "未找到可重新入队的任务"
                 }
             )
+        },
+        onRetryAllFailedWithFallback = {
+            if (!resolvingFallbackRetry) {
+                resolvingFallbackRetry = true
+                scope.launch {
+                    try {
+                        val failedTasks = batchWorkInfos.filter { it.state == WorkInfo.State.FAILED }
+                        val firstProjectId = failedTasks.firstNotNullOfOrNull { info ->
+                            BackgroundJobSpec.fromTags(info.tags)?.projectId?.takeIf(String::isNotBlank)
+                                ?: info.progress.getString(BatchGenerationWorker.KEY_PROJECT_ID)?.takeIf(String::isNotBlank)
+                                ?: info.outputData.getString(BatchGenerationWorker.KEY_PROJECT_ID)?.takeIf(String::isNotBlank)
+                        }.orEmpty()
+                        val fallbackResult = withContext(Dispatchers.IO) {
+                            runCatchingCancellable {
+                                val baseImg = repository.resolveImageConfigForProject(firstProjectId)
+                                repository.resolveFallbackImageConfig(baseImg)
+                            }
+                        }
+                        fallbackResult.onFailure { err ->
+                            backgroundNotice = "读取绘图兜底配置失败：${err.message ?: "未知错误"}"
+                        }.onSuccess { fallbackCfg ->
+                            if (fallbackCfg == null) {
+                                backgroundNotice = "尚未配置绘图兜底模型，请先在「模型与密钥 -> 绘图兜底」绑定备用模型"
+                            } else {
+                                retryTasks(
+                                    tasks = failedTasks,
+                                    emptyNotice = "未找到可切换至兜底模型（${fallbackCfg.modelName}）重新入队的失败任务",
+                                    preferFallbackModel = true
+                                )
+                            }
+                        }
+                    } finally {
+                        resolvingFallbackRetry = false
+                    }
+                }
+            }
         },
         onExportCostLedgerCsv = {
             withContext(Dispatchers.IO) {

@@ -425,33 +425,41 @@ fun Wave8StudioModalHost(
         val tensionArcGuidanceState = remember(project.id, targetShot.id) { mutableStateOf("") }
         val rewriteModelContext = remember(project.id, targetShot.id) { mutableStateOf("" to null as WebtoonCloudSafetyTier?) }
         LaunchedEffect(project.id, targetShot.id) {
-            val scriptState = runCatching { repo.getProjectWebtoonScriptState(project.id) }.getOrNull()
-            relationshipContextState.value = scriptState?.relationships?.let {
-                formatRelationshipCardsForPrompt(it)
-            }.orEmpty()
-            tensionArcGuidanceState.value = scriptState?.tensionArcPreset
-                ?.takeIf { it != WebtoonTensionArcPreset.AUTO }
-                ?.let { "${it.label}：${it.promptGuidance}" }
-                .orEmpty()
-            shotSettingsState.value = runCatching {
-                repo.loadChapterDirectionSettings(targetShot.episodeId)[targetShot.id]
-            }.getOrNull()
-            voiceContextState.value = runCatching {
-                val profiles = repo.loadCharacterContinuityProfiles(project.id).associateBy { it.characterId }
-                DialogueProofreader.formatCharacterVoiceFingerprintsForPrompt(
-                    characters.filter { it.id in targetShot.characterIds },
-                    profiles
-                )
-            }.getOrDefault("")
-            sceneAnchorState.value = runCatching {
-                repo.loadSceneSpatialAnchors(project.id)
-                    .firstOrNull { it.sceneId == targetShot.sceneId }
-                    ?.formatPromptHint()
+            val loaded = withContext(Dispatchers.IO) {
+                val scriptState = runCatchingCancellable { repo.getProjectWebtoonScriptState(project.id) }.getOrNull()
+                val relCtx = scriptState?.relationships?.let { formatRelationshipCardsForPrompt(it) }.orEmpty()
+                val arcCtx = scriptState?.tensionArcPreset
+                    ?.takeIf { it != WebtoonTensionArcPreset.AUTO }
+                    ?.let { "${it.label}：${it.promptGuidance}" }
                     .orEmpty()
-            }.getOrDefault("")
-            rewriteModelContext.value = runCatching {
-                repo.resolveShotRewriteModelContext(targetShot.id)
-            }.getOrDefault("" to null)
+                val shotSettings = runCatchingCancellable {
+                    repo.loadChapterDirectionSettings(targetShot.episodeId)[targetShot.id]
+                }.getOrNull()
+                val voiceCtx = runCatchingCancellable {
+                    val profiles = repo.loadCharacterContinuityProfiles(project.id).associateBy { it.characterId }
+                    DialogueProofreader.formatCharacterVoiceFingerprintsForPrompt(
+                        characters.filter { it.id in targetShot.characterIds },
+                        profiles
+                    )
+                }.getOrDefault("")
+                val sceneHint = runCatchingCancellable {
+                    repo.loadSceneSpatialAnchors(project.id)
+                        .firstOrNull { it.sceneId == targetShot.sceneId }
+                        ?.formatPromptHint()
+                        .orEmpty()
+                }.getOrDefault("")
+                val modelCtx = runCatchingCancellable {
+                    repo.resolveShotRewriteModelContext(targetShot.id)
+                }.getOrDefault("" to null)
+                listOf(relCtx, arcCtx, shotSettings, voiceCtx, sceneHint, modelCtx)
+            }
+            relationshipContextState.value = loaded[0] as String
+            tensionArcGuidanceState.value = loaded[1] as String
+            shotSettingsState.value = loaded[2] as ShotImageSettings?
+            voiceContextState.value = loaded[3] as String
+            sceneAnchorState.value = loaded[4] as String
+            @Suppress("UNCHECKED_CAST")
+            rewriteModelContext.value = loaded[5] as Pair<String, WebtoonCloudSafetyTier?>
         }
         val curSettings = shotSettingsState.value
         val rewriteContext = ShotRewriteContext(
@@ -479,8 +487,8 @@ fun Wave8StudioModalHost(
             wardrobeState = curSettings?.wardrobeState ?: WardrobeDishevelment.NEAT,
             povMode = curSettings?.povMode ?: ShotPovMode.NONE
         )
-        // Dispose the proposal and its generation scope when any source changes.
-        androidx.compose.runtime.key(rewriteContext, llmConfig) {
+        // Key on stable identity so async context hydration never destroys active rewrite state.
+        androidx.compose.runtime.key(project.id, targetShot.id, llmConfig) {
             val applyingRewrite = remember(project.id, targetShot.id) { mutableStateOf(false) }
             val dialogActive = remember(project.id, targetShot.id) { mutableStateOf(true) }
             DisposableEffect(project.id, targetShot.id) {

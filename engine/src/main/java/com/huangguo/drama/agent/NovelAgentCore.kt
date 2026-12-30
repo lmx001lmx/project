@@ -33,6 +33,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import okio.ByteString.Companion.encodeUtf8
 import kotlinx.serialization.json.buildJsonObject
@@ -56,12 +58,12 @@ class NovelAgentCore(
     private val llmBackend: AgentLlmBackend,
     private val toolExecutor: NovelToolExecutor,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val maxToolIterations: Int = UNLIMITED_TOOL_ITERATIONS,
+    private val maxToolIterations: Int = DEFAULT_MAX_TOOL_ITERATIONS,
     initialSession: AgentSessionState? = null,
     private val skillCatalogProvider: (() -> String)? = null,
     private val contextCompactor: ((List<AgentChatMessage>, String) -> List<AgentChatMessage>)? = null,
     private val budgetRepository: DramaRepository? = null,
-    private val autoCompactThresholdChars: Int = 0
+    private val autoCompactThresholdChars: Int = DEFAULT_AUTO_COMPACT_THRESHOLD_CHARS
 ) {
     private class PauseRequestedException : CancellationException("用户手动暂停了导演 Agent")
 
@@ -500,8 +502,10 @@ class NovelAgentCore(
         if (!isGenerationActive(runGen)) return
 
         val grant = if (approved) approvalGrant(pending) else ApprovalGrant()
-        executeAgentLoopLocked(runGen, grant, resume)
-        processUserMessageQueueLocked(owner)
+        val completed = executeAgentLoopLocked(runGen, grant, resume)
+        if (completed && _sessionState.value.pendingApproval == null) {
+            processUserMessageQueueLocked(owner)
+        }
     }
 
     fun pauseRun() {
@@ -806,6 +810,7 @@ class NovelAgentCore(
                     var lastFailureDetail = ""
                     var lastToolTurnSignature: List<Pair<String, String>>? = null
                     var consecutiveIdenticalToolTurns = 0
+                    val recentToolTurnSignatures = ArrayDeque<List<Pair<String, String>>>()
                     val claimedComicVersions = mutableSetOf<String>()
                     val resumedTargets = mutableSetOf<String>()
                     val usedToolCallIds = _sessionState.value.messages
@@ -951,9 +956,9 @@ class NovelAgentCore(
                             val targetsInTurn = mutableSetOf<String>()
                             normalizedToolCalls.forEach { usedToolCallIds.add(it.id) }
 
-                            val assistantMessageId = if (resumed == null) newMessageId() else current.messages.single { message ->
+                            val assistantMessageId = if (resumed == null) newMessageId() else current.messages.firstOrNull { message ->
                                 message.toolInvocations.any { it.id == resumed.id }
-                            }.id
+                            }?.id ?: newMessageId()
                             val initialInvocations = normalizedToolCalls.map { call ->
                                 AgentToolInvocation(
                                     id = call.id,
@@ -1201,23 +1206,35 @@ class NovelAgentCore(
                             }
 
                             if (resumed == null && !turnHadFailure && currentTurnSignature.isNotEmpty()) {
-                                if (currentTurnSignature == lastToolTurnSignature) {
+                                val canonicalSig = canonicalizeTurnSignature(currentTurnSignature)
+                                recentToolTurnSignatures.addLast(canonicalSig)
+                                while (recentToolTurnSignatures.size > MAX_RECENT_TOOL_SIGNATURES) {
+                                    recentToolTurnSignatures.removeFirst()
+                                }
+                                if (canonicalSig == lastToolTurnSignature) {
                                     consecutiveIdenticalToolTurns++
-                                    if (consecutiveIdenticalToolTurns >= MAX_CONSECUTIVE_IDENTICAL_TOOL_TURNS) {
-                                        tripCircuitBreaker(
-                                            runGen = runGen,
-                                            failureCount = consecutiveIdenticalToolTurns,
-                                            lastError = "检测到连续 $consecutiveIdenticalToolTurns 轮重复调用相同工具且无进展，已自动暂停以防死循环"
-                                        )
-                                        return@launch
-                                    }
                                 } else {
-                                    lastToolTurnSignature = currentTurnSignature
+                                    lastToolTurnSignature = canonicalSig
                                     consecutiveIdenticalToolTurns = 1
+                                }
+                                val alternatingCycle = detectAlternatingToolCycle(recentToolTurnSignatures)
+                                if (consecutiveIdenticalToolTurns >= MAX_CONSECUTIVE_IDENTICAL_TOOL_TURNS || alternatingCycle) {
+                                    val reason = if (alternatingCycle) {
+                                        "检测到交替重复调用相同工具循环（A-B-A-B）且无进展，已自动暂停以防死循环"
+                                    } else {
+                                        "检测到连续 $consecutiveIdenticalToolTurns 轮重复调用相同工具且无进展，已自动暂停以防死循环"
+                                    }
+                                    tripCircuitBreaker(
+                                        runGen = runGen,
+                                        failureCount = consecutiveIdenticalToolTurns.coerceAtLeast(MAX_CONSECUTIVE_IDENTICAL_TOOL_TURNS),
+                                        lastError = reason
+                                    )
+                                    return@launch
                                 }
                             } else {
                                 lastToolTurnSignature = null
                                 consecutiveIdenticalToolTurns = 0
+                                recentToolTurnSignatures.clear()
                             }
                         }
 
@@ -1285,7 +1302,7 @@ class NovelAgentCore(
                 role = AgentMessageRole.ASSISTANT,
                 content = "导演 Agent 执行遇到异常：$detail\n你可以检查网络或模型配置后重试。"
             )
-            updateAndPersist { state ->
+            updateAndPersistForGeneration(runGen) { state ->
                 convergeDanglingInvocations(
                     state = state.copy(
                         messages = state.messages + errorMsg,
@@ -1299,7 +1316,7 @@ class NovelAgentCore(
         } finally {
             if (loopWasCancelled) {
                 withContext(NonCancellable) {
-                    updateAndPersist { state ->
+                    updateAndPersistForGeneration(runGen) { state ->
                         convergeDanglingInvocations(
                             state = state.copy(
                                 isRunning = false,
@@ -1801,6 +1818,35 @@ class NovelAgentCore(
         const val SKIPPED_CIRCUIT_BREAKER_JSON = """{"skipped":true,"reason":"circuit_breaker"}"""
         const val SKIPPED_APPROVAL_SUPERSEDED_JSON = """{"skipped":true,"reason":"approval_superseded_by_user_message"}"""
         const val UNLIMITED_TOOL_ITERATIONS = 0
+        const val DEFAULT_MAX_TOOL_ITERATIONS = 40
+        const val DEFAULT_AUTO_COMPACT_THRESHOLD_CHARS = 120_000
+        private const val MAX_RECENT_TOOL_SIGNATURES = 8
+
+        internal fun canonicalizeTurnSignature(raw: List<Pair<String, String>>): List<Pair<String, String>> {
+            return raw.map { (name, payload) ->
+                val trimmed = payload.trim()
+                val normalizedPayload = runCatching {
+                    canonicalizeJsonElement(Json.parseToJsonElement(trimmed)).toString()
+                }.getOrElse { trimmed.replace(Regex("\\s+"), " ") }
+                name.trim() to normalizedPayload
+            }
+        }
+
+        private fun canonicalizeJsonElement(el: JsonElement): JsonElement = when (el) {
+            is JsonObject -> JsonObject(el.entries.sortedBy { it.key }.associate { it.key to canonicalizeJsonElement(it.value) })
+            is JsonArray -> JsonArray(el.map { canonicalizeJsonElement(it) })
+            else -> el
+        }
+
+        internal fun detectAlternatingToolCycle(history: List<List<Pair<String, String>>>): Boolean {
+            if (history.size < 4) return false
+            val n = history.size
+            val a1 = history[n - 4]
+            val b1 = history[n - 3]
+            val a2 = history[n - 2]
+            val b2 = history[n - 1]
+            return a1 != b1 && a1 == a2 && b1 == b2
+        }
         const val MAX_CONSECUTIVE_FAILURES = 4
         const val MAX_CONSECUTIVE_IDENTICAL_TOOL_TURNS = 6
         private const val SKIPPED_FALLBACK_JSON = """{"skipped":true}"""

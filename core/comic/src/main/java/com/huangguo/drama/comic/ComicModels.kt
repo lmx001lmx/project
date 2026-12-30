@@ -622,13 +622,18 @@ fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel): ComicP
         eyeLine = merge(eyeLine, expected.eyeLine, draft.eyeLine),
         poseTemplateTag = merge(poseTemplateTag, expected.poseTemplateTag, draft.poseTemplateTag),
         director = merge(director, expected.director, draft.director),
+        occlusionRegions = merge(occlusionRegions, expected.occlusionRegions, draft.occlusionRegions),
         modelOverride = merge(modelOverride, expected.modelOverride, draft.modelOverride)
     )
     return if (merged.visualPrompt != visualPrompt || merged.cameraAngle != cameraAngle ||
         merged.characterNames != characterNames || merged.aspect != aspect ||
         merged.lightingKey != lightingKey || merged.accentColorHint != accentColorHint ||
+        merged.insetFocusPrompt != insetFocusPrompt ||
+        merged.actionBeat != actionBeat ||
+        merged.eyeLine != eyeLine ||
         merged.director != director) merged.invalidateDrawing()
     else if (merged.effects != effects || merged.bubbles != bubbles ||
+        merged.occlusionRegions != occlusionRegions ||
         merged.gutterTransition != gutterTransition ||
         merged.gutterHeightMultiplier != gutterHeightMultiplier ||
         merged.compositeLayout != compositeLayout ||

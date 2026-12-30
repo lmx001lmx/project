@@ -137,12 +137,18 @@ enum class WebtoonRepairSemanticPreset(
         val fh = (f.bottom - f.top).coerceIn(0.08f, 0.90f)
         val cx = (f.left + f.right) * 0.5f
         val cy = (f.top + f.bottom) * 0.5f
-        fun clampBox(l: Float, t: Float, r: Float, b: Float) = NormalizedMaskBox(
-            left = l.coerceIn(0f, 0.92f),
-            top = t.coerceIn(0f, 0.92f),
-            right = r.coerceIn((l + 0.08f).coerceAtMost(1f), 1f),
-            bottom = b.coerceIn((t + 0.08f).coerceAtMost(1f), 1f)
-        )
+        fun clampBox(l: Float, t: Float, r: Float, b: Float): NormalizedMaskBox {
+            val safeLeft = (if (l.isFinite()) l else 0f).coerceIn(0f, 0.92f)
+            val safeTop = (if (t.isFinite()) t else 0f).coerceIn(0f, 0.92f)
+            val safeRight = (if (r.isFinite()) r else safeLeft + 0.08f).coerceIn(safeLeft + 0.08f, 1f)
+            val safeBottom = (if (b.isFinite()) b else safeTop + 0.08f).coerceIn(safeTop + 0.08f, 1f)
+            return NormalizedMaskBox(
+                left = safeLeft,
+                top = safeTop,
+                right = safeRight,
+                bottom = safeBottom
+            )
+        }
         return when (this) {
             FACE_EYES -> clampBox(f.left - fw * 0.18f, f.top - fh * 0.20f, f.right + fw * 0.18f, f.bottom + fh * 0.18f)
             EYES_ONLY -> clampBox(f.left - fw * 0.04f, f.top + fh * 0.14f, f.right + fw * 0.04f, f.top + fh * 0.58f)
@@ -588,6 +594,10 @@ data class ComicDirectorSnapshot(
             "WALL_PIN" -> add("two-shot close wall-pin confrontation with clear posture separation")
             "BACK_HUG" -> add("two-shot embrace from behind near ear, clear arm placement")
             "FACE_TO_FACE_CLOSE" -> add("two-shot face-to-face intense proximity, distinct facial features")
+        }
+        val dominant = dominantCharacterName.trim()
+        if (dominant.isNotEmpty()) {
+            add("dominant visual focus and framing priority on $dominant")
         }
         if (characterNames.size >= 2) {
             when (spatialAnchor.trim().uppercase()) {

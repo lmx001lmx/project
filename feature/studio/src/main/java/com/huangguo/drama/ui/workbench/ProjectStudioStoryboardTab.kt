@@ -37,6 +37,7 @@ internal fun ProjectStudioStoryboardTabHost(
     onReorderShot: suspend (episodeId: String, shotId: String, moveUp: Boolean) -> Boolean = { _, _, _ -> false },
     onEstimateEpisodeCost: (suspend (episodeId: String) -> ProductionCostEstimate)? = null,
     onRetryFailedShots: (suspend (episodeId: String) -> Result<Int>)? = null,
+    onRetryFailedShotsWithFallback: (suspend (episodeId: String) -> Result<Int>)? = null,
     lockedShotIds: Set<String>,
     onToggleShotLocked: (suspend (shotId: String) -> Boolean)? = null,
     onDuplicateShot: (suspend (shotId: String) -> Result<StoryboardShot>)? = null,
@@ -125,6 +126,14 @@ internal fun ProjectStudioStoryboardTabHost(
             scope,
             session,
         ),
+        onRetryFailedWithFallback = onRetryFailedShotsWithFallback?.let { fallbackRetrier ->
+            storyboardWiringOnRetryFailed(
+                fallbackRetrier,
+                scope,
+                session,
+                useFallbackLabel = true,
+            )
+        },
         onEstimateEpisodeCost = {
             if (onEstimateEpisodeCost == null) {
                 session.statusBanner = "未配置成本预估服务"

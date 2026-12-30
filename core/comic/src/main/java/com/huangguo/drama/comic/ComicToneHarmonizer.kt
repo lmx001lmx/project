@@ -34,7 +34,8 @@ object ComicToneHarmonizer {
      */
     fun selectBestReferencePanelIndex(
         panels: List<ComicPanel>,
-        fallbackIndex: Int = 0
+        fallbackIndex: Int = 0,
+        modelFamilyByOverride: Map<String, com.huangguo.drama.domain.model.ImageModelFamily> = emptyMap()
     ): Int {
         if (panels.isEmpty()) return fallbackIndex
         var bestIndex = -1
@@ -43,10 +44,16 @@ object ComicToneHarmonizer {
             val panel = panels[i]
             if (panel.status != ComicPanelStatus.READY) continue
             val override = panel.modelOverride.trim().lowercase(Locale.ROOT)
-            val modelScore = when {
-                override.contains("gpt-image") || override.contains("sunburst") -> 3
-                override.contains("agnes-image") || override.contains("flash") -> 1
-                else -> 2
+            val family = modelFamilyByOverride[override]
+                ?: com.huangguo.drama.domain.model.ImageModelFamily.AUTO
+            val modelScore = when (family) {
+                com.huangguo.drama.domain.model.ImageModelFamily.GPT_IMAGE_26_SUNBURST -> 3
+                com.huangguo.drama.domain.model.ImageModelFamily.AGNES_IMAGE_25_FLASH -> 1
+                com.huangguo.drama.domain.model.ImageModelFamily.AUTO -> when {
+                    override.contains("gpt-image") || override.contains("sunburst") -> 3
+                    override.contains("agnes-image") || override.contains("flash") -> 1
+                    else -> 2
+                }
             }
             val score = (if (!panel.isPlaceholder) 10 else 0) + modelScore
             if (score > bestScore || (score == bestScore && i == fallbackIndex)) {
@@ -204,15 +211,26 @@ object ComicToneHarmonizer {
             targetFile.parentFile ?: return null,
             "${targetFile.nameWithoutExtension}_harmonized.png"
         )
-        if (dest.canonicalPath != targetFile.canonicalPath) {
-            targetFile.copyTo(dest, overwrite = true)
+        if (dest.canonicalPath == targetFile.canonicalPath) {
+            return if (harmonizeFileToReference(targetFile, referenceFile, strength)) dest else null
         }
-        val applied = harmonizeFileToReference(dest, referenceFile, strength)
-        if (!applied) {
-            if (dest.canonicalPath != targetFile.canonicalPath) runCatching { dest.delete() }
-            return null
+        val parentDir = dest.parentFile ?: return null
+        if (!parentDir.exists()) parentDir.mkdirs()
+        val tempFile = File.createTempFile(".harmonize_copy_", ".tmp", parentDir)
+        return try {
+            targetFile.copyTo(tempFile, overwrite = true)
+            val applied = harmonizeFileToReference(tempFile, referenceFile, strength)
+            if (!applied) {
+                runCatching { tempFile.delete() }
+                null
+            } else {
+                com.huangguo.drama.media.moveFileAtomically(tempFile, dest)
+                dest
+            }
+        } catch (_: Exception) {
+            runCatching { tempFile.delete() }
+            null
         }
-        return dest
     }
 
     /**
@@ -235,6 +253,15 @@ object ComicToneHarmonizer {
             if (!refSample.isRecycled) refSample.recycle()
         } ?: return false
 
+        val maxSide = 8192
+        val maxPixels = 16_000_000L
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(targetFile.absolutePath, boundsOpts)
+        if (boundsOpts.outWidth !in 1..maxSide || boundsOpts.outHeight !in 1..maxSide ||
+            boundsOpts.outWidth.toLong() * boundsOpts.outHeight.toLong() > maxPixels
+        ) {
+            return false
+        }
         val opts = BitmapFactory.Options().apply {
             inMutable = true
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -242,8 +269,8 @@ object ComicToneHarmonizer {
         val bmp = BitmapFactory.decodeFile(targetFile.absolutePath, opts) ?: return false
         var changed = false
         try {
-            val total = bmp.width * bmp.height
-            if (total <= 0) return false
+            val total = bmp.width.toLong() * bmp.height.toLong()
+            if (total <= 0L || total > maxPixels) return false
             val row = IntArray(bmp.width)
             // Compute stats via downsampled stride so high-res panels stay memory-friendly.
             val sampleStep = max(1, min(bmp.width, bmp.height) / 160)
@@ -290,14 +317,14 @@ object ComicToneHarmonizer {
                 bmp.setPixels(row, 0, bmp.width, 0, ry, bmp.width, 1)
             }
             val tmp = File(targetFile.parentFile ?: return false, ".harmonize_${targetFile.name}")
-            tmp.outputStream().use { out ->
+            val compressed = tmp.outputStream().use { out ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
             }
-            if (tmp.isFile && tmp.length() > 0L) {
+            if (compressed && tmp.isFile && tmp.length() > 0L) {
                 com.huangguo.drama.media.moveFileAtomically(tmp, targetFile)
                 changed = true
             } else {
-                tmp.delete()
+                runCatching { tmp.delete() }
             }
         } finally {
             if (!bmp.isRecycled) bmp.recycle()

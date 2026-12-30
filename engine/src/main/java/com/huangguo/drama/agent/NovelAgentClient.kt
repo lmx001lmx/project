@@ -1283,8 +1283,8 @@ class NovelAgentClient(
                     val parsedInput: JsonElement = if (rawInput.isNotEmpty()) {
                         try {
                             json.parseToJsonElement(rawInput)
-                        } catch (_: Exception) {
-                            acc.initialInput ?: buildJsonObject {}
+                        } catch (e: Exception) {
+                            throw IOException("Anthropic SSE tool_use 参数 JSON 解析失败（$name）：${e.message}", e)
                         }
                     } else {
                         acc.initialInput ?: buildJsonObject {}
@@ -1332,8 +1332,11 @@ class NovelAgentClient(
                 val data = line.substringAfter(':').trim()
                 if (data == "[DONE]") break
                 if (data.isEmpty()) continue
-                val root = json.parseToJsonElement(data) as? JsonObject
-                    ?: throw IOException("Gemini SSE 数据帧无效")
+                val root = try {
+                    json.parseToJsonElement(data) as? JsonObject
+                } catch (e: Exception) {
+                    throw IOException("Gemini SSE 数据帧 JSON 解析失败：${e.message}", e)
+                } ?: throw IOException("Gemini SSE 数据帧无效")
                 extractSseErrorDetail(currentEvent, data, root)?.let { throw IOException(it) }
                 parseGeminiUsage(root["usageMetadata"])?.let { usage = it }
                 val candidate = (root["candidates"] as? JsonArray)?.firstOrNull() as? JsonObject ?: continue

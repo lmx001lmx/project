@@ -158,11 +158,21 @@ internal fun writePoseTemplateList(manifestFile: File, items: List<WebtoonPoseTe
             }
         }
 
-        val tmp = File(manifestFile.parentFile, "${manifestFile.name}.tmp")
-        tmp.writeText(poseTemplateJson.encodeToString(kept), Charsets.UTF_8)
-        if (!tmp.renameTo(manifestFile)) {
-            tmp.copyTo(manifestFile, overwrite = true)
-            tmp.delete()
+        val tmp = File(manifestFile.parentFile, ".${manifestFile.name}.${java.util.UUID.randomUUID()}.tmp")
+        try {
+            java.io.FileOutputStream(tmp).use { fos ->
+                fos.write(poseTemplateJson.encodeToString(kept).toByteArray(Charsets.UTF_8))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            try {
+                java.nio.file.Files.move(tmp.toPath(), manifestFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                java.nio.file.Files.move(tmp.toPath(), manifestFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (e: Exception) {
+            runCatching { tmp.delete() }
+            throw e
         }
     }
 }

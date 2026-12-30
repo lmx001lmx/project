@@ -172,11 +172,11 @@ object PromptSafetyLintChecker {
                 replaced = rule.regex.replace(replaced, rule.replacement)
             }
         }
-        if (prompt.length > effectiveMaxLength) {
+        if (replaced.length > effectiveMaxLength) {
             hits += PromptRiskHit(
                 category = PromptRiskCategory.LENGTH_OVERFLOW,
                 severity = PromptRiskSeverity.MEDIUM,
-                matchedTerm = "长度 ${prompt.length}/$effectiveMaxLength",
+                matchedTerm = "长度 ${replaced.length}/$effectiveMaxLength",
                 suggestedReplacement = "可手动缩短至 $effectiveMaxLength 字符以内",
                 reason = "提示词超过建议长度（${effectiveMaxLength}字符），可检查尾部描述并按需缩短"
             )

@@ -230,7 +230,7 @@ class ComicQualityGate(
         if (backend == null || visionProfile == null || (visionProfile.requiresApiKey && apiKey.isBlank())) {
             val local = visionProfile == null
             val baseReason = if (local) "仅本地图片检查，未启用视觉模型抽检" else "缺少视觉后端或 API Key，无法执行视觉审核"
-            val penalty = if (local) localStyleIssues.size * 6 else 0
+            val penalty = if (local) localStyleIssues.size * 10 else 0
             val score = if (local) (LOCAL_FALLBACK_SCORE - penalty).coerceIn(0, 100) else 0
             val summary = if (local && localStyleIssues.isNotEmpty()) {
                 "$baseReason · 定量告警：${localStyleIssues.joinToString("；")}"
@@ -455,7 +455,7 @@ class ComicQualityGate(
                 }.joinToString("、")
                 append("；【专项穿回检查】目标着装已处于褪卸/半褪阶段（$expectedStates），若成图因自主和谐把角色画回完整西装/衬衫/厚外套，必须直接判为不合格并在问题中标注「穿回衣服」。")
             }
-            append("重点核查顶通 3 大高频废图：①模型自主和谐导致的「穿回衣服」；②双人贴近时的「肢体穿模/融合/多余肢体/多指畸变」；③底图中误绘的「对白/乱码文字/AI手绘气泡/水印」。同时确保角色外貌一致、画风统一且构图干净。")
+            append("重点核查顶通 4 大高频废图：①模型自主和谐导致的「穿回衣服」；②双人贴近时的「肢体穿模/融合/多余肢体/多指畸变」；③底图中误绘的「对白/乱码文字/AI手绘气泡/水印」；④跨模型兜底时常见的「写实照片/3D渲染/真人质感漂移、线条粗糙草图感、1:1黑边白边裁切异常或无端幻觉道具」。同时确保角色外貌一致、画风统一且构图干净。")
             append("如发现问题，可在 JSON 中可选附加 defect_boxes（归一化 0..1 矩形列表：[{\"label\":\"缺陷位置\",\"x\":0.0,\"y\":0.0,\"width\":0.2,\"height\":0.2}]）与 rubric_scores（0..100 整数分项：anatomy、wardrobe、identity、composition、text_artifact）。")
         }
     }
@@ -542,7 +542,6 @@ class ComicQualityGate(
             .map { it.lowercase(Locale.ROOT) }
             .filter { it.isNotBlank() }
         if (segments.isEmpty()) return emptyList()
-        val corpus = segments.joinToString(" ")
         return buildList {
             val expectsUndress = panel.director?.anyWardrobeSuppressesBase() == true
             val reclothedKeywords = if (expectsUndress) {
@@ -553,10 +552,10 @@ class ComicQualityGate(
             if (hasUnnegatedMatch(segments, reclothedKeywords)) {
                 add(ComicDefectCategory.RECLOTHED_REGRESSION)
             }
-            if (containsAny(corpus, ANATOMY_KEYWORDS) || containsAny(corpus, CLIPPING_KEYWORDS)) {
+            if (hasUnnegatedMatch(segments, ANATOMY_KEYWORDS) || hasUnnegatedMatch(segments, CLIPPING_KEYWORDS)) {
                 add(ComicDefectCategory.LIMB_CLIPPING_OR_EXTRA_DIGITS)
             }
-            if (containsAny(corpus, TEXT_OR_WATERMARK_KEYWORDS)) {
+            if (hasUnnegatedMatch(segments, TEXT_OR_WATERMARK_KEYWORDS)) {
                 add(ComicDefectCategory.BAKED_TEXT_ARTIFACT)
             }
             if (hasUnnegatedMatch(segments, FACE_IDENTITY_KEYWORDS)) {
@@ -587,18 +586,17 @@ class ComicQualityGate(
         passed: Boolean
     ): String {
         val segments = (issues + summary).map { it.lowercase(Locale.ROOT) }.filter { it.isNotBlank() }
-        val corpus = segments.joinToString(" ")
         val suggestions = mutableListOf<String>()
 
         if (hasUnnegatedMatch(segments, RECLOTHED_KEYWORDS)) {
             suggestions += "检测到自主和谐「穿回衣服」：建议切换为纯头部肖像参考图、清空基础服饰锚点后重绘，并在剧本层启用云端含蓄借位/剪影水雾视觉转译。"
         }
 
-        if (containsAny(corpus, TEXT_OR_WATERMARK_KEYWORDS)) {
+        if (hasUnnegatedMatch(segments, TEXT_OR_WATERMARK_KEYWORDS)) {
             suggestions += "加强无文字/无水印约束：在提示词末尾强调 \"${ComicArtStyle.MANDATORY_NO_TEXT_CONSTRAINT}, no gibberish text, no hand-drawn speech bubbles, no logos or signatures\"，并在负向提示词中提高 text, speech bubble, watermark 权重。"
         }
 
-        if (containsAny(corpus, CHARACTER_DRIFT_KEYWORDS)) {
+        if (hasUnnegatedMatch(segments, CHARACTER_DRIFT_KEYWORDS)) {
             val characterHint = panel.characterNames
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
@@ -607,11 +605,11 @@ class ComicQualityGate(
             suggestions += "锁定角色服饰与外貌特征$subject：在提示词中明确发色、发型、核心服装款式、主色调与面部标识，避免人物漂移。"
         }
 
-        if (containsAny(corpus, ANATOMY_KEYWORDS)) {
+        if (hasUnnegatedMatch(segments, ANATOMY_KEYWORDS)) {
             suggestions += "强化人体结构约束：追加 \"accurate human anatomy, natural hands with five fingers, no extra limbs, no deformed body\" 并降低极端透视复杂度。"
         }
 
-        if (containsAny(corpus, STYLE_MISMATCH_KEYWORDS)) {
+        if (hasUnnegatedMatch(segments, STYLE_MISMATCH_KEYWORDS)) {
             if (panel.drawnStyle != null) suggestions += "延续当前画风包的笔触、配色和质感。"
             else suggestions += "强化画风一致性：在提示词开头固定「${artStyle.label}」风格前缀（${artStyle.promptPrefix}）并保留对应负向约束。"
         }
@@ -622,9 +620,6 @@ class ComicQualityGate(
 
         return suggestions.joinToString(" ")
     }
-
-    private fun containsAny(text: String, keywords: List<String>): Boolean =
-        keywords.any { keyword -> text.contains(keyword) }
 
     private fun hasUnnegatedMatch(segments: List<String>, keywords: List<String>): Boolean {
         for (segment in segments) {
@@ -657,24 +652,6 @@ class ComicQualityGate(
             if (!isMatchNegated(prefix, suffix)) return true
         }
         return false
-    }
-
-    private fun isMatchNegated(prefix: String, suffix: String): Boolean {
-        // Double negation on a removal verb (e.g. "没有脱下西装", "did not remove suit", "西装未脱下") means still present.
-        if (DOUBLE_NEGATED_REMOVAL_PREFIX_ZH.containsMatchIn(prefix) ||
-            DOUBLE_NEGATED_REMOVAL_PREFIX_EN.containsMatchIn(prefix)
-        ) {
-            return false
-        }
-        if (NEGATION_PREFIX_ZH.containsMatchIn(prefix) || NEGATION_PREFIX_EN.containsMatchIn(prefix)) {
-            return true
-        }
-        if (DOUBLE_NEGATED_REMOVAL_SUFFIX_ZH.containsMatchIn(suffix) ||
-            DOUBLE_NEGATED_REMOVAL_SUFFIX_EN.containsMatchIn(suffix)
-        ) {
-            return false
-        }
-        return NEGATION_SUFFIX_ZH.containsMatchIn(suffix) || NEGATION_SUFFIX_EN.containsMatchIn(suffix)
     }
 
     companion object {
@@ -806,6 +783,15 @@ class ComicQualityGate(
                 }
             }
 
+            val expectedAspect = panel.aspect.aspectRatio
+            if (metrics.sampleWidth > 0 && metrics.sampleHeight > 0 && expectedAspect > 0f) {
+                val actualAspect = metrics.sampleWidth.toFloat() / metrics.sampleHeight.toFloat()
+                val ratioDrift = max(actualAspect / expectedAspect, expectedAspect / actualAspect)
+                if (ratioDrift > 1.38f) {
+                    issues += "成图纵横比偏差过大（实际 ${metrics.sampleWidth}×${metrics.sampleHeight}，目标 ${panel.aspect.ratio}），疑似比例参数未生效或被默认方形裁切"
+                }
+            }
+
             if (previousMetrics != null) {
                 val sameLightingKey = metrics.lightingKey == previousMetrics.lightingKey
                 val lumaJump = abs(metrics.meanLuma - previousMetrics.meanLuma)
@@ -888,12 +874,46 @@ class ComicQualityGate(
         )
 
         private val NEGATION_SUFFIX_ZH = Regex(
-            """^\s*(?:已|已经|被|完全)?(?:褪去|褪下|脱下|脱掉|脱去|卸下|滑落|去除|去掉|移除|不在|不存在|未出现|无残留|扯开|撕开|解开|敞开|未成功|失败)"""
+            """^\s*(?:(?:已|已经|被|完全)?(?:褪去|褪下|脱下|脱掉|脱去|卸下|滑落|去除|去掉|移除|不在|不存在|未出现|无残留|扯开|撕开|解开|敞开|未成功|失败)|(?:非常|很|十分|完全|保持|高度)?(?:统一|一致|协调|自然|正常|清晰|准确|干净|纯净|良好|无误|没问题|无问题|无异常))"""
         )
 
         private val NEGATION_SUFFIX_EN = Regex(
-            """^\s*(?:is\s+|was\s+|are\s+|were\s+|has\s+been\s+|have\s+been\s+|already\s+|fully\s+|partially\s+|half\s+)?(?:removed|off|taken\s+off|gone|absent|missing|unbuttoned|open|opened|loosened|discarded|dropped|undone|stripped)\b"""
+            """^\s*(?:is\s+|was\s+|are\s+|were\s+|has\s+been\s+|have\s+been\s+|already\s+|fully\s+|partially\s+|half\s+)?(?:removed|off|taken\s+off|gone|absent|missing|unbuttoned|open|opened|loosened|discarded|dropped|undone|stripped|consistent|uniform|clean|accurate|natural)\b"""
         )
+
+        private fun isMatchNegated(prefix: String, suffix: String): Boolean {
+            if (DOUBLE_NEGATED_REMOVAL_PREFIX_ZH.containsMatchIn(prefix) ||
+                DOUBLE_NEGATED_REMOVAL_PREFIX_EN.containsMatchIn(prefix)
+            ) {
+                return false
+            }
+            if (NEGATION_PREFIX_ZH.containsMatchIn(prefix) || NEGATION_PREFIX_EN.containsMatchIn(prefix)) {
+                return true
+            }
+            if (DOUBLE_NEGATED_REMOVAL_SUFFIX_ZH.containsMatchIn(suffix) ||
+                DOUBLE_NEGATED_REMOVAL_SUFFIX_EN.containsMatchIn(suffix)
+            ) {
+                return false
+            }
+            return NEGATION_SUFFIX_ZH.containsMatchIn(suffix) || NEGATION_SUFFIX_EN.containsMatchIn(suffix)
+        }
+
+        internal fun hasUnnegatedRegexMatch(segments: List<String>, regex: Regex): Boolean {
+            for (segment in segments) {
+                val clauses = CLAUSE_SPLIT_REGEX.split(segment)
+                for (clause in clauses) {
+                    if (clause.isBlank()) continue
+                    for (match in regex.findAll(clause)) {
+                        val idx = match.range.first
+                        val end = match.range.last + 1
+                        val prefix = clause.substring(max(0, idx - 24), idx)
+                        val suffix = clause.substring(end, min(clause.length, end + 28))
+                        if (!isMatchNegated(prefix, suffix)) return true
+                    }
+                }
+            }
+            return false
+        }
 
         private val CLIPPING_KEYWORDS = listOf(
             "穿模", "融合", "粘连", "重叠畸形", "clipping", "fused limb", "merged body", "overlapping error"

@@ -59,6 +59,7 @@ internal fun StoryboardBatchAndDirectorSection(
     onStartCreateShot: (StoryboardShot) -> Unit,
     isInsertingShot: Boolean,
     onRetryFailed: (String) -> Unit,
+    onRetryFailedWithFallback: ((String) -> Unit)? = null,
     productionCostEstimate: ProductionCostEstimate?,
     isEstimatingCost: Boolean,
     onEstimateEpisodeCost: (String) -> Unit,
@@ -179,6 +180,13 @@ internal fun StoryboardBatchAndDirectorSection(
                 selected = true,
                 enabled = !isBatchGenerating
             ) { onRetryFailed(selectedEpisodeId) }
+            if (onRetryFailedWithFallback != null) {
+                ChipButton(
+                    label = if (isBatchGenerating) "备用重试中..." else "用备用模型重绘失败格 ($failedShotCountInline)",
+                    selected = false,
+                    enabled = !isBatchGenerating
+                ) { onRetryFailedWithFallback(selectedEpisodeId) }
+            }
         }
     }
 

@@ -4,6 +4,7 @@ import com.huangguo.drama.data.local.AndroidKeystoreCipher
 import com.huangguo.drama.data.local.SecretCipher
 import com.huangguo.drama.data.local.SecureConfigStore
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageModelFamily
 import com.huangguo.drama.domain.model.ModelTimeout
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.LlmModelConfig
@@ -86,6 +87,7 @@ class AgentModelSlotStore(
     deferInitialRead: Boolean = false
 ) {
     private val ioMutex = Mutex()
+    private val fileReadLock = Any()
     // Legacy governance is shared by all agent sessions. Do not overlap paid operations.
     internal val mediaOperationMutex = Mutex()
     private val registryFile: File = File(filesDir, REGISTRY_FILE_NAME)
@@ -206,17 +208,17 @@ class AgentModelSlotStore(
         }
     }
 
-    fun loadRegistry(): AgentModelRegistryState {
+    fun loadRegistry(): AgentModelRegistryState = synchronized(fileReadLock) {
         val loadedStore = readPersistedStoreBlocking()
         syncClearedAliasesInMemory(loadedStore.clearedKeyAliases)
         _registryState.value = loadedStore.registry
-        return loadedStore.registry
+        loadedStore.registry
     }
 
-    fun loadApprovalPolicy(): AgentApprovalPolicy {
+    fun loadApprovalPolicy(): AgentApprovalPolicy = synchronized(fileReadLock) {
         val loaded = readPersistedStoreBlocking().approvalPolicy.sanitized()
         _approvalPolicyState.value = loaded
-        return loaded
+        loaded
     }
 
     suspend fun saveRegistry(state: AgentModelRegistryState) {
@@ -448,35 +450,46 @@ class AgentModelSlotStore(
             withContext(Dispatchers.IO) {
                 val current = readPersistedStoreBlocking()
                 if (registryCorrupted) return@withContext
-                val assignedId = current.registry.assignments[AgentModelSlot.IMAGE]?.trim().orEmpty()
-                if (assignedId.isEmpty()) return@withContext
-                val idx = current.registry.profiles.indexOfFirst { it.id == assignedId }
-                if (idx < 0) return@withContext
-                val existing = current.registry.profiles[idx]
-                // Never copy a gateway choice to a different provider or model when the active slot changes.
-                val route = image?.takeIf {
-                    it.providerType == ImageProviderType.OPENAI_COMPAT && existing.providerKind == AgentProviderKind.OPENAI_COMPATIBLE &&
-                        existing.sameConnection(existing.providerKind, it.baseUrl) && existing.modelName.trim() == it.modelName.trim()
-                }
-                val updated = existing.copy(
-                    imageMagpieMode = route?.magpieMode ?: existing.imageMagpieMode,
-                    imageUseEditsDirectUpload = route?.useEditsDirectUpload ?: existing.imageUseEditsDirectUpload,
-                    imageUseImageArray = route?.useImageArray ?: existing.imageUseImageArray,
-                    imageMaxReferenceImages = route?.effectiveReferenceLimit() ?: existing.imageMaxReferenceImages,
-                    imageSize = route?.size ?: existing.imageSize,
-                    imageQuality = route?.quality?.takeIf { it.isNotBlank() } ?: existing.imageQuality,
-                    imageOutputFormat = route?.outputFormat?.takeIf { it.isNotBlank() } ?: existing.imageOutputFormat,
-                    imageInputFidelity = route?.inputFidelity?.takeIf { it.isNotBlank() } ?: existing.imageInputFidelity,
-                    maxRetries = route?.effectiveMaxRetries() ?: existing.maxRetries,
-                    maxConcurrency = targetConcurrency,
-                    maxConsecutiveFailures = targetFailureLimit ?: existing.maxConsecutiveFailures
-                )
-                if (existing == updated) return@withContext
+                val targetIds = listOf(AgentModelSlot.IMAGE, AgentModelSlot.IMAGE_FALLBACK)
+                    .mapNotNull { slot -> current.registry.assignments[slot]?.trim()?.takeIf { it.isNotEmpty() } }
+                    .distinct()
+                if (targetIds.isEmpty()) return@withContext
                 val updatedProfiles = current.registry.profiles.toMutableList()
-                updatedProfiles[idx] = updated
+                var changed = false
+                for (assignedId in targetIds) {
+                    val idx = updatedProfiles.indexOfFirst { it.id == assignedId }
+                    if (idx < 0) continue
+                    val existing = updatedProfiles[idx]
+                    // Never copy a gateway choice to a different provider or model when the active slot changes.
+                    val route = image?.takeIf {
+                        it.providerType == ImageProviderType.OPENAI_COMPAT && existing.providerKind == AgentProviderKind.OPENAI_COMPATIBLE &&
+                            existing.sameConnection(existing.providerKind, it.baseUrl) && existing.modelName.trim() == it.modelName.trim()
+                    }
+                    val updated = existing.copy(
+                        imageMagpieMode = route?.magpieMode ?: existing.imageMagpieMode,
+                        imageModelFamily = route?.modelFamily ?: existing.imageModelFamily,
+                        imageUseEditsDirectUpload = route?.useEditsDirectUpload ?: existing.imageUseEditsDirectUpload,
+                        imageUseImageArray = route?.useImageArray ?: existing.imageUseImageArray,
+                        imageMaxReferenceImages = route?.effectiveReferenceLimit() ?: existing.imageMaxReferenceImages,
+                        imageSize = route?.size ?: existing.imageSize,
+                        imageQuality = route?.quality?.takeIf { it.isNotBlank() } ?: existing.imageQuality,
+                        imageOutputFormat = route?.outputFormat?.takeIf { it.isNotBlank() } ?: existing.imageOutputFormat,
+                        imageInputFidelity = route?.inputFidelity?.takeIf { it.isNotBlank() } ?: existing.imageInputFidelity,
+                        maxRetries = route?.effectiveMaxRetries() ?: existing.maxRetries,
+                        maxConcurrency = targetConcurrency,
+                        maxConsecutiveFailures = targetFailureLimit ?: existing.maxConsecutiveFailures
+                    )
+                    if (existing != updated) {
+                        updatedProfiles[idx] = updated
+                        changed = true
+                    }
+                }
+                if (!changed) return@withContext
                 val updatedRegistry = current.registry.copy(profiles = updatedProfiles)
-                writePersistedStoreAtomically(current.copy(registry = updatedRegistry))
-                _registryState.value = updatedRegistry
+                synchronized(fileReadLock) {
+                    writePersistedStoreAtomically(current.copy(registry = updatedRegistry))
+                    _registryState.value = updatedRegistry
+                }
             }
         }
     }
@@ -639,6 +652,7 @@ class AgentModelSlotStore(
                     modelName = imageCfg.modelName.ifBlank { imageCfg.providerType.defaultModel },
                     apiKeyAlias = ALIAS_IMAGE_KEY,
                     imageMagpieMode = imageCfg.usesMagpie(),
+                    imageModelFamily = imageCfg.modelFamily,
                     imageUseEditsDirectUpload = imageCfg.useEditsDirectUpload,
                     imageUseImageArray = imageCfg.useImageArray,
                     imageMaxReferenceImages = imageCfg.maxReferenceImages,
@@ -798,7 +812,7 @@ class AgentModelSlotStore(
         val config = ioMutex.withLock {
             val registry = _registryState.value.withCompatibleAssignments()
             val scriptProfile = registry.profileFor(AgentModelSlot.SCRIPT)
-                ?: registry.profileFor(AgentModelSlot.DIRECTOR)
+                ?: registry.profileFor(AgentModelSlot.DIRECTOR)?.takeIf { it.supportsSlot(AgentModelSlot.SCRIPT) }
                 ?: return@withLock null
             val existingLlm = secureConfigStore.getLegacyLlmConfig()
             val targetBaseUrl = scriptProfile.baseUrl.trim().ifBlank { existingLlm.baseUrl.trim() }
@@ -881,8 +895,10 @@ class AgentModelSlotStore(
                     ?: existingImg.comfyUi.costPerCallCny
             )
             val targetModelName = imageProfile.modelName.ifBlank { targetType.defaultModel }
+            val targetFamily = if (targetType == ImageProviderType.OPENAI_COMPAT) imageProfile.imageModelFamily else ImageModelFamily.AUTO
             val omitGptDefaults = targetType == ImageProviderType.OPENAI_COMPAT &&
-                targetModelName.lowercase().contains("agnes-image")
+                (targetFamily == ImageModelFamily.AGNES_IMAGE_25_FLASH ||
+                    (targetFamily == ImageModelFamily.AUTO && targetModelName.lowercase().contains("agnes-image")))
             existingImg.copy(
                 providerType = targetType,
                 baseUrl = targetBaseUrl,
@@ -893,6 +909,7 @@ class AgentModelSlotStore(
                 outputFormat = imageProfile.imageOutputFormat?.trim() ?: if (omitGptDefaults) "" else existingImg.outputFormat,
                 inputFidelity = imageProfile.imageInputFidelity?.trim() ?: if (omitGptDefaults) "" else existingImg.inputFidelity,
                 magpieMode = magpie,
+                modelFamily = targetFamily,
                 useImageArray = targetType == ImageProviderType.OPENAI_COMPAT && !directUpload && imageArray,
                 useEditsDirectUpload = targetType == ImageProviderType.OPENAI_COMPAT && directUpload,
                 maxReferenceImages = if (targetType == ImageProviderType.OPENAI_COMPAT) maxRefs.coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT) else maxRefs.coerceIn(0, ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT),

@@ -309,7 +309,7 @@ internal fun SceneSpatialAnchorDialog(
         )
         return
     }
-    var selectedSceneId by remember(scenes) { mutableStateOf(scenes.first().id) }
+    var selectedSceneId by remember(scenes.map { it.id }) { mutableStateOf(scenes.first().id) }
     val selectedScene = scenes.firstOrNull { it.id == selectedSceneId } ?: scenes.first()
     val existing = anchors.firstOrNull { it.sceneId == selectedScene.id }
     var leftProps by remember(selectedScene.id, existing) { mutableStateOf(existing?.leftAnchorProps.orEmpty()) }
@@ -401,7 +401,7 @@ internal fun CharacterVoiceFingerprintDialog(
     onDismiss: () -> Unit
 ) {
     if (characters.isEmpty()) return
-    var selectedCharId by remember(characters) { mutableStateOf(characters.first().id) }
+    var selectedCharId by remember(characters.map { it.id }) { mutableStateOf(characters.first().id) }
     val selectedChar = characters.firstOrNull { it.id == selectedCharId } ?: characters.first()
     val existing = profiles.firstOrNull { it.characterId == selectedChar.id }
     var presetId by remember(selectedChar.id, existing) { mutableStateOf(existing?.voicePresetId.orEmpty()) }

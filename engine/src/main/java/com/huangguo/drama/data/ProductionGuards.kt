@@ -35,7 +35,11 @@ suspend fun DramaRepository.scriptCheckpointRoot(): File = withContext(Dispatche
             for (old in files.filter { it.isFile && it.extension == "json" }) {
                 val target = File(managed, old.name)
                 if (Files.notExists(target.toPath())) {
-                    Files.move(old.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    try {
+                        Files.move(old.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                        Files.move(old.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    }
                 } else {
                     // A managed copy supersedes the cache; never resurrect it after completion.
                     Files.delete(old.toPath())

@@ -1,5 +1,6 @@
 package com.huangguo.drama.work
 
+import com.huangguo.drama.data.remote.isModerationRefusal as isRemoteModerationRefusal
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -206,10 +207,9 @@ internal fun atomicWriteUtf8(target: File, content: String) {
                 target.toPath(),
                 StandardCopyOption.REPLACE_EXISTING
             )
-        } catch (_: Exception) {
+        } catch (moveErr: Exception) {
             if (!tmp.renameTo(target)) {
-                target.writeBytes(bytes)
-                tmp.delete()
+                throw IOException("原子写入检查点失败，已中止以避免文件损坏：${target.name}", moveErr)
             }
         }
     } catch (e: Exception) {
@@ -1082,6 +1082,7 @@ class BatchGenerationWorker(
         const val KEY_ASSEMBLY = "episode_assembly"
         const val KEY_ENABLE_LIP_SYNC = "enable_lip_sync"
         const val KEY_IGNORE_POWER_LIMITS = "ignore_power_limits"
+        const val KEY_PREFER_FALLBACK_MODEL = "prefer_fallback_model"
         const val KEY_MAX_BUDGET_CNY = "max_budget_cny"
         const val KEY_TARGET_SHOT_COUNT = "target_shot_count"
         const val KEY_MAX_CONCURRENCY = "max_concurrency"
@@ -1195,26 +1196,13 @@ class BatchGenerationWorker(
         private val HTTP_429_REGEX = Regex("(?<!\\d)429(?!\\d)")
         private val HTTP_5XX_REGEX = Regex("(?<!\\d)5\\d{2}(?!\\d)")
 
-        private val MODERATION_BLOCK_REGEX = Regex(
-            """content[_ -]?(?:policy|filter)|policy[_ -]?violation|moderation|safety[_ -]?(?:violation|block|system|filter)|nsfw|sexual|explicit\s+content|inappropriate|审核未通过|审核拒绝|审核拦截|安全策略|敏感词?|内容违规|违规|拒图|风控|被拒绝生成""",
-            RegexOption.IGNORE_CASE
-        )
-
         internal const val SUNBURST_MAX_CONCURRENCY = 2
 
-        internal fun isModerationRefusalMessage(message: String?): Boolean {
-            val text = message?.trim().orEmpty()
-            return text.isNotEmpty() && MODERATION_BLOCK_REGEX.containsMatchIn(text)
-        }
+        internal fun isModerationRefusalMessage(message: String?): Boolean =
+            com.huangguo.drama.data.remote.isModerationRefusalMessage(message)
 
-        internal fun isModerationRefusal(throwable: Throwable): Boolean {
-            val chain = generateSequence(throwable) { it.cause }.take(6).toList()
-            if (chain.any { it is CancellationException || it is BudgetExceededException }) return false
-            val httpCode = chain.filterIsInstance<AdapterException>()
-                .firstOrNull { it.httpCode in 400..599 }?.httpCode ?: 0
-            if (httpCode == 451) return true
-            return chain.any { isModerationRefusalMessage(it.message) }
-        }
+        internal fun isModerationRefusal(throwable: Throwable): Boolean =
+            throwable.isRemoteModerationRefusal()
 
         internal fun isSunburstOrGptImageModel(modelName: String?): Boolean {
             val normalized = modelName?.trim()?.lowercase(Locale.ROOT).orEmpty()
@@ -1443,10 +1431,11 @@ class BatchGenerationWorker(
             if (checkpointStore == null || workName.isBlank()) {
                 return safeAttemptCount < MAX_RETRY_ATTEMPTS
             }
-            var previousCount = 0
+            val previousCount = java.util.concurrent.atomic.AtomicInteger(0)
             checkpointStore.update(workName) { existing ->
-                previousCount = existing?.transientFailureCount?.coerceAtLeast(0) ?: 0
-                val nextCount = previousCount + 1
+                val prev = existing?.transientFailureCount?.coerceAtLeast(0) ?: 0
+                previousCount.set(prev)
+                val nextCount = prev + 1
                 existing?.copy(transientFailureCount = nextCount) ?: WorkerCheckpoint(
                     workName = workName,
                     mode = mode,
@@ -1458,7 +1447,7 @@ class BatchGenerationWorker(
                     transientFailureCount = nextCount
                 )
             }
-            return previousCount < MAX_RETRY_ATTEMPTS
+            return previousCount.get() < MAX_RETRY_ATTEMPTS
         }
 
         private fun terminalFailure(messages: List<String>): Pair<String, String>? {
@@ -2155,12 +2144,16 @@ class BatchGenerationWorker(
         val batchId = normalizeComicBatchId(savedMeta.batchId)
             ?: return Result.failure(workDataOf(KEY_PROJECT_ID to projectId, KEY_ERROR_MESSAGE to "漫画批次清单身份无效"))
 
-        val queuedRoutes = inputData.getString(KEY_COMIC_ROUTE_DIGEST).orEmpty()
+        val preferFallbackModel = inputData.getBoolean(KEY_PREFER_FALLBACK_MODEL, false)
+        val rawQueuedRoutes = inputData.getString(KEY_COMIC_ROUTE_DIGEST).orEmpty()
         val total = savedMeta.chapters.size
         val comicStore = app.comicBookStore
         val pipeline = app.comicGenerationPipeline
         val slotStore = app.agentModelSlotStore
-        val imageConfig = repository.resolveImageConfigForProject(projectId)
+        val primaryImageConfig = repository.resolveImageConfigForProject(projectId)
+        val imageConfig = if (preferFallbackModel) {
+            repository.resolveFallbackImageConfig(primaryImageConfig) ?: primaryImageConfig
+        } else primaryImageConfig
         val imageCost = repository.estimateImageCallCostCny(imageConfig)
         val scriptSlot = slotStore.resolveProfileWithApiKey(AgentModelSlot.SCRIPT)
             ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
@@ -2169,6 +2162,7 @@ class BatchGenerationWorker(
                 ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
         } else null
         val liveRoutes = comicRouteDigest(imageConfig, scriptSlot, visionSlot)
+        val queuedRoutes = if (preferFallbackModel) liveRoutes else rawQueuedRoutes
         val legacyRoutes = legacyComicRouteDigest(imageConfig, imageCost, scriptSlot, visionSlot)
         val costs = OperationCosts(id = batchId)
         var lastRecordedCost = 0.0
@@ -2362,8 +2356,20 @@ class BatchGenerationWorker(
                                 val moderationPanels = failedPanels.filter {
                                     isModerationRefusalMessage(it.failureReason) || isModerationRefusalMessage(it.errorMessage)
                                 }
+                                val nonModerationFailedPanels = failedPanels.filterNot { it in moderationPanels }
+                                val hasConfiguredFallback = runCatching {
+                                    repository.resolveFallbackImageConfig(imageConfig)
+                                }.getOrNull()?.let { fb -> !fb.sameBillingRoute(imageConfig) } == true
                                 when {
-                                    moderationPanels.isNotEmpty() && moderationPanels.size == failedPanels.size -> {
+                                    moderationPanels.isNotEmpty() && hasConfiguredFallback -> {
+                                        val warn = "第${input.chapterNumber}话有 ${moderationPanels.size} 格主模型与兜底模型均被审核拦截，已跳过避免重复扣费"
+                                        moderationWarnings += warn
+                                        comicLogger.warning("漫画批处理双模型审核拦截跳过：project=$projectId, chapter=${input.chapterId}, panels=${moderationPanels.map { it.id }}")
+                                        reportStage(warn)
+                                        if (nonModerationFailedPanels.isNotEmpty()) throw err
+                                        null
+                                    }
+                                    moderationPanels.isNotEmpty() -> {
                                         val safetyTier = runCatching {
                                             ComicBibleStore(comicStore.rootFilesDir).loadBible(projectId)?.cloudSafetyTier
                                         }.getOrNull() ?: WebtoonCloudSafetyTier.SILHOUETTE_MIST
@@ -2441,6 +2447,7 @@ class BatchGenerationWorker(
                                             }
                                         }
                                         if (nonModerationFailure != null) throw nonModerationFailure
+                                        if (nonModerationFailedPanels.isNotEmpty()) throw err
                                         if (anyStillRefused) null else runChapterLifecycle()
                                     }
                                     failedPanels.isEmpty() && isModerationRefusal(err) -> {
@@ -2458,12 +2465,17 @@ class BatchGenerationWorker(
                             if (resultChapter != null) {
                                 previousContinuity = ComicScriptAdapter.summarizePreviousChapterContinuity(resultChapter)
                             }
-                            val updatedDone = (coordinator.progress.value.completedChapters + 1).coerceAtMost(total)
+                            val currentDone = coordinator.progress.value.completedChapters
+                            val updatedDone = if (resultChapter != null) {
+                                (currentDone + 1).coerceAtMost(total)
+                            } else {
+                                currentDone
+                            }
                             val pct = ((updatedDone.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 100)
                             val stageLabel = if (resultChapter != null) {
                                 "已完成第${input.chapterNumber}话 ($updatedDone/$total)"
                             } else {
-                                "第${input.chapterNumber}话含审核拦截已跳过 ($updatedDone/$total)"
+                                "第${input.chapterNumber}话含审核拦截已跳过（已完成 $updatedDone/$total）"
                             }
                             checkpointStore.update(workName) { current ->
                                 val base = current ?: WorkerCheckpoint(
@@ -3145,9 +3157,10 @@ object BatchGenerationScheduler {
         workName: String,
         policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
         ignorePowerLimits: Boolean = false,
-        maxBudgetCnyOverride: Double? = null
+        maxBudgetCnyOverride: Double? = null,
+        preferFallbackModel: Boolean = false
     ): String? = scheduling.withLock {
-        resumeLocked(context, workName, policy, ignorePowerLimits, maxBudgetCnyOverride)
+        resumeLocked(context, workName, policy, ignorePowerLimits, maxBudgetCnyOverride, preferFallbackModel)
     }
 
     /** Caller must hold [scheduling]; [resumeWork] is the public entry point. */
@@ -3156,7 +3169,8 @@ object BatchGenerationScheduler {
         workName: String,
         policy: BackgroundWorkPolicy,
         ignorePowerLimits: Boolean,
-        maxBudgetCnyOverride: Double?
+        maxBudgetCnyOverride: Double?,
+        preferFallbackModel: Boolean = false
     ): String? {
         val cleanName = workName.trim()
         if (cleanName.isEmpty()) return null
@@ -3177,7 +3191,7 @@ object BatchGenerationScheduler {
         }
         val spec = checkpoint.toJobSpec().copy(maxBudgetCny = resolvedBudget ?: checkpoint.maxBudgetCny)
         return withContext(NonCancellable + Dispatchers.IO) {
-            enqueueAndAwait(context, spec, policy, ignorePowerLimits, ExistingWorkPolicy.KEEP, checkpoint)
+            enqueueAndAwait(context, spec, policy, ignorePowerLimits, ExistingWorkPolicy.KEEP, checkpoint, preferFallbackModel = preferFallbackModel)
         }
     }
 
@@ -3187,7 +3201,8 @@ object BatchGenerationScheduler {
         policy: BackgroundWorkPolicy,
         ignorePowerLimits: Boolean,
         existingWorkPolicy: ExistingWorkPolicy,
-        resumeFrom: WorkerCheckpoint? = null
+        resumeFrom: WorkerCheckpoint? = null,
+        preferFallbackModel: Boolean = false
     ): String {
         val workName = spec.workName
         require(workName.isNotBlank()) { "后台任务名称不能为空" }
@@ -3214,6 +3229,7 @@ object BatchGenerationScheduler {
         val (inputData, manifestPath) = buildInputDataAndManifestRef(spec, ignorePowerLimits, manifestStore)
         var queuedSpec = spec
         val requestData = Data.Builder().putAll(inputData).apply {
+            if (preferFallbackModel) putBoolean(BatchGenerationWorker.KEY_PREFER_FALLBACK_MODEL, true)
             if (checkpoint != null) putLong(BatchGenerationWorker.KEY_RESUME_VERSION, checkpoint.updatedAtMs)
             if (spec.mode == BatchGenerationWorker.MODE_BATCH_COMIC) {
                 val file = File(spec.comicManifestPath).canonicalFile
@@ -3318,7 +3334,8 @@ object BatchGenerationScheduler {
     suspend fun requeue(
         context: Context,
         task: WorkInfo,
-        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT
+        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
+        preferFallbackModel: Boolean = false
     ): String = withContext(Dispatchers.IO) {
         scheduling.withLock {
             val manager = WorkManager.getInstance(context)
@@ -3345,11 +3362,11 @@ object BatchGenerationScheduler {
             // enqueueing it as a fresh run would fail the paused guard and lose the saved progress.
             if (!runNow && checkpoint?.paused == true) {
                 return@withLock checkNotNull(
-                    resumeLocked(context, spec.workName, policy, ignorePowerLimits = false, maxBudgetCnyOverride = null)
+                    resumeLocked(context, spec.workName, policy, ignorePowerLimits = false, maxBudgetCnyOverride = null, preferFallbackModel = preferFallbackModel)
                 ) { "任务已暂停，需从断点恢复；断点已变化或无法恢复，请刷新队列后重试" }
             }
             enqueueAndAwait(context, pending?.toJobSpec() ?: spec, policy, ignorePowerLimits = false,
-                if (runNow) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, resumeFrom = pending)
+                if (runNow) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, resumeFrom = pending, preferFallbackModel = preferFallbackModel)
         }
     }
 

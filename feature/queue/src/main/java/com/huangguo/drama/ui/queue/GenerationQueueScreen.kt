@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -81,6 +82,7 @@ fun GenerationQueueScreen(
     onCancelAllWork: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onRetryAllFailed: (() -> Unit)? = null,
+    onRetryAllFailedWithFallback: (() -> Unit)? = null,
     onExportCostLedgerCsv: (suspend () -> String)? = null,
     pausedCheckpoints: List<BatchCheckpointUiItem> = emptyList(),
     onPauseActiveBatch: (String) -> Unit = {},
@@ -353,101 +355,139 @@ fun GenerationQueueScreen(
                     hasRetryAllCallback = onRetryAllFailed != null
                 )
                 val hasOnlyHistoricalFailureLogs = failedTaskCount == 0 && failedCount > 0
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (showRetryAllFailed) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("queue_retry_all_failed_btn")
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(HuangguoColors.AccentSoftBg)
-                                .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                .clickable {
-                                    val retryAll = onRetryAllFailed
-                                    if (retryAll != null) {
-                                        retryAll()
-                                        queueNotice = null
-                                    } else {
-                                        queueNotice = "当前环境暂未接入失败任务重跑服务"
-                                    }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "重跑全部失败项",
-                                color = HuangguoColors.FlameOrange,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    } else if (hasOnlyHistoricalFailureLogs) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("queue_view_failed_logs_btn")
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(HuangguoColors.WarningSoftBg)
-                                .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                .clickable {
-                                    selectedFilter = QueueLogFilter.FAILED
-                                    queueNotice = "已筛选失败调用日志（$failedCount 条），向下查看原因"
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "查看失败日志",
-                                color = HuangguoColors.WarningInk,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
+                if (showRetryAllFailed || hasOnlyHistoricalFailureLogs) {
                     Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("queue_export_cost_csv_btn")
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(HuangguoColors.SurfaceCard)
-                            .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
-                            .clickable(enabled = !exportingCsv) {
-                                if (exportingCsv) return@clickable
-                                val exportCsv = onExportCostLedgerCsv
-                                if (exportCsv != null) {
-                                    exportingCsv = true
-                                    csvExportNotice = "正在导出花费账本…"
-                                    exportScope.launch {
-                                        try {
-                                            csvExportNotice = runCatchingCancellable { exportCsv() }.fold(
-                                                { it.ifBlank { "花费账本 CSV 已导出" } },
-                                                { "导出失败，请检查存储空间和写入权限后重试" }
-                                            )
-                                        } finally {
-                                            exportingCsv = false
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (showRetryAllFailed && onRetryAllFailedWithFallback != null) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("queue_retry_failed_fallback_btn")
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(HuangguoColors.SurfaceCard)
+                                    .border(1.dp, HuangguoColors.MangoGold.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onRetryAllFailedWithFallback()
+                                        queueNotice = null
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "用备用模型重绘失败格",
+                                    color = HuangguoColors.MangoGold,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (showRetryAllFailed) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("queue_retry_all_failed_btn")
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(HuangguoColors.AccentSoftBg)
+                                    .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val retryAll = onRetryAllFailed
+                                        if (retryAll != null) {
+                                            retryAll()
+                                            queueNotice = null
+                                        } else {
+                                            queueNotice = "当前环境暂未接入失败任务重跑服务"
                                         }
                                     }
-                                } else {
-                                    csvExportNotice = "当前环境暂未接入真实花费 CSV 导出服务"
-                                }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "重跑全部失败项",
+                                    color = HuangguoColors.FlameOrange,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "导出真实花费 CSV",
-                            color = HuangguoColors.TextPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        } else if (hasOnlyHistoricalFailureLogs) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("queue_view_failed_logs_btn")
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(HuangguoColors.WarningSoftBg)
+                                    .border(1.dp, HuangguoColors.FlameOrange.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        selectedFilter = QueueLogFilter.FAILED
+                                        queueNotice = "已筛选失败调用日志（$failedCount 条），向下查看原因"
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "查看失败日志",
+                                    color = HuangguoColors.WarningInk,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("queue_export_cost_csv_btn")
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(HuangguoColors.SurfaceCard)
+                        .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(10.dp))
+                        .clickable(enabled = !exportingCsv) {
+                            if (exportingCsv) return@clickable
+                            val exportCsv = onExportCostLedgerCsv
+                            if (exportCsv != null) {
+                                exportingCsv = true
+                                csvExportNotice = "正在导出花费账本…"
+                                exportScope.launch {
+                                    try {
+                                        csvExportNotice = runCatchingCancellable { exportCsv() }.fold(
+                                            { it.ifBlank { "花费账本 CSV 已导出" } },
+                                            { "导出失败，请检查存储空间和写入权限后重试" }
+                                        )
+                                    } finally {
+                                        exportingCsv = false
+                                    }
+                                }
+                            } else {
+                                csvExportNotice = "当前环境暂未接入真实花费 CSV 导出服务"
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "导出真实花费 CSV",
+                        color = HuangguoColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 if (hasOnlyHistoricalFailureLogs) {

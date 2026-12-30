@@ -43,7 +43,7 @@ private fun DramaRepository.loadComicProjectProgress(
     return projectIds.mapNotNull { projectId ->
         val chapters = runCatching { comicBookStore.listChapters(projectId) }.getOrNull()
         if (chapters.isNullOrEmpty()) return@mapNotNull null
-        val summaries = runCatching { comicBookStore.listChapterSummaries(projectId, requireVision) }.getOrNull().orEmpty()
+        val summaries = runCatching { comicBookStore.listChapterSummaries(projectId, requireVision) }.getOrNull() ?: return@mapNotNull null
         val totalPanels = summaries.sumOf { it.panelCount }
         val readyPanels = summaries.sumOf { it.readyPanelCount }
         val linkedPanels = chapters.sumOf { it.shotLinks.size }

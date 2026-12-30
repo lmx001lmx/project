@@ -421,19 +421,23 @@ internal fun WebtoonStripReaderView(
                     postProcessPreviewEnabled = postProcessPreviewEnabled,
                     typography = typography
                 )
-                if (idx < orderedPanels.lastIndex && !effectiveSeamless) {
+                if (idx < orderedPanels.lastIndex) {
                     val nextPanel = orderedPanels[idx + 1]
                     val gutterBubbles = buildList {
                         addAll(panel.bubbles.filter { it.placementZone == com.huangguo.drama.comic.ComicBubblePlacementZone.GUTTER_BELOW && it.text.isNotBlank() })
                         addAll(nextPanel.bubbles.filter { it.placementZone == com.huangguo.drama.comic.ComicBubblePlacementZone.GUTTER_ABOVE && it.text.isNotBlank() })
                     }
-                    val transition = panel.gutterTransition
-                    val baseGapDp = (if (transition != null && transition != com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT) {
-                        (20f * transition.heightMultiplier * panel.gutterHeightMultiplier.coerceIn(0.3f, 4f)).coerceIn(8f, 180f)
+                    val transition = if (effectiveSeamless) null else panel.gutterTransition
+                    val baseGapDp = if (effectiveSeamless) {
+                        0f
                     } else {
-                        (12f * panel.gutterHeightMultiplier.coerceIn(0.3f, 4f)).coerceIn(4f, 120f)
-                    } * effectiveGutterScale).coerceIn(0f, 480f)
-                    val hasSpecialBand = transition != null && transition != com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT
+                        (if (transition != null && transition != com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT) {
+                            (20f * transition.heightMultiplier * panel.gutterHeightMultiplier.coerceIn(0.3f, 4f)).coerceIn(8f, 180f)
+                        } else {
+                            (12f * panel.gutterHeightMultiplier.coerceIn(0.3f, 4f)).coerceIn(4f, 120f)
+                        } * effectiveGutterScale).coerceIn(0f, 480f)
+                    }
+                    val hasSpecialBand = !effectiveSeamless && transition != null && transition != com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT
                     if (hasSpecialBand || gutterBubbles.isNotEmpty()) {
                         val bandMod = if (hasSpecialBand) {
                             Modifier.background(
@@ -468,7 +472,7 @@ internal fun WebtoonStripReaderView(
                                 }
                             }
                         }
-                    } else {
+                    } else if (baseGapDp > 0f) {
                         Spacer(modifier = Modifier.height(baseGapDp.dp))
                     }
                 } else {
@@ -581,10 +585,11 @@ private fun WebtoonPanelCard(
         }
         val post = resolvedPost
         val effects = resolvedEffects
+        val lastMod = withContext(Dispatchers.IO) { File(localPreviewPath).lastModified() }
         value = WebtoonPostProcessPreviewCache.getOrRender(
             key = buildString {
                 append(panel.id).append('|').append(panel.revision).append('|').append(localPreviewPath)
-                append('|').append(File(localPreviewPath).lastModified())
+                append('|').append(lastMod)
                 append('|').append(post).append('|').append(effects)
                 append('|').append(artStyle).append('|').append(fullPage)
                 append('|').append(renderStyle)
@@ -642,7 +647,7 @@ private fun WebtoonPanelCard(
                     val model = remember(imagePath, panel.revision) {
                         resolveComicImageModel(imagePath)
                     }
-                    AsyncImage(
+                    ComicAsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(model)
                             .memoryCacheKey("${panel.id}_r${panel.revision}_$imagePath")

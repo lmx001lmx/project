@@ -38,6 +38,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.ImageBitmap
 import com.huangguo.drama.comic.ComicCaptionStyle
+import com.huangguo.drama.comic.ComicBubblePlacementZone
+import com.huangguo.drama.comic.ComicBubbleSubPanel
 import com.huangguo.drama.comic.ComicPageRenderStyle
 import com.huangguo.drama.comic.ComicToneMode
 import com.huangguo.drama.comic.ComicTonePostProcess
@@ -453,6 +455,55 @@ internal fun BubbleEditorCard(
             }
         }
 
+        // 气泡落位区（格内 / 上留白带 / 下留白带 / 跨上边线 / 跨下边线）与副格归属
+        Text(
+            text = "气泡落位区域",
+            color = HuangguoColors.TextMuted,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ComicBubblePlacementZone.entries.forEach { zone ->
+                WarmSelectablePill(
+                    label = zone.label,
+                    selected = bubble.placementZone == zone,
+                    onClick = {
+                        val syncedAnchor = when (zone) {
+                            ComicBubblePlacementZone.GUTTER_ABOVE -> ComicBubbleAnchor.GUTTER_TOP
+                            ComicBubblePlacementZone.GUTTER_BELOW -> ComicBubbleAnchor.GUTTER_BOTTOM
+                            else -> if (bubble.anchor == ComicBubbleAnchor.GUTTER_TOP || bubble.anchor == ComicBubbleAnchor.GUTTER_BOTTOM) {
+                                ComicBubbleAnchor.TOP_LEFT
+                            } else {
+                                bubble.anchor
+                            }
+                        }
+                        onUpdate(bubble.copy(placementZone = zone, anchor = syncedAnchor))
+                    }
+                )
+            }
+        }
+        Text(
+            text = "归属画格",
+            color = HuangguoColors.TextMuted,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ComicBubbleSubPanel.entries.forEach { sub ->
+                WarmSelectablePill(
+                    label = sub.label,
+                    selected = bubble.targetSubPanel == sub,
+                    onClick = { onUpdate(bubble.copy(targetSubPanel = sub)) }
+                )
+            }
+        }
+
         // 尾针方向预设胶囊（无尾针 / 左下 / 中下 / 右下 / 左中 / 右中）
         Text(
             text = "气泡尾针方向",
@@ -624,11 +675,11 @@ internal fun InteractiveBubbleCanvas(
                     Image(
                         bitmap = preview,
                         contentDescription = "真实渲染样张",
-                        contentScale = ContentScale.Crop,
+                        contentScale = if (fullPage) ContentScale.Fit else ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else if (panel.imagePath.isNotBlank()) {
-                    AsyncImage(
+                    ComicAsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(resolveComicImageModel(panel.imagePath))
                             .memoryCacheKey("${panel.id}_r${panel.revision}_${panel.imagePath}")
@@ -673,14 +724,22 @@ internal fun InteractiveBubbleCanvas(
                     )
                 }
 
-                // Match the native renderer's font limits and padding, then scale hit boxes into the canvas.
-                val resolvedRects = remember(proofPanel.bubbles, wPx, hPx, interactiveProof, preview?.width, preview?.height) {
+                // Match the native renderer's font limits and padding, then map hit boxes using the same Fit/Crop transform as Image.
+                val resolvedRects = remember(proofPanel.bubbles, wPx, hPx, fullPage, interactiveProof, preview?.width, preview?.height) {
                     if (!interactiveProof) ComicLayoutEngine.resolveBubbleRects(proofPanel.bubbles, wPx, hPx)
                     else {
-                        val xScale = wPx / preview.width
-                        val yScale = hPx / preview.height
-                        ComicLayoutEngine.resolveBubbleRects(proofPanel.bubbles, preview.width.toFloat(), preview.height.toFloat()).map {
-                            ComicLayoutEngine.PanelRectF(it.left * xScale, it.top * yScale, it.right * xScale, it.bottom * yScale)
+                        val pw = preview.width.toFloat().coerceAtLeast(1f)
+                        val ph = preview.height.toFloat().coerceAtLeast(1f)
+                        val scale = if (fullPage) minOf(wPx / pw, hPx / ph) else maxOf(wPx / pw, hPx / ph)
+                        val dx = (wPx - pw * scale) / 2f
+                        val dy = (hPx - ph * scale) / 2f
+                        ComicLayoutEngine.resolveBubbleRects(proofPanel.bubbles, pw, ph).map {
+                            ComicLayoutEngine.PanelRectF(
+                                left = it.left * scale + dx,
+                                top = it.top * scale + dy,
+                                right = it.right * scale + dx,
+                                bottom = it.bottom * scale + dy
+                            )
                         }
                     }
                 }
@@ -720,11 +779,13 @@ internal fun InteractiveBubbleCanvas(
                                 color = if (isSelected) HuangguoColors.MangoGold else if (interactiveProof) Color.Transparent else HuangguoColors.BorderSubtle,
                                 shape = RoundedCornerShape(10.dp)
                             )
-                            .pointerInput(panel.id, bubble.id, idx, dragTailMode, wPx, hPx) {
-                                detectTapGestures(onTap = { onSelectBubble(idx) })
-                            }
-                            .pointerInput(panel.id, bubble.id, idx, dragTailMode, wPx, hPx, "drag_bubble") {
-                                detectDragGestures(
+                            .then(
+                                if (dragTailMode) Modifier else Modifier
+                                    .pointerInput(panel.id, bubble.id, idx, wPx, hPx) {
+                                        detectTapGestures(onTap = { onSelectBubble(idx) })
+                                    }
+                                    .pointerInput(panel.id, bubble.id, idx, wPx, hPx, "drag_bubble") {
+                                        detectDragGestures(
                                     onDragStart = { onSelectBubble(idx) }
                                 ) { change, dragAmount ->
                                     if (latestTailMode) return@detectDragGestures
@@ -757,6 +818,7 @@ internal fun InteractiveBubbleCanvas(
                                     )
                                 }
                             }
+                            )
                             .padding(horizontal = 7.dp, vertical = 4.dp)
                     ) {
                         if (!interactiveProof) Text(

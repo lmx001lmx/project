@@ -304,10 +304,22 @@ class SecureConfigStore(
         return applyModelNameOnlyOverride(fallback, ov)
     }
 
+    suspend fun resolveFallbackImageConfig(fallback: ImageModelConfig): ImageModelConfig? {
+        val slots = agentSlots ?: return null
+        slots.awaitBootstrap()
+        val profile = slots.registryState.value.profileFor(AgentModelSlot.IMAGE_FALLBACK) ?: return null
+        if (!profile.supportsSlot(AgentModelSlot.IMAGE_FALLBACK)) return null
+        return runCatching { slots.resolveShotProfile(profile, fallback) }
+            .getOrNull()
+            ?.takeIf { it.providerType != ImageProviderType.LOCAL_KEYFRAME && it.isReadyForRemote() }
+    }
+
     private fun applyModelNameOnlyOverride(base: ImageModelConfig, modelOverride: String): ImageModelConfig {
         val ov = modelOverride.trim()
         if (ov.isEmpty() || base.providerType != ImageProviderType.OPENAI_COMPAT) return base
-        val next = base.copy(modelName = ov)
+        val changedModel = !ov.equals(base.modelName.trim(), ignoreCase = true)
+        val nextFamily = if (changedModel) com.huangguo.drama.domain.model.ImageModelFamily.AUTO else base.modelFamily
+        val next = base.copy(modelName = ov, modelFamily = nextFamily)
         val leavingGptImage = base.gptImageGeneration() != null && next.gptImageGeneration() == null
         return if (leavingGptImage) {
             next.copy(quality = "", outputFormat = "", inputFidelity = "")
@@ -1021,8 +1033,15 @@ private fun AgentModelSlotStore.resolveShotProfile(imageProfile: AgentModelProfi
             ?: fallback.comfyUi.costPerCallCny
     )
     val targetModelName = imageProfile.modelName.trim().ifBlank { targetType.defaultModel }
+    val targetFamily = if (targetType == ImageProviderType.OPENAI_COMPAT) {
+        imageProfile.imageModelFamily
+    } else {
+        com.huangguo.drama.domain.model.ImageModelFamily.AUTO
+    }
     val omitGptDefaults = targetType == ImageProviderType.OPENAI_COMPAT &&
-        targetModelName.lowercase().contains("agnes-image")
+        (targetFamily == com.huangguo.drama.domain.model.ImageModelFamily.AGNES_IMAGE_25_FLASH ||
+            (targetFamily == com.huangguo.drama.domain.model.ImageModelFamily.AUTO &&
+                targetModelName.lowercase().contains("agnes-image")))
     return fallback.copy(
         providerType = targetType,
         baseUrl = targetBaseUrl,
@@ -1033,6 +1052,7 @@ private fun AgentModelSlotStore.resolveShotProfile(imageProfile: AgentModelProfi
         outputFormat = imageProfile.imageOutputFormat?.trim() ?: if (omitGptDefaults) "" else fallback.outputFormat,
         inputFidelity = imageProfile.imageInputFidelity?.trim() ?: if (omitGptDefaults) "" else fallback.inputFidelity,
         magpieMode = magpie,
+        modelFamily = targetFamily,
         useImageArray = targetType == ImageProviderType.OPENAI_COMPAT && !directUpload && imageArray,
         useEditsDirectUpload = targetType == ImageProviderType.OPENAI_COMPAT && directUpload,
         maxReferenceImages = if (targetType == ImageProviderType.OPENAI_COMPAT) maxRefs.coerceIn(0, ImageModelConfig.MAX_DIRECT_EDIT_REFERENCE_LIMIT) else maxRefs.coerceIn(0, ImageModelConfig.DEFAULT_CLOUD_REFERENCE_LIMIT),

@@ -156,8 +156,13 @@ internal fun ConfigTransferSection(
                                         try {
                                             val json = exporter()
                                             configTransferJson = json
-                                            hubClipboard.setText(AnnotatedString(json))
-                                            onNotice("已导出脱敏配置并复制到剪贴板")
+                                            val copied = runCatching {
+                                                hubClipboard.setText(AnnotatedString(json))
+                                            }.isSuccess
+                                            onNotice(
+                                                if (copied) "已导出脱敏配置并复制到剪贴板"
+                                                else "已导出脱敏配置（剪贴板复制失败，请手动复制下方内容）"
+                                            )
                                         } catch (e: CancellationException) {
                                             throw e
                                         } catch (e: Exception) {

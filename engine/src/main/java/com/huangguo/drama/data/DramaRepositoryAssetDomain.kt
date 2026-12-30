@@ -556,11 +556,21 @@ internal suspend fun runBoundedShotKeyframes(
 }
 
 internal suspend fun DramaRepository.batchGenerateShotKeyframesImpl(
-    shotIds: List<String>
+    shotIds: List<String>,
+    useFallbackModel: Boolean = false
 ): BatchShotGenerationResult {
     if (shotIds.isEmpty()) return BatchShotGenerationResult(0, 0)
     // Freeze the selected routes while queued. A broken binding fails only its own shot.
     var hasChainedShot = false
+    val fallbackResolved: ImageModelConfig? = if (useFallbackModel) {
+        val baseImg = withContext(Dispatchers.IO) { configStore.getImageConfig() }
+        configStore.resolveFallbackImageConfig(baseImg)
+            ?: return BatchShotGenerationResult(
+                successCount = 0,
+                failureCount = shotIds.size,
+                lastError = IllegalStateException("未配置绘图兜底模型，请先在「模型与密钥 -> 绘图兜底」绑定备用模型")
+            )
+    } else null
     val routes = withContext(Dispatchers.IO) {
         val configs = mutableMapOf<String, ImageModelConfig>()
         shotIds.associateWith { id ->
@@ -568,8 +578,12 @@ internal suspend fun DramaRepository.batchGenerateShotKeyframesImpl(
                 val shot = dao.getShot(id)?.toDomain() ?: error("未找到分镜")
                 val shotSettings = readShotImageSettings(shot)
                 if (shotSettings.chainPreviousKeyframe) hasChainedShot = true
-                val profile = shotSettings.profileId
-                configs.getOrPut(profile) { configStore.imageConfigForShot(profile) }
+                if (fallbackResolved != null) {
+                    fallbackResolved
+                } else {
+                    val profile = shotSettings.profileId
+                    configs.getOrPut(profile) { configStore.imageConfigForShot(profile) }
+                }
             }
         }
     }

@@ -101,7 +101,7 @@ internal fun ComicProofDialog(chapter: ComicChapter, onDismiss: () -> Unit) {
                     }, contentAlignment = Alignment.Center) {
                         Row(Modifier.fillMaxSize()) {
                             visible.forEachIndexed { position, file ->
-                                AsyncImage(file, "校样 ${file.name}", modifier = Modifier.weight(1f).fillMaxHeight(),
+                                ComicAsyncImage(file, "校样 ${file.name}", modifier = Modifier.weight(1f).fillMaxHeight(),
                                     alignment = when {
                                         visible.size == 1 -> Alignment.Center
                                         position == 0 -> Alignment.CenterEnd

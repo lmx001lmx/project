@@ -19,6 +19,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -349,12 +350,12 @@ fun rememberAgentDirectorRoute(
     }
 
     // The card may scroll out of composition or disappear while the director resumes work.
-    var submittingApproval by remember(sessionState.sessionId, sessionState.pendingApproval?.id) {
-        mutableStateOf(false)
-    }
+    var submittingApproval by remember { mutableStateOf(false) }
+    var approvalSeq by remember { mutableIntStateOf(0) }
     fun submitApproval(action: suspend () -> Unit) {
         if (submittingApproval) return
         submittingApproval = true
+        val token = ++approvalSeq
         scope.launch {
             try {
                 runCatchingCancellable { action() }.onFailure {
@@ -366,7 +367,9 @@ fun rememberAgentDirectorRoute(
                     Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                 }
             } finally {
-                submittingApproval = false
+                if (approvalSeq == token) {
+                    submittingApproval = false
+                }
             }
         }
     }

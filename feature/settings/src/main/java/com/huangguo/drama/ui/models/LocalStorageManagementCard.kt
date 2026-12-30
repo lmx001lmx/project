@@ -33,14 +33,22 @@ internal fun LocalStorageUsageSection(
     onNotice: (String) -> Unit
 ) {
     var storageReport by remember { mutableStateOf<StorageUsageReport?>(null) }
+    var isLoading by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     val inspector by androidx.compose.runtime.rememberUpdatedState(onInspectStorageUsage)
     androidx.compose.runtime.LaunchedEffect(refreshKey) {
+        isLoading = true
+        loadError = null
         try {
             storageReport = inspector?.invoke()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            onNotice("扫描存储占用失败：${e.message ?: "未知错误"}")
+            val msg = e.message?.takeIf { it.isNotBlank() } ?: "未知错误"
+            loadError = msg
+            onNotice("扫描存储占用失败：$msg")
+        } finally {
+            isLoading = false
         }
     }
     Column(
@@ -60,12 +68,18 @@ internal fun LocalStorageUsageSection(
             )
             val report = storageReport
             Text(
-                text = if (report != null) {
-                    "共 ${formatByteSize(report.totalBytes)} · ${report.fileCount} 文件"
-                } else {
-                    "正在统计占用…"
+                text = when {
+                    isLoading -> "正在统计占用…"
+                    loadError != null -> "统计失败"
+                    report != null -> "共 ${formatByteSize(report.totalBytes)} · ${report.fileCount} 文件"
+                    else -> "暂无数据"
                 },
-                color = if (report != null) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
+                color = when {
+                    isLoading -> HuangguoColors.TextMuted
+                    loadError != null -> HuangguoColors.ErrorInk
+                    report != null -> HuangguoColors.MangoGold
+                    else -> HuangguoColors.TextMuted
+                },
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
             )

@@ -985,8 +985,9 @@ class ProductionPreflightChecker(
     internal fun isPublicCleartextHttpUrl(url: String): Boolean {
         val trimmed = url.trim()
         val parsed = trimmed.toHttpUrlOrNull() ?: return false
-        return parsed.scheme.equals("http", ignoreCase = true) &&
-            !NetworkAddresses.isLanOrLocalHost(parsed.host)
+        if (!parsed.scheme.equals("http", ignoreCase = true)) return false
+        val host = parsed.host.trim().lowercase(java.util.Locale.ROOT)
+        return host !in setOf("localhost", "127.0.0.1", "10.0.2.2")
     }
 
     private fun applyPublicCleartextWarningIfNeeded(

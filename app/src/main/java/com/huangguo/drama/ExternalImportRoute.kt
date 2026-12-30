@@ -150,7 +150,8 @@ internal fun rememberNovelImporter(
                                         scope.launch(Dispatchers.IO) {
                                             discardPendingExternalDocument(context, reviewUri)
                                         }
-                                        if (currentRoute != TopTab.DIRECTOR.route) {
+                                        val liveRoute = navController.currentBackStackEntry?.destination?.route
+                                        if (liveRoute != TopTab.DIRECTOR.route) {
                                             if (!navController.popBackStack(TopTab.DIRECTOR.route, inclusive = false)) {
                                                 navController.navigate(TopTab.DIRECTOR.route) { launchSingleTop = true }
                                             }

@@ -1,5 +1,6 @@
 package com.huangguo.drama.ui.agent
 
+import com.huangguo.drama.agent.supportsSlot
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -234,11 +235,13 @@ fun AgentDirectorScreen(
 
     val readySlots = remember(registryState, configuredKeyAliases) {
         AgentModelSlot.entries.filter { slot ->
-            registryState.profileFor(slot)?.credentialsReady(configuredKeyAliases) == true
+            val profile = registryState.profileFor(slot)
+            profile != null && profile.supportsSlot(slot) && profile.credentialsReady(configuredKeyAliases)
         }.toSet()
     }
     val isDirectorReady = AgentModelSlot.DIRECTOR in readySlots
-    val allSlotsReady = readySlots.size == AgentModelSlot.entries.size
+    val coreReadinessSlots = remember { AgentModelSlot.entries.filterNot { it == AgentModelSlot.IMAGE_FALLBACK } }
+    val allSlotsReady = coreReadinessSlots.all { it in readySlots }
     val modelBannerSummary = remember(registryState, readySlots) {
         if (!allSlotsReady) {
             val labels = listOf(
@@ -655,7 +658,7 @@ fun AgentDirectorScreen(
                                 .weight(1f)
                         ) {
                             AgentEmptyWelcomeHero(
-                                readySlotCount = readySlots.size,
+                                readySlotCount = coreReadinessSlots.count { it in readySlots },
                                 isDirectorReady = isDirectorReady,
                                 onImportNovelFile = onImportNovelFile,
                                 onQuickPrompt = { sendPrompt(it) },
@@ -680,7 +683,11 @@ fun AgentDirectorScreen(
                             val isNearBottom = layoutInfo.totalItemsCount <= 1 ||
                                 lastVisibleIndex >= layoutInfo.totalItemsCount - 3
                             if (isNearBottom) {
-                                listState.animateScrollToItem(totalItems - 1)
+                                if (streamingAssistantText.isNotEmpty()) {
+                                    listState.scrollToItem(index = totalItems - 1, scrollOffset = 100_000)
+                                } else {
+                                    listState.animateScrollToItem(totalItems - 1)
+                                }
                             }
                         }
                     }

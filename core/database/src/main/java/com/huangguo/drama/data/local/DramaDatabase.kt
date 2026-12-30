@@ -230,6 +230,9 @@ interface DramaDao {
     suspend fun insertImportedScene(scene: SceneAssetEntity)
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertImportedScenes(scenes: List<SceneAssetEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertImportedEpisodes(episodes: List<EpisodeEntity>)
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
@@ -246,7 +249,7 @@ interface DramaDao {
     ) {
         insertImportedProject(project)
         if (characters.isNotEmpty()) insertImportedCharacters(characters)
-        scenes.forEach { insertImportedScene(it) }
+        if (scenes.isNotEmpty()) insertImportedScenes(scenes)
         if (episodes.isNotEmpty()) insertImportedEpisodes(episodes)
         if (shots.isNotEmpty()) insertImportedShots(shots)
     }
@@ -959,7 +962,6 @@ abstract class DramaDatabase : RoomDatabase() {
                     MIGRATION_7_8,
                     MIGRATION_8_9
                 )
-                .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
     }
 }

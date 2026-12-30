@@ -277,8 +277,9 @@ class AgentModelSlotStoreHardeningTest {
         assertEquals("我的自定义 Claude", preserved?.name)
         assertEquals("sk-my-claude-secret", customStore.getApiKey("alias_my_claude"))
         // All 6 default slots are now populated
-        assertEquals(AgentModelSlot.entries.size, afterBootstrap.assignments.size)
-        for (slot in AgentModelSlot.entries) {
+        val defaultSlots = AgentModelSlot.entries.filterNot { it == AgentModelSlot.IMAGE_FALLBACK }
+        assertEquals(defaultSlots.size, afterBootstrap.assignments.size)
+        for (slot in defaultSlots) {
             assertNotNull("槽位 $slot 应补齐映射", afterBootstrap.profileFor(slot))
         }
     }

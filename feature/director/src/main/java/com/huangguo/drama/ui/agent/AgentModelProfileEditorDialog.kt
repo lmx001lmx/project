@@ -74,6 +74,7 @@ import com.huangguo.drama.agent.AgentThinkingEffort
 import com.huangguo.drama.agent.CompactionConfig
 import com.huangguo.drama.agent.supportsSlot
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageModelFamily
 import com.huangguo.drama.domain.model.ModelTimeout
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.theme.HuangguoColors
@@ -107,7 +108,7 @@ internal fun AgentModelProfileEditorDialog(
     val sameConnection = seed?.sameConnection(providerKind, baseUrl) == true
     val hasStoredKey = sameConnection && seedHasKey
     var apiKeyInput by editorMemory.keyFor(editorId, providerKind.name, connection.second)
-    var showApiKey by rememberSaveable(editorId) { mutableStateOf(false) }
+    var showApiKey by remember(editorId) { mutableStateOf(false) }
     var clearedExistingKey by rememberSaveable(editorId, connection) { mutableStateOf(false) }
 
     var thinkingEnabled by rememberSaveable(editorId) { mutableStateOf(seed?.thinkingEnabled ?: false) }
@@ -142,6 +143,11 @@ internal fun AgentModelProfileEditorDialog(
         mutableStateOf(seed?.imageInputFidelity?.trim()?.takeIf { it.isNotEmpty() })
     }
     var imageMagpieMode by rememberSaveable(editorId) { mutableStateOf(seed?.imageMagpieMode == true) }
+    var imageModelFamilyName by rememberSaveable(editorId) {
+        mutableStateOf((seed?.imageModelFamily ?: ImageModelFamily.AUTO).name)
+    }
+    val selectedImageModelFamily = runCatching { ImageModelFamily.valueOf(imageModelFamilyName) }
+        .getOrDefault(ImageModelFamily.AUTO)
     var imageUseEditsDirectUpload by rememberSaveable(editorId) {
         mutableStateOf(imageMagpieMode || seed?.imageUseEditsDirectUpload == true)
     }
@@ -204,6 +210,7 @@ internal fun AgentModelProfileEditorDialog(
     val isManualCompactionInvalid = parsedManualCompactionMaxChars == null || parsedManualCompactionMaxChars <= 0
     val showImageRetryField = boundSlots.isEmpty() ||
         AgentModelSlot.IMAGE in boundSlots ||
+        AgentModelSlot.IMAGE_FALLBACK in boundSlots ||
         providerKind == AgentProviderKind.COMFYUI ||
         seed?.maxRetries != null ||
         seed?.maxConsecutiveFailures != null
@@ -228,9 +235,12 @@ internal fun AgentModelProfileEditorDialog(
         comfyUiWorkflowJsonText.isNotBlank() &&
         runCatching { Json.parseToJsonElement(comfyUiWorkflowJsonText.trim()) is JsonObject }.getOrDefault(false).not()
 
+    val missingRequiredKeyOnConnectionChange = isRemoteEndpoint && requiresApiKey &&
+        !sameConnection && apiKeyInput.isBlank()
     val canSave = !saving && providerKind in availableKinds && name.isNotBlank() &&
         modelName.isNotBlank() &&
         !isBaseUrlInvalid &&
+        !missingRequiredKeyOnConnectionChange &&
         (!isRemoteEndpoint || trimmedBaseUrl.isNotBlank()) &&
         !isConcurrencyOutOfRange &&
         !isRpmOutOfRange &&
@@ -325,6 +335,7 @@ internal fun AgentModelProfileEditorDialog(
                                             thinkingEnabled = preset.defaultThinkingEnabled
                                             thinkingEffort = preset.defaultThinkingEffort
                                             imageMagpieMode = false
+                                            imageModelFamilyName = ImageModelFamily.AUTO.name
                                             imageUseEditsDirectUpload = false
                                             imageUseImageArray = false
                                             imageSizeText = ""
@@ -440,6 +451,8 @@ internal fun AgentModelProfileEditorDialog(
                             Text("修改或清除密钥将在保存后影响共享模型：${siblings.joinToString("、")}", color = HuangguoColors.WarningInk)
                         } else if (seedHasKey && !sameConnection && requiresApiKey) {
                             Text("连接已经改变，请重新填写此连接的密钥。", color = HuangguoColors.WarningInk)
+                        } else if (missingRequiredKeyOnConnectionChange) {
+                            Text("请填写此连接的 API 密钥后保存。", color = HuangguoColors.WarningInk)
                         }
                         if (clearedExistingKey) Text("保存后将清除密钥", color = HuangguoColors.WarningInk)
                         OutlinedTextField(
@@ -880,6 +893,20 @@ internal fun AgentModelProfileEditorDialog(
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 if (providerKind == AgentProviderKind.OPENAI_COMPATIBLE) {
+                                    ImageOptionChipRow(
+                                        title = "底层模型协议（中转别名如 group/t、group/2 请手动指定）",
+                                        options = ImageModelFamily.entries.map { it.name to it.label },
+                                        selectedValue = selectedImageModelFamily.name,
+                                        tagPrefix = "image_model_family",
+                                        onSelect = { value ->
+                                            imageModelFamilyName = value ?: ImageModelFamily.AUTO.name
+                                        }
+                                    )
+                                    Text(
+                                        text = selectedImageModelFamily.hint,
+                                        color = HuangguoColors.TextMuted,
+                                        fontSize = 11.sp
+                                    )
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("Magpie 生图网关", Modifier.weight(1f), color = HuangguoColors.TextPrimary)
                                         Switch(checked = imageMagpieMode, onCheckedChange = { enabled ->
@@ -1028,6 +1055,11 @@ internal fun AgentModelProfileEditorDialog(
                                 imageMagpieMode = if (showImageRetryField) {
                                     providerKind == AgentProviderKind.OPENAI_COMPATIBLE && imageMagpieMode
                                 } else seed?.imageMagpieMode == true,
+                                imageModelFamily = if (showImageRetryField && providerKind == AgentProviderKind.OPENAI_COMPATIBLE) {
+                                    selectedImageModelFamily
+                                } else {
+                                    seed?.imageModelFamily ?: ImageModelFamily.AUTO
+                                },
                                 imageUseImageArray = if (showImageRetryField && providerKind == AgentProviderKind.OPENAI_COMPATIBLE) {
                                     !imageUseEditsDirectUpload && imageUseImageArray
                                 } else {

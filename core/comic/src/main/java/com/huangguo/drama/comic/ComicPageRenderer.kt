@@ -13,6 +13,8 @@ import android.graphics.RadialGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PathMeasure
+import java.io.ByteArrayOutputStream
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -1624,16 +1626,20 @@ class ComicPageRenderer {
             outputFiles += coverFile
         }
 
-        for (chunkIdx in chunks.indices) {
+        val pendingChunks = ArrayDeque(chunks)
+        var emittedStripCount = 0
+        while (pendingChunks.isNotEmpty()) {
             checkRenderActive()
-            val range = chunks[chunkIdx]
+            val range = pendingChunks.removeFirst()
+            val isFirstChunk = emittedStripCount == 0
+            val hasMoreChunks = pendingChunks.isNotEmpty()
             val baseStripBgHexGlobal = (if (monochrome) resolvedStyle.bubbleFill else resolvedStyle.stripBg).toLong() and 0xFFFFFFFFL
             val internalGuttersH = if (range.last > range.first) {
                 (range.first until range.last).sumOf { gutterBands[it].first }
             } else 0
-            val topSectionH = if (chunkIdx == 0) headerHeightPx + gutterPx else gutterPx
+            val topSectionH = if (isFirstChunk) headerHeightPx + gutterPx else gutterPx
             val basePanelsH = range.sumOf { panelHeights[it] } + internalGuttersH
-            val tailBand = if (chunkIdx < chunks.lastIndex && range.last < orderedPanels.lastIndex) {
+            val tailBand = if (hasMoreChunks && range.last < orderedPanels.lastIndex) {
                 val (gap, topHex, botHex) = gutterBands[range.last]
                 val isSpecial = gap > 0 && ((topHex and 0xFFFFFFFFL) != baseStripBgHexGlobal || (botHex and 0xFFFFFFFFL) != baseStripBgHexGlobal)
                 if (isSpecial) {
@@ -1644,12 +1650,24 @@ class ComicPageRenderer {
             val totalHeight = topSectionH + panelsInChunkHeight + bottomPaddingPx
             check(totalHeight in 1..safeMaxStripH)
 
-            val stripBitmap = Bitmap.createBitmap(safeWidth, totalHeight, Bitmap.Config.ARGB_8888)
+            val stripBitmap = try {
+                Bitmap.createBitmap(safeWidth, totalHeight, Bitmap.Config.ARGB_8888)
+            } catch (oom: OutOfMemoryError) {
+                val chunkSize = range.last - range.first + 1
+                if (chunkSize > 1) {
+                    val mid = range.first + chunkSize / 2
+                    pendingChunks.addFirst(mid..range.last)
+                    pendingChunks.addFirst(range.first until mid)
+                    System.err.println("[ComicPageRenderer] OOM allocating strip ${safeWidth}x$totalHeight ($chunkSize panels); halving chunk")
+                    continue
+                }
+                throw oom
+            }
             try {
                 val canvas = Canvas(stripBitmap)
                 canvas.drawColor(if (monochrome) resolvedStyle.bubbleFill else resolvedStyle.stripBg)
 
-                var cursorY = if (chunkIdx == 0) {
+                var cursorY = if (isFirstChunk) {
                     drawChapterStripHeader(canvas, chapter, safeWidth.toFloat(), headerHeightPx.toFloat(), monochrome, resolvedStyle)
                     headerHeightPx + gutterPx
                 } else {
@@ -1729,7 +1747,7 @@ class ComicPageRenderer {
                         val baseStripBgHex = (if (monochrome) resolvedStyle.bubbleFill else resolvedStyle.stripBg).toLong() and 0xFFFFFFFFL
                         val isNonDefaultBand = (topColorHex and 0xFFFFFFFFL) != baseStripBgHex || (bottomColorHex and 0xFFFFFFFFL) != baseStripBgHex
                         val shouldDrawBand = gapAfter > 0 && isNonDefaultBand &&
-                            (panelIdx < range.last || (chunkIdx < chunks.lastIndex && panelIdx < orderedPanels.lastIndex))
+                            (panelIdx < range.last || (hasMoreChunks && panelIdx < orderedPanels.lastIndex))
                         if (shouldDrawBand) {
                             val topY = (cursorY + panelBitmap.height).toFloat()
                             val bottomY = topY + gapAfter.toFloat()
@@ -1753,8 +1771,35 @@ class ComicPageRenderer {
                         if (!rawPanelBitmap.isRecycled) rawPanelBitmap.recycle()
                     }
                 }
+                // 垂直避让相邻画格的留白带气泡，避免上一格下留白与下一格上留白气泡重叠
+                val resolvedFloatingQueue = if (floatingDrawQueue.size > 1) {
+                    val sorted = floatingDrawQueue.sortedBy { it.second.top }
+                    val minGapY = 10f
+                    val placed = mutableListOf<Pair<ComicSpeechBubble, PanelRectF>>()
+                    for ((fb, rect) in sorted) {
+                        var adjusted = rect
+                        for ((_, prev) in placed) {
+                            val horizOverlap = adjusted.left < prev.right + 6f && adjusted.right > prev.left - 6f
+                            if (horizOverlap && adjusted.top < prev.bottom + minGapY) {
+                                val shift = (prev.bottom + minGapY) - adjusted.top
+                                val maxTop = (totalHeight.toFloat() - adjusted.height - 4f).coerceAtLeast(0f)
+                                val nextTop = (adjusted.top + shift).coerceAtMost(maxTop)
+                                adjusted = PanelRectF(
+                                    left = adjusted.left,
+                                    top = nextTop,
+                                    right = adjusted.right,
+                                    bottom = nextTop + adjusted.height
+                                )
+                            }
+                        }
+                        placed += fb to adjusted
+                    }
+                    placed
+                } else {
+                    floatingDrawQueue
+                }
                 // 在所有画格与留白渐变带之上绘制留白带悬浮/跨格气泡，保证不被画格或转场带遮挡
-                for ((fb, fRect) in floatingDrawQueue) {
+                for ((fb, fRect) in resolvedFloatingQueue) {
                     checkRenderActive()
                     drawVectorBubble(
                         canvas = canvas,
@@ -1779,7 +1824,9 @@ class ComicPageRenderer {
                     )
                 }
 
-                val outFile = File(outputDir, String.format(Locale.ROOT, "strip_%0${maxOf(2, chunks.size.toString().length)}d.%s", chunkIdx + 1, ext))
+                emittedStripCount++
+                val totalPlannedStrips = emittedStripCount + pendingChunks.size
+                val outFile = File(outputDir, String.format(Locale.ROOT, "strip_%0${maxOf(2, totalPlannedStrips.toString().length)}d.%s", emittedStripCount, ext))
                 writeBitmapWithinByteLimit(stripBitmap, outFile, compressionFormat, compressionQuality, maxSliceBytes)
                 outputFiles += outFile
             } finally {
@@ -3101,6 +3148,14 @@ class ComicPageRenderer {
                 moveTo(rect.left + (rect.width - spanW) * 0.5f, rect.centerY + archHeight * 0.35f)
                 quadTo(rect.centerX, rect.centerY - archHeight, rect.left + (rect.width + spanW) * 0.5f, rect.centerY + archHeight * 0.35f)
             }
+            val pathLength = PathMeasure(arcPath, false).length
+            val availablePathLen = (pathLength - maxOutlineW * 2f).coerceAtLeast(16f)
+            val measuredTextW = fillPaint.measureText(text)
+            if (measuredTextW > availablePathLen && measuredTextW > 0f) {
+                val scale = (availablePathLen / measuredTextW).coerceIn(0.42f, 1f)
+                val fittedSize = (textSize * scale).coerceAtLeast(10f)
+                layerPaints.forEach { p -> p.textSize = fittedSize }
+            }
             val fm = fillPaint.fontMetrics
             val vOffset = -(fm.ascent + fm.descent) * 0.5f
             if (!monochrome && gradientEndColor != null) {
@@ -4300,11 +4355,26 @@ class ComicPageRenderer {
             add(safeInitial)
             listOf(82, 72, 62, 52).forEach { q -> if (q < safeInitial) add(q) }
         }
+        var bestBytes: ByteArray? = null
+        var usedQuality = qualitySteps.last()
+        val buffer = ByteArrayOutputStream()
         for (q in qualitySteps) {
-            writeBitmapAtomically(bitmap, outputFile, format, q)
-            if (outputFile.length() <= maxBytes) return
+            buffer.reset()
+            check(bitmap.compress(format, q, buffer)) {
+                "图片编码失败 (${format.name}): ${outputFile.name}"
+            }
+            val bytes = buffer.toByteArray()
+            bestBytes = bytes
+            usedQuality = q
+            if (bytes.size.toLong() <= maxBytes) break
         }
-        System.err.println("[ComicPageRenderer] 切片 ${outputFile.name} 降至 ${qualitySteps.last()}% 后仍为 ${outputFile.length()}B（上限 ${maxBytes}B）")
+        val finalBytes = checkNotNull(bestBytes) { "图片编码为空: ${outputFile.name}" }
+        ComicExporter.writeFileAtomically(outputFile) { out ->
+            out.write(finalBytes)
+        }
+        if (finalBytes.size.toLong() > maxBytes) {
+            System.err.println("[ComicPageRenderer] 切片 ${outputFile.name} 降至 $usedQuality% 后仍为 ${finalBytes.size}B（上限 ${maxBytes}B）")
+        }
     }
 }
 
@@ -4497,7 +4567,8 @@ object ComicExporter {
         width: Int,
         sliceStart: Int,
         maxSliceHeight: Int,
-        readRow: (Int, IntArray) -> Unit
+        readRow: (Int, IntArray) -> Unit,
+        sampleBandBitmap: ((bandStart: Int, bandEndExclusive: Int) -> Bitmap?)? = null
     ): Int {
         val remaining = totalHeight - sliceStart
         if (remaining <= maxSliceHeight) return totalHeight
@@ -4510,29 +4581,59 @@ object ComicExporter {
         val bandH = bandEnd - bandStart + 1
         val means = FloatArray(bandH)
         val ranges = FloatArray(bandH)
-        val stride = 4.coerceIn(1, max(1, width))
-        val pixels = IntArray(width)
-        for (idx in 0 until bandH) {
-            checkRenderActive()
-            readRow(bandStart + idx, pixels)
-            var sum = 0f
-            var count = 0
-            var minLuma = 255f
-            var maxLuma = 0f
-            var x = 0
-            while (x < width) {
-                val px = pixels[x]
-                val luma = 0.299f * ((px ushr 16) and 0xFF) +
-                    0.587f * ((px ushr 8) and 0xFF) +
-                    0.114f * (px and 0xFF)
-                sum += luma
-                if (luma < minLuma) minLuma = luma
-                if (luma > maxLuma) maxLuma = luma
-                count++
-                x += stride
+        val sampled = sampleBandBitmap?.invoke(bandStart, bandEnd + 1)
+        if (sampled != null && sampled.width > 0 && sampled.height > 0) {
+            try {
+                val sw = sampled.width
+                val sh = sampled.height
+                val rowBuf = IntArray(sw)
+                for (idx in 0 until bandH) {
+                    checkRenderActive()
+                    val sy = ((idx.toLong() * sh) / bandH).toInt().coerceIn(0, sh - 1)
+                    sampled.getPixels(rowBuf, 0, sw, 0, sy, sw, 1)
+                    var sum = 0f
+                    var minLuma = 255f
+                    var maxLuma = 0f
+                    for (x in 0 until sw) {
+                        val px = rowBuf[x]
+                        val luma = 0.299f * ((px ushr 16) and 0xFF) +
+                            0.587f * ((px ushr 8) and 0xFF) +
+                            0.114f * (px and 0xFF)
+                        sum += luma
+                        if (luma < minLuma) minLuma = luma
+                        if (luma > maxLuma) maxLuma = luma
+                    }
+                    means[idx] = sum / sw
+                    ranges[idx] = maxLuma - minLuma
+                }
+            } finally {
+                if (!sampled.isRecycled) sampled.recycle()
             }
-            means[idx] = if (count > 0) sum / count else 255f
-            ranges[idx] = if (count > 0) (maxLuma - minLuma) else 0f
+        } else {
+            val stride = 4.coerceIn(1, max(1, width))
+            val pixels = IntArray(width)
+            for (idx in 0 until bandH) {
+                checkRenderActive()
+                readRow(bandStart + idx, pixels)
+                var sum = 0f
+                var count = 0
+                var minLuma = 255f
+                var maxLuma = 0f
+                var x = 0
+                while (x < width) {
+                    val px = pixels[x]
+                    val luma = 0.299f * ((px ushr 16) and 0xFF) +
+                        0.587f * ((px ushr 8) and 0xFF) +
+                        0.114f * (px and 0xFF)
+                    sum += luma
+                    if (luma < minLuma) minLuma = luma
+                    if (luma > maxLuma) maxLuma = luma
+                    count++
+                    x += stride
+                }
+                means[idx] = if (count > 0) sum / count else 255f
+                ranges[idx] = if (count > 0) (maxLuma - minLuma) else 0f
+            }
         }
         val localBest = ComicLayoutEngine.findSmartWhitespaceCutY(
             rowLumaMeans = means,
@@ -4592,10 +4693,19 @@ object ComicExporter {
                     }
                     bandBitmap!!.getPixels(pixels, 0, width, 0, absY - bandTop, width, 1)
                 }
+                val probeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = 4
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                val sampleBandBitmap: (Int, Int) -> Bitmap? = { bStart, bEndExclusive ->
+                    runCatching {
+                        decoder.decodeRegion(android.graphics.Rect(0, bStart, width, bEndExclusive), probeOpts)
+                    }.getOrNull()
+                }
                 var sliceStart = 0
                 while (sliceStart < height) {
                     checkRenderActive()
-                    val cutY = findTallStripCutRow(height, width, sliceStart, maxSliceHeight, readRow)
+                    val cutY = findTallStripCutRow(height, width, sliceStart, maxSliceHeight, readRow, sampleBandBitmap)
                     val currentStart = sliceStart
                     onSlice(width, cutY - currentStart) { localY, pixels ->
                         readRow(currentStart + localY, pixels)

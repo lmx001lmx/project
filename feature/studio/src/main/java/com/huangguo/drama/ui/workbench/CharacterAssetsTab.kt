@@ -101,12 +101,12 @@ internal fun CharacterAssetsTab(
     var editingCharacter by remember(projectId) { mutableStateOf<CharacterAsset?>(null) }
     var editingScene by remember(projectId) { mutableStateOf<SceneAsset?>(null) }
     var showCleanupConfirmation by remember(projectId) { mutableStateOf(false) }
-    var previewTurnaroundChar by remember { mutableStateOf<CharacterAsset?>(null) }
-    var editingOutfitCharId by remember { mutableStateOf<String?>(null) }
-    var mergingSourceCharId by remember { mutableStateOf<String?>(null) }
-    var outfitDraft by remember { mutableStateOf("") }
-    var pendingRefImageTarget by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
-    var isCopyingRefImage by remember { mutableStateOf(false) }
+    var previewTurnaroundChar by remember(projectId) { mutableStateOf<CharacterAsset?>(null) }
+    var editingOutfitCharId by remember(projectId) { mutableStateOf<String?>(null) }
+    var mergingSourceCharId by remember(projectId) { mutableStateOf<String?>(null) }
+    var outfitDraft by remember(projectId) { mutableStateOf("") }
+    var pendingRefImageTarget by remember(projectId) { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var isCopyingRefImage by remember(projectId) { mutableStateOf(false) }
 
     val refImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         val target = pendingRefImageTarget

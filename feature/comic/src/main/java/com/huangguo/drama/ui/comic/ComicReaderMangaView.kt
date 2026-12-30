@@ -485,7 +485,7 @@ private fun MangaSinglePageContent(
                     .border(1.dp, HuangguoColors.BorderSubtle, RoundedCornerShape(16.dp))
                     .padding(6.dp)
             ) {
-                AsyncImage(
+                ComicAsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(resolveComicImageModel(renderedPagePath))
                         .memoryCacheKey(renderKey)
@@ -746,7 +746,7 @@ private fun MangaGridPreviewCell(
             contentAlignment = Alignment.Center
         ) {
             if (imagePath.isNotBlank()) {
-                AsyncImage(
+                ComicAsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(resolveComicImageModel(imagePath))
                         .memoryCacheKey("${panel.id}_grid_r${panel.revision}_$imagePath")

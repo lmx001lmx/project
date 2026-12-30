@@ -38,7 +38,7 @@ internal suspend fun DramaRepository.insertScriptAssets(
     require(characters.all { it.projectId == projectId && it.id.isNotBlank() } &&
         scenes.all { it.projectId == projectId && it.id.isNotBlank() }) { "生成素材归属异常" }
     if (characters.isNotEmpty()) dao.insertImportedCharacters(characters.map { it.toEntity() })
-    scenes.forEach { dao.insertImportedScene(it.toEntity()) }
+    if (scenes.isNotEmpty()) dao.insertImportedScenes(scenes.map { it.toEntity() })
 }
 
 internal fun checkGeneratedShots(

@@ -55,7 +55,8 @@ fun ModelCenterScreen(
     var key by remember(selected) { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var failed by remember(selected) { mutableStateOf(false) }
-    val count = AgentModelSlot.entries.count { registry.profileFor(it)?.credentialsReady(aliases) == true }
+    val coreSlots = remember { AgentModelSlot.entries.filterNot { it == AgentModelSlot.IMAGE_FALLBACK } }
+    val count = coreSlots.count { registry.profileFor(it)?.credentialsReady(aliases) == true }
 
     Column(
         Modifier.fillMaxSize().statusBarsPadding().imePadding().verticalScroll(rememberScrollState())
@@ -116,7 +117,7 @@ fun ModelCenterScreen(
             }
         }
         WarmPaperSettingRow("导演与模型分工", "管理服务商、自定义地址、密钥和连接检测。",
-            "已配置 $count / ${AgentModelSlot.entries.size} 项 · 编剧${if (scriptReady) "已配置" else "待配置"}", onRoles)
+            "已配置 $count / ${coreSlots.size} 项 · 编剧${if (scriptReady) "已配置" else "待配置"}", onRoles)
         DirectorDisclosureCard("诊断、图床与备份", "连通性体检、后台保活、图床配置、费用日志与 .hgcfg 配置备份") {
             Text("AI 对话与工作台统一使用上方模型中心配置。角色、场景等资源按项目实时同步。",
                 style = MaterialTheme.typography.bodyMedium)

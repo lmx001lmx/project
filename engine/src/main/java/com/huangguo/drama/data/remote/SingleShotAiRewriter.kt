@@ -113,7 +113,9 @@ data class ShotRewriteContext(
     val spatialAnchor: TwoShotSpatialAnchor = TwoShotSpatialAnchor.AUTO,
     val heightContrast: TwoShotHeightContrast = TwoShotHeightContrast.AUTO,
     val wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
-    val povMode: ShotPovMode = ShotPovMode.NONE
+    val povMode: ShotPovMode = ShotPovMode.NONE,
+    val cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
+    val lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
 )
 
 /**
@@ -137,7 +139,9 @@ data class ShotRewriteProposal(
     val eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
     val poseTemplateTag: String = "",
     val compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
-    val gutterTransition: WebtoonGutterTransition = WebtoonGutterTransition.DEFAULT
+    val gutterTransition: WebtoonGutterTransition = WebtoonGutterTransition.DEFAULT,
+    val cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
+    val lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
 )
 
 /**
@@ -330,6 +334,7 @@ class SingleShotAiRewriter(
             }
             val budget = currentCoroutineContext()[ScriptRequestBudget]
             val resp = if (budget == null) send() else budget.post(estimate, model, body, send)
+            checkScriptResponse(resp, protocol)
             if (!resp.isSuccessful) {
                 return Result.failure(
                     AdapterException(resp.code, support.extractErrorMessage(resp), SecretRedactor.redactKnown(resp.body, config.apiKey))
@@ -445,17 +450,49 @@ class SingleShotAiRewriter(
             val timeoutSec = profile?.timeoutSec ?: config.timeoutSec
             val doPost: suspend () -> HttpCallResult = {
                 if (rpmLimit > 0) ProviderRpmLimiter.shared.acquire(rpmBucket, rpmLimit)
-                if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
-                    support.postJsonSseAssembled(endpoint, body, headers, protocol, timeoutSec)
-                } else {
-                    support.postJson(endpoint, body, headers, timeoutSec = timeoutSec)
+                val submission = currentCoroutineContext()[ModelSubmission]
+                try {
+                    val response = if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
+                        support.postJsonSseAssembled(endpoint, body, headers, protocol, timeoutSec)
+                    } else {
+                        support.postJson(endpoint, body, headers, timeoutSec = timeoutSec)
+                    }
+                    if (submission?.unresolved == true && response.code !in 200..299) {
+                        checkScriptResponse(response, protocol)
+                        throw BudgetExceededException("HTTP ${response.code}，慢动作扩镜费用待核实，已停止自动重试")
+                    }
+                    response
+                } catch (error: java.io.IOException) {
+                    if (error is java.net.ConnectException || error is java.net.UnknownHostException ||
+                        error is java.net.NoRouteToHostException
+                    ) {
+                        submission?.connectionFailedBeforeSend()
+                    } else if (submission?.unresolved == true) {
+                        throw BudgetExceededException("慢动作扩镜请求中断，费用待核实，已停止自动重试：${error.message}")
+                    }
+                    throw error
                 }
             }
             val send: suspend () -> HttpCallResult = {
-                circuitBreaker.withProviderRequest(providerId, support) { doPost() }
+                circuitBreaker.withProviderRequest(providerId, support) {
+                    var resp = doPost()
+                    var attempt = 0
+                    while ((resp.code == 429 || resp.code == 503) && attempt < REWRITE_MAX_RETRIES) {
+                        checkScriptResponse(resp, protocol)
+                        val submission = currentCoroutineContext()[ModelSubmission]
+                        if (submission?.unresolved == true) break
+                        val delayMs = rewriteBackoffDelayMs(attempt, resp.retryAfterMs)
+                        submission?.prepareRetry()
+                        delay(delayMs)
+                        attempt++
+                        resp = doPost()
+                    }
+                    resp
+                }
             }
             val budget = currentCoroutineContext()[ScriptRequestBudget]
             val resp = if (budget == null) send() else budget.post(estimate, model, body, send)
+            checkScriptResponse(resp, protocol)
             if (!resp.isSuccessful) {
                 return Result.failure(
                     AdapterException(resp.code, support.extractErrorMessage(resp), SecretRedactor.redactKnown(resp.body, config.apiKey))
@@ -464,6 +501,11 @@ class SingleShotAiRewriter(
             val respJson = resp.parsedJson as? JsonObject
                 ?: return Result.failure(AdapterException(resp.code, "LLM 返回非 JSON 对象响应"))
             val content = extractScriptResponseText(respJson, protocol)
+            if (content.isBlank()) {
+                return Result.failure(
+                    AdapterException(resp.code, "LLM 返回空文本内容", SecretRedactor.redactKnown(resp.body, config.apiKey))
+                )
+            }
             parseSlowMotionExpansionResponse(
                 rawContent = content,
                 fallbackShot = context.currentShot,
@@ -618,6 +660,12 @@ class SingleShotAiRewriter(
                 if (context.povMode != ShotPovMode.NONE) {
                     add("- 叙事视角：${context.povMode.label}（${context.povMode.promptDirective}）")
                 }
+                if (context.cameraAngle != ShotCameraAngle.EYE_LEVEL) {
+                    add("- 机位角度：${context.cameraAngle.label}（${context.cameraAngle.promptDirective}）")
+                }
+                if (context.lightingPreset != WebtoonLightingPreset.AUTO) {
+                    add("- 光影预设：${context.lightingPreset.label}（${context.lightingPreset.promptDirective}）")
+                }
                 val arcHint = context.tensionArcGuidance.trim()
                 if (arcHint.isNotEmpty()) {
                     add("- 张力阶梯约束：$arcHint")
@@ -705,8 +753,8 @@ class SingleShotAiRewriter(
                 dialogue = if (dialogueRaw != null) dialogueRaw.trim() else fallbackShot.dialogue,
                 rationale = rationaleRaw?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_RATIONALE,
                 narration = narrationRaw?.trim() ?: fallbackShot.narration,
-                innerMonologue = monologueRaw?.trim().orEmpty(),
-                sfxText = sfxRaw?.trim().orEmpty(),
+                innerMonologue = monologueRaw?.trim() ?: fallbackShot.innerMonologue,
+                sfxText = sfxRaw?.trim() ?: fallbackShot.sfxText,
                 extraBubbles = extraBubbles,
                 microExpression = obj.firstEnumOrDefault(
                     fallbackContext?.microExpression ?: WebtoonMicroExpression.NONE,
@@ -756,10 +804,11 @@ class SingleShotAiRewriter(
                     "eyeLine",
                     "eye_line"
                 ),
-                poseTemplateTag = obj.firstString("poseTemplateTag", "pose_template_tag")
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: fallbackContext?.poseTemplateTag.orEmpty(),
+                poseTemplateTag = if (obj.containsKey("poseTemplateTag") || obj.containsKey("pose_template_tag")) {
+                    obj.firstString("poseTemplateTag", "pose_template_tag")?.trim().orEmpty()
+                } else {
+                    fallbackContext?.poseTemplateTag.orEmpty()
+                },
                 compositeLayout = obj.firstEnumOrDefault(
                     fallbackContext?.compositeLayout ?: WebtoonCompositeLayout.NONE,
                     WebtoonCompositeLayout.entries,
@@ -771,6 +820,18 @@ class SingleShotAiRewriter(
                     WebtoonGutterTransition.entries,
                     "gutterTransition",
                     "gutter_transition"
+                ),
+                cameraAngle = obj.firstEnumOrDefault(
+                    fallbackContext?.cameraAngle ?: ShotCameraAngle.EYE_LEVEL,
+                    ShotCameraAngle.entries,
+                    "cameraAngle",
+                    "camera_angle"
+                ),
+                lightingPreset = obj.firstEnumOrDefault(
+                    fallbackContext?.lightingPreset ?: WebtoonLightingPreset.AUTO,
+                    WebtoonLightingPreset.entries,
+                    "lightingPreset",
+                    "lighting_preset"
                 )
             )
             return Result.success(proposal)
@@ -996,16 +1057,28 @@ class SingleShotAiRewriter(
                 } else {
                     stages[(startOrd + step).coerceAtMost(WardrobeDishevelment.HEAVY_TENSION.ordinal)]
                 }
+            val variant = shot.shotIndex.coerceAtLeast(0) % 3
             val breathSfxPool = listOf("屏息…", "唔…", "轻喘…", "嘶…")
             val breathSfx = breathSfxPool[(shot.shotIndex.coerceAtLeast(0) + startOrd) % breathSfxPool.size]
+            val beat1Prompt = when (variant) {
+                0 -> "$baseVisual；第一拍定格双方贴近时的眼神交锋，睫毛轻颤，柔光勾勒眼底水光"
+                1 -> "$baseVisual；斜侧浅景深定格逼近瞬间，呼吸距离缩至毫厘，目光压迫感拉满"
+                else -> "$baseVisual；低光轮廓勾勒侧颜与颈侧线条，空气凝固，眼神短暂回避后再度相撞"
+            }
+            val beat2Prompt = when (variant) {
+                0 -> "$baseVisual；局部微距特写：修长手指缓缓收紧衣领与手腕，指节泛白，衣料轻褶摩擦"
+                1 -> "$baseVisual；无脸局部特写：指腹掠过微散领口与肩线，布料褶皱被拉出细密张力"
+                else -> "$baseVisual；近距微距特写：掌心稳稳扣住腰侧与袖口边缘，细微颤动与阴影层次清晰"
+            }
+            val beat3Prompt = when (variant) {
+                0 -> "$baseVisual；微表情慢放：呼吸停顿、双颊与耳尖染上自然红晕，唇瓣微启带气音张力"
+                1 -> "$baseVisual；特写慢放：眉心微蹙又放松，眼尾泛红，气息起伏间话语半吞半吐"
+                else -> "$baseVisual；近景微表情：喉结轻动、鼻尖与耳廓泛热，克制情绪在眼神里彻底松动"
+            }
             val template = listOf(
                 SlowMotionBeatItem(
                     scale = ShotScale.CU,
-                    visualPrompt = sanitizeRewrittenVisualPrompt(
-                        "$baseVisual；第一拍定格双方贴近时的眼神交锋，睫毛轻颤，柔光勾勒眼底水光",
-                        targetModelName,
-                        cloudSafetyTier
-                    ),
+                    visualPrompt = sanitizeRewrittenVisualPrompt(beat1Prompt, targetModelName, cloudSafetyTier),
                     dialogue = "",
                     emotionMood = shot.emotionMood.ifBlank { "暧昧凝视" },
                     cameraAngle = ShotCameraAngle.POV,
@@ -1017,11 +1090,7 @@ class SingleShotAiRewriter(
                 ),
                 SlowMotionBeatItem(
                     scale = ShotScale.ECU,
-                    visualPrompt = sanitizeRewrittenVisualPrompt(
-                        "$baseVisual；局部微距特写：修长手指缓缓收紧衣领与手腕，指节泛白，衣料轻褶摩擦",
-                        targetModelName,
-                        cloudSafetyTier
-                    ),
+                    visualPrompt = sanitizeRewrittenVisualPrompt(beat2Prompt, targetModelName, cloudSafetyTier),
                     dialogue = "",
                     emotionMood = "感官特写",
                     cameraAngle = ShotCameraAngle.DETAIL_INSERT,
@@ -1032,13 +1101,10 @@ class SingleShotAiRewriter(
                 ),
                 SlowMotionBeatItem(
                     scale = ShotScale.CU,
-                    visualPrompt = sanitizeRewrittenVisualPrompt(
-                        "$baseVisual；微表情慢放：呼吸停顿、双颊与耳尖染上自然红晕，唇瓣微启带气音张力",
-                        targetModelName,
-                        cloudSafetyTier
-                    ),
+                    visualPrompt = sanitizeRewrittenVisualPrompt(beat3Prompt, targetModelName, cloudSafetyTier),
                     dialogue = shot.dialogue,
-                    innerMonologue = shot.narration.takeIf { it.isNotBlank() }.orEmpty(),
+                    narration = shot.narration.trim(),
+                    innerMonologue = "",
                     emotionMood = "呼吸停顿",
                     cameraAngle = ShotCameraAngle.HIGH_ANGLE,
                     panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,

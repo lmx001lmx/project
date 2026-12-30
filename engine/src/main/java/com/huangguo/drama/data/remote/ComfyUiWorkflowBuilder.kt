@@ -1641,14 +1641,16 @@ object ComfyUiWorkflowBuilder {
         nodes: Map<String, MutableNode>,
         input: JsonElement?,
         predicate: (String) -> Boolean,
-        depth: Int = 0
+        depth: Int = 0,
+        visited: MutableSet<String> = mutableSetOf()
     ): String? {
         if (depth > 8) return null
         val id = linkedNodeId(input) ?: return null
+        if (!visited.add(id)) return null
         val node = nodes[id] ?: return null
         if (predicate(node.classType)) return id
         return node.inputs.values.firstNotNullOfOrNull { child ->
-            followToClass(nodes, child, predicate, depth + 1)
+            followToClass(nodes, child, predicate, depth + 1, visited)
         }
     }
 

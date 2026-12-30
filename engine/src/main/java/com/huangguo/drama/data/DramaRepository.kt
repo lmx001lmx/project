@@ -1122,8 +1122,8 @@ class DramaRepository(
     suspend fun autoAssignCharacterVoices(projectId: String): Result<Int> =
         Result.success(0)
 
-    private fun readLockedShotIdsFromDisk(): Set<String> {
-        if (!lockedShotsFile.exists() || !lockedShotsFile.isFile) return emptySet()
+    private fun readLockedShotIdsFromDisk(): Result<Set<String>> {
+        if (!lockedShotsFile.exists() || !lockedShotsFile.isFile) return Result.success(emptySet())
         return runCatching {
             val raw = lockedShotsFile.readText(Charsets.UTF_8).trim()
             if (raw.isEmpty()) {
@@ -1134,13 +1134,15 @@ class DramaRepository(
                     .filter { it.isNotEmpty() }
                     .toSet()
             }
-        }.getOrDefault(emptySet())
+        }
     }
 
     fun getLockedShotIds(): Set<String> {
         cachedLockedShotIds?.let { return it }
         return synchronized(lockedShotsReadLock) {
-            cachedLockedShotIds ?: readLockedShotIdsFromDisk().also { loaded ->
+            cachedLockedShotIds ?: readLockedShotIdsFromDisk().getOrElse {
+                return@synchronized emptySet()
+            }.also { loaded ->
                 cachedLockedShotIds = loaded
             }
         }
@@ -1171,13 +1173,20 @@ class DramaRepository(
     // Serialize lock changes with Room writers, including nested edits which already hold
     // lockedShotsMutex. Writers only read the lock snapshot; they never re-enter the mutex.
     internal suspend fun <T> changeShotLocks(change: suspend (MutableSet<String>) -> T): T = lockedShotsMutex.withLock {
-        runInRoomTransaction {
-            val original = getLockedShotIds()
+        var toPersist: Set<String>? = null
+        val result = runInRoomTransaction {
+            val original = cachedLockedShotIds ?: readLockedShotIdsFromDisk().getOrThrow().also { loaded ->
+                synchronized(lockedShotsReadLock) { cachedLockedShotIds = loaded }
+            }
             val current = original.toMutableSet()
-            val result = change(current)
-            if (current != original) withContext(Dispatchers.IO) { persistLockedShotIds(current) }
-            result
+            val changed = change(current)
+            if (current != original) {
+                toPersist = current.toSet()
+            }
+            changed
         }
+        toPersist?.let { updated -> withContext(Dispatchers.IO) { persistLockedShotIds(updated) } }
+        result
     }
 
     suspend fun insertStoryboardShot(
@@ -1340,6 +1349,10 @@ class DramaRepository(
         return configStore.resolveImageConfigForOverride(modelOverride, fallback)
     }
 
+    suspend fun resolveFallbackImageConfig(fallback: ImageModelConfig): ImageModelConfig? {
+        return configStore.resolveFallbackImageConfig(fallback)
+    }
+
     suspend fun generateScriptAndStoryboard(
         projectId: String,
         premise: String,
@@ -1430,8 +1443,11 @@ class DramaRepository(
     suspend fun resolveImageGenerationFailureThreshold(): Int =
         configStore.resolveImageGenerationFailureThreshold()
 
-    suspend fun batchGenerateShotKeyframes(shotIds: List<String>): BatchShotGenerationResult =
-        batchGenerateShotKeyframesImpl(shotIds)
+    suspend fun batchGenerateShotKeyframes(
+        shotIds: List<String>,
+        useFallbackModel: Boolean = false
+    ): BatchShotGenerationResult =
+        batchGenerateShotKeyframesImpl(shotIds, useFallbackModel = useFallbackModel)
 
     suspend fun generateShotKeyframe(shotId: String): Result<StoryboardShot> =
         generateShotKeyframeImpl(shotId)

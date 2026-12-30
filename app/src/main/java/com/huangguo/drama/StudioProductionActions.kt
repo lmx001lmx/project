@@ -186,7 +186,7 @@ internal fun buildStudioWave3Actions(
                 val pStore = repository.presetStore(context.filesDir)
                 val preset = withContext(Dispatchers.IO) { pStore.getPresetById(presetUi.id) }
                     ?: error("预设已删除或不可用，请刷新后重试")
-                val isLocked = repository.isShotLocked(shotId)
+                val isLocked = withContext(Dispatchers.IO) { repository.isShotLocked(shotId) }
                 if (isLocked) {
                     error("该分镜已定稿锁定，请先解锁后再套用预设")
                 }
@@ -265,7 +265,7 @@ internal fun buildStudioWave3Actions(
             try {
                 val templatesDir = File(context.filesDir, "templates")
                 val allTemplates = ProjectTemplateManager.builtInTemplates() +
-                    ProjectTemplateManager.listSavedTemplates(templatesDir)
+                    withContext(Dispatchers.IO) { ProjectTemplateManager.listSavedTemplates(templatesDir) }
                 val matched = allTemplates.firstOrNull { it.templateId == templateId }
                     ?: error("未找到指定风格模板: $templateId")
                 val applied = repository.applyProjectStyleTemplate(
@@ -284,7 +284,7 @@ internal fun buildStudioWave3Actions(
         },
         onExportCurrentTemplate = { projId, templateName ->
             try {
-                val templatesDir = File(context.filesDir, "templates").apply { mkdirs() }
+                val templatesDir = withContext(Dispatchers.IO) { File(context.filesDir, "templates").apply { mkdirs() } }
                 val outFile = repository.exportCurrentProjectAsTemplate(
                     projectId = projId,
                     templateName = templateName,

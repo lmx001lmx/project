@@ -1,5 +1,6 @@
 package com.huangguo.drama.comic
 
+import com.huangguo.drama.data.remote.isModerationRefusal
 import com.huangguo.drama.media.moveFileAtomically
 import android.graphics.Bitmap
 import com.huangguo.drama.agent.AgentLlmBackend
@@ -262,7 +263,9 @@ private suspend fun DramaRepository.resolvePanelImageConfig(base: ImageModelConf
 internal fun applyPanelModelOverride(base: ImageModelConfig, modelOverride: String): ImageModelConfig {
     val ov = modelOverride.trim()
     if (ov.isEmpty() || base.providerType != ImageProviderType.OPENAI_COMPAT) return base
-    val next = base.copy(modelName = ov)
+    val changedModel = !ov.equals(base.modelName.trim(), ignoreCase = true)
+    val nextFamily = if (changedModel) com.huangguo.drama.domain.model.ImageModelFamily.AUTO else base.modelFamily
+    val next = base.copy(modelName = ov, modelFamily = nextFamily)
     val leavingGptImage = base.gptImageGeneration() != null && next.gptImageGeneration() == null
     return if (leavingGptImage) {
         next.copy(quality = "", outputFormat = "", inputFidelity = "")
@@ -355,7 +358,7 @@ class ComicGenerationPipeline(
         projectId: String, chapterId: String, stage: String, model: String, amount: Double,
         panelId: String = "", attempt: Int = 1, config: ImageModelConfig? = null,
         action: String = "COMIC_$stage", verifyTarget: () -> Unit = {},
-        panelModelOverride: String = "", request: suspend () -> T
+        panelModelOverride: String = "", allowFallbackRoute: Boolean = false, request: suspend () -> T
     ): T {
         val operation = currentCoroutineContext()[OperationCosts]
         val repository = budgetRepository
@@ -367,7 +370,11 @@ class ComicGenerationPipeline(
                     error.rethrowComicStop()
                     throw BudgetExceededException("无法核实当前生图模型")
                 }
-                val expectedLive = if (panelModelOverride.isBlank()) live else repository.resolvePanelImageConfig(live, panelModelOverride)
+                val expectedLive = when {
+                    allowFallbackRoute -> repository.resolveFallbackImageConfig(live) ?: live
+                    panelModelOverride.isBlank() -> live
+                    else -> repository.resolvePanelImageConfig(live, panelModelOverride)
+                }
                 if (!expectedLive.sameBillingRoute(config)) throw BudgetExceededException("生图模型已变化，请重新核对模型")
             }
             verifyTarget()
@@ -1444,10 +1451,13 @@ class ComicGenerationPipeline(
                     hasSameSceneToneDep
                 )
             suspend fun render(source: ComicPanel) {
-                val panelModelName = config?.let { (budgetRepository?.resolvePanelImageConfig(it, source.modelOverride) ?: applyPanelModelOverride(it, source.modelOverride)).modelName }
-                    ?: source.modelOverride
-                val panelModelLower = panelModelName.trim().lowercase(Locale.ROOT)
-                val panelSemaphore = if (panelModelLower.contains("sunburst") || panelModelLower.contains("gpt-image")) {
+                val panelEffectiveCfg = config?.let {
+                    budgetRepository?.resolvePanelImageConfig(it, source.modelOverride) ?: applyPanelModelOverride(it, source.modelOverride)
+                }
+                val panelModelLower = (panelEffectiveCfg?.modelName ?: source.modelOverride).trim().lowercase(Locale.ROOT)
+                val isSunburst = panelEffectiveCfg?.gptImageGeneration() != null ||
+                    panelModelLower.contains("sunburst") || panelModelLower.contains("gpt-image")
+                val panelSemaphore = if (isSunburst) {
                     sunburstSemaphore
                 } else {
                     flashSemaphore
@@ -1558,9 +1568,90 @@ class ComicGenerationPipeline(
                             } finally {
                                 headCropTemps.forEach { runCatching { it.delete() } }
                             }
-                            generateCandidate(task, dir, original, seededPending, config, refs, bindings, anchors, retries, gate,
+                            val primaryCandidate = generateCandidate(task, dir, original, seededPending, config, refs, bindings, anchors, retries, gate,
                                 profile, key, heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
                                 referenceDigests = referenceDigests, paidCheckpoints = paidCheckpoints, uploads = uploads)
+                            val primaryRefused = primaryCandidate.status == ComicPanelStatus.FAILED &&
+                                com.huangguo.drama.data.remote.isModerationRefusalMessage(
+                                    primaryCandidate.failureReason.ifBlank { primaryCandidate.errorMessage }
+                                )
+                            val fallbackCfg = if (primaryRefused && config != null) {
+                                budgetRepository?.resolveFallbackImageConfig(config)
+                            } else null
+                            if (primaryRefused && fallbackCfg != null && effectivePanelConfig != null &&
+                                !fallbackCfg.sameBillingRoute(effectivePanelConfig)
+                            ) {
+                                val latestChapter = comicStore.current(task)
+                                val fallbackModelLower = fallbackCfg.modelName.trim().lowercase(Locale.ROOT)
+                                val styleAnchorPanel = if (fallbackCfg.isAgnesImage()) {
+                                    val sameSceneReady = latestChapter.panels
+                                        .filter {
+                                            it.id != seededPending.id &&
+                                                it.status == ComicPanelStatus.READY &&
+                                                !it.isPlaceholder &&
+                                                it.hasReadableImage() &&
+                                                (seededPending.sceneName.isBlank() || it.sceneName.equals(seededPending.sceneName, ignoreCase = true))
+                                        }
+                                    sameSceneReady
+                                        .filterNot {
+                                            val ov = it.modelOverride.trim().lowercase(Locale.ROOT)
+                                            ov == fallbackModelLower || ov.contains("agnes-image") || ov.contains("flash")
+                                        }
+                                        .maxByOrNull { it.panelIndex }
+                                        ?: sameSceneReady.maxByOrNull { it.panelIndex }
+                                } else null
+                                val fallbackRawBindings = if (styleAnchorPanel != null) {
+                                    listOf(
+                                        ComicImageBinding(
+                                            path = styleAnchorPanel.imagePath,
+                                            kind = ComicReferenceKind.STYLE,
+                                            subject = "primary_style_anchor",
+                                            purpose = "保持与主模型一致的韩漫网漫上色与线条画风",
+                                            isPrimary = true,
+                                            mandatory = false
+                                        )
+                                    ) + rawBindings.filterNot { it.kind == ComicReferenceKind.STYLE && it.isPrimary }
+                                } else rawBindings
+                                val fallbackBindings = applyPipelineReferenceBudget(fallbackRawBindings, bible, fallbackCfg)
+                                val fallbackRawPaths = fallbackBindings.map { it.path }
+                                val fallbackCropTemps = mutableListOf<File>()
+                                val fallbackUploadPaths = if (fallbackCfg.usesLocalAssetUpload()) fallbackRawPaths else withContext(Dispatchers.IO) {
+                                    fallbackBindings.map { b ->
+                                        val needsCrop = b.kind == ComicReferenceKind.CHARACTER &&
+                                            (original.recheckResult?.recommendedRepairAction == ComicRepairAction.REDRAW_HEAD_ONLY_REF ||
+                                                seededPending.director?.effectiveWardrobeStateFor(b.subject) in
+                                                setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")) &&
+                                            !isRemoteHttpUrl(b.path)
+                                        if (needsCrop) {
+                                            val srcFile = File(b.path.removePrefix("file://"))
+                                            ComicBubblePlacement.cropCharacterHeadPortrait(srcFile, dir)
+                                                ?.also { fallbackCropTemps += it }?.absolutePath ?: b.path
+                                        } else {
+                                            b.path
+                                        }
+                                    }
+                                }
+                                val fallbackDigests = withContext(Dispatchers.IO) {
+                                    fallbackUploadPaths.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
+                                }
+                                val fallbackRefs = try {
+                                    if (fallbackCfg.usesLocalAssetUpload()) fallbackRawPaths else uploads.resolveAll(
+                                        fallbackUploadPaths,
+                                        expectedDigests = fallbackDigests
+                                    ) { comicStore.verifyPanel(task, original) }
+                                } finally {
+                                    fallbackCropTemps.forEach { runCatching { it.delete() } }
+                                }
+                                generateCandidate(
+                                    task, dir, original, seededPending.copy(modelOverride = ""), fallbackCfg,
+                                    fallbackRefs, fallbackBindings, anchors, retries, gate, profile, key,
+                                    heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
+                                    referenceDigests = fallbackDigests, paidCheckpoints = paidCheckpoints,
+                                    uploads = uploads, allowFallbackRoute = true
+                                )
+                            } else {
+                                primaryCandidate
+                            }
                         } catch (error: Exception) {
                             error.rethrowComicStop()
                             seededPending.failed(error.message ?: "漫画生图失败")
@@ -1574,7 +1665,11 @@ class ComicGenerationPipeline(
                         }
                     }
                     if (!inspectExistingOnly) {
-                        if (result.status == ComicPanelStatus.FAILED) {
+                        val isModerationSkip = result.status == ComicPanelStatus.FAILED &&
+                            com.huangguo.drama.data.remote.isModerationRefusalMessage(
+                                result.failureReason.ifBlank { result.errorMessage }
+                            )
+                        if (result.status == ComicPanelStatus.FAILED && !isModerationSkip) {
                             failureGate.recordFailure()
                         } else if (result.status == ComicPanelStatus.READY) {
                             failureGate.recordSuccess()
@@ -1652,7 +1747,8 @@ class ComicGenerationPipeline(
         sceneConsistencyAnchors: Map<String, String> = emptyMap(),
         referenceDigests: List<String>,
         paidCheckpoints: MutableList<File>,
-        uploads: ReferenceUploadSession? = null
+        uploads: ReferenceUploadSession? = null,
+        allowFallbackRoute: Boolean = false
     ): ComicPanel {
         val chapter = checkNotNull(task.initial)
         val projectId = chapter.projectId
@@ -1760,7 +1856,8 @@ class ComicGenerationPipeline(
                             redraw -> "COMIC_REDRAW"
                             else -> "COMIC_IMAGE"
                         }, verifyTarget = { comicStore.verifyPanel(task, original) },
-                        panelModelOverride = panel.modelOverride) {
+                        panelModelOverride = panel.modelOverride,
+                        allowFallbackRoute = allowFallbackRoute) {
                         suspend fun invoke(): File {
                             val headCropTemps = mutableListOf<File>()
                             val invokeRefs = if (forceHeadOnlyRef && effectiveConfig?.usesLocalAssetUpload() == false && uploads != null) {
@@ -1835,8 +1932,24 @@ class ComicGenerationPipeline(
                         it.hasReadableImage() &&
                         ComicToneHarmonizer.canHarmonizePair(it, panel)
                 }
+            val aliasFamilyMap = buildMap<String, com.huangguo.drama.domain.model.ImageModelFamily> {
+                config?.let { cfg ->
+                    val key = cfg.modelName.trim().lowercase(Locale.ROOT)
+                    if (key.isNotEmpty()) put(key, cfg.modelFamily)
+                }
+                config?.let { cfg ->
+                    budgetRepository?.resolveFallbackImageConfig(cfg)?.let { fb ->
+                        val fbKey = fb.modelName.trim().lowercase(Locale.ROOT)
+                        if (fbKey.isNotEmpty()) put(fbKey, fb.modelFamily)
+                    }
+                }
+            }
             val sceneRefPanel = candidates.getOrNull(
-                ComicToneHarmonizer.selectBestReferencePanelIndex(candidates, fallbackIndex = candidates.lastIndex)
+                ComicToneHarmonizer.selectBestReferencePanelIndex(
+                    candidates,
+                    fallbackIndex = candidates.lastIndex,
+                    modelFamilyByOverride = aliasFamilyMap
+                )
             )
             val harmonizedFile = sceneRefPanel?.let { ref ->
                 runCatching {
@@ -1892,26 +2005,72 @@ class ComicGenerationPipeline(
                 else budgetRepository?.estimateImageCallCostCny(effectiveSecConfig)
                     ?: fallbackImageCallCostCny(effectiveSecConfig)
                 val safetyTierSec = visual.bible?.cloudSafetyTier
+                val secDirectorOverlay = budgetRepository?.let { repo ->
+                    runCatching {
+                        repo.readDirectorOverlayForComicPanel(
+                            chapter = chapter,
+                            panel = secInput,
+                            suppressCompositeDirective = true
+                        )
+                    }.getOrNull()
+                }
+                val secDirectorNeg = secDirectorOverlay?.second.orEmpty()
                 val secRouteCtx: kotlin.coroutines.CoroutineContext = listOfNotNull(
                     effectiveSecConfig?.let { ComicImageRoute(it) },
+                    secDirectorNeg.takeIf { it.isNotBlank() }?.let { ComicDirectorNegativeElement(it) },
                     safetyTierSec?.let { ComicCloudSafetyElement(it) }
                 ).fold(kotlin.coroutines.EmptyCoroutineContext as kotlin.coroutines.CoroutineContext) { acc, el -> acc + el }
-                val invokeSec: suspend () -> File = {
+                val invokeSec: suspend (List<String>, List<ComicImageBinding>) -> File = { targetRefs, targetBindings ->
                     invokePanelGenerator(
-                        secInput, chapter.artStyle, refs, bindings, secTarget, firstBase.seed?.plus(17L),
+                        secInput, chapter.artStyle, targetRefs, targetBindings, secTarget, firstBase.seed?.plus(17L),
                         regionEdit = null, onGenerated = { generated ->
                             if (generated.canonicalFile != secTarget.canonicalFile) generated.copyTo(secTarget, overwrite = true)
                         }
                     )
                 }
-                remoteCall(
-                    projectId, chapter.id, "IMAGE", effectiveSecConfig?.modelName ?: "comic",
-                    secAmount, secInput.id, 1, effectiveSecConfig,
-                    action = "COMIC_COMPOSITE_SECONDARY",
-                    verifyTarget = { comicStore.verifyPanel(task, original) },
-                    panelModelOverride = secInput.modelOverride
-                ) {
-                    if (secRouteCtx === kotlin.coroutines.EmptyCoroutineContext) invokeSec() else withContext(secRouteCtx) { invokeSec() }
+                try {
+                    remoteCall(
+                        projectId, chapter.id, "IMAGE", effectiveSecConfig?.modelName ?: "comic",
+                        secAmount, secInput.id, 1, effectiveSecConfig,
+                        action = "COMIC_COMPOSITE_SECONDARY",
+                        verifyTarget = { comicStore.verifyPanel(task, original) },
+                        panelModelOverride = secInput.modelOverride,
+                        allowFallbackRoute = allowFallbackRoute
+                    ) {
+                        if (secRouteCtx === kotlin.coroutines.EmptyCoroutineContext) invokeSec(refs, bindings) else withContext(secRouteCtx) { invokeSec(refs, bindings) }
+                    }
+                } catch (secErr: Exception) {
+                    secErr.rethrowComicStop()
+                    val secRefused = secErr.isModerationRefusal()
+                    val secFallbackCfg = if (secRefused && !allowFallbackRoute && config != null) {
+                        budgetRepository?.resolveFallbackImageConfig(config)
+                    } else null
+                    if (secRefused && secFallbackCfg != null && effectiveSecConfig != null &&
+                        !secFallbackCfg.sameBillingRoute(effectiveSecConfig)
+                    ) {
+                        val fbSecAmount = budgetRepository?.estimateImageCallCostCny(secFallbackCfg)
+                            ?: fallbackImageCallCostCny(secFallbackCfg)
+                        val fbSecBindings = applyPipelineReferenceBudget(bindings, visual.bible, secFallbackCfg)
+                        val fbSecRefs = fbSecBindings.mapNotNull { it.path.trim().takeIf(String::isNotEmpty) }.distinct()
+                            .ifEmpty { refs.take(secFallbackCfg.effectiveReferenceLimit()) }
+                        val fbSecCtx: kotlin.coroutines.CoroutineContext = listOfNotNull(
+                            ComicImageRoute(secFallbackCfg),
+                            secDirectorNeg.takeIf { it.isNotBlank() }?.let { ComicDirectorNegativeElement(it) },
+                            safetyTierSec?.let { ComicCloudSafetyElement(it) }
+                        ).fold(kotlin.coroutines.EmptyCoroutineContext as kotlin.coroutines.CoroutineContext) { acc, el -> acc + el }
+                        remoteCall(
+                            projectId, chapter.id, "IMAGE", secFallbackCfg.modelName,
+                            fbSecAmount, secInput.id, 2, secFallbackCfg,
+                            action = "COMIC_COMPOSITE_SECONDARY",
+                            verifyTarget = { comicStore.verifyPanel(task, original) },
+                            panelModelOverride = "",
+                            allowFallbackRoute = true
+                        ) {
+                            withContext(fbSecCtx) { invokeSec(fbSecRefs, fbSecBindings) }
+                        }
+                    } else {
+                        throw secErr
+                    }
                 }
                 if (secTarget.isFile && ComicExporter.isDecodableImage(secTarget)) {
                     val harmonizedSec = if (visual.bible?.harmonizeSameSceneTone == true && firstBase.hasReadableImage()) {
@@ -2956,18 +3115,22 @@ class ComicGenerationPipeline(
             val ordered = panels.sortedBy { it.panelIndex }
             if (ordered.isEmpty()) return emptyList()
             val chains = mutableListOf<MutableList<ComicPanel>>()
+            val sceneChainByKey = mutableMapOf<String, MutableList<ComicPanel>>()
             ordered.forEach { panel ->
+                val sceneKey = panel.sceneName.trim().lowercase(Locale.ROOT)
                 val currentChain = chains.lastOrNull()
                 val prev = currentChain?.last()
-                val sameSceneToneLink = harmonizeSameSceneTone && prev != null &&
-                    prev.sceneName.isNotBlank() &&
-                    prev.sceneName.trim().equals(panel.sceneName.trim(), ignoreCase = true)
-                if (prev != null && (sameSceneToneLink ||
-                        com.huangguo.drama.comic.shouldCarryPreviousPanelReference(prev, panel))
-                ) {
-                    currentChain += panel
-                } else {
-                    chains += mutableListOf(panel)
+                val existingSceneChain = if (harmonizeSameSceneTone && sceneKey.isNotEmpty()) {
+                    sceneChainByKey[sceneKey]
+                } else null
+                val targetChain = when {
+                    existingSceneChain != null -> existingSceneChain
+                    prev != null && com.huangguo.drama.comic.shouldCarryPreviousPanelReference(prev, panel) -> currentChain
+                    else -> mutableListOf<ComicPanel>().also { chains += it }
+                }
+                targetChain += panel
+                if (harmonizeSameSceneTone && sceneKey.isNotEmpty() && sceneKey !in sceneChainByKey) {
+                    sceneChainByKey[sceneKey] = targetChain
                 }
             }
             return chains
@@ -3074,7 +3237,7 @@ class ComicGenerationPipeline(
             val base = if (config != null && config.providerType != ImageProviderType.LOCAL_KEYFRAME) {
                 minOf(bibleLimit, config.effectiveReferenceLimit())
             } else bibleLimit
-            return if (config != null) modelAwareReferenceLimit(base, config.modelName) else base
+            return if (config != null) modelAwareReferenceLimit(base, config.modelName, config.modelFamily) else base
         }
 
         private fun checkRemoteProvider(config: ImageModelConfig) {
@@ -3353,7 +3516,8 @@ class ComicGenerationPipeline(
                             characterWardrobeStates = panel.director?.characterWardrobeStates.orEmpty(),
                             bindings = order?.bindings.orEmpty(),
                             cloudSafetyTier = safetyTierEdit,
-                            compactPromptForNl = isNaturalLanguageCloudModel(effective.modelName),
+                            compactPromptForNl = isNaturalLanguageCloudModel(effective.modelName, effective.modelFamily),
+                            modelFamily = effective.modelFamily,
                             forceHeadOnlyRef = forceHeadEdit
                         )
                     } else null
@@ -3418,7 +3582,8 @@ class ComicGenerationPipeline(
                             characterWardrobeStates = promptPanel.director?.characterWardrobeStates.orEmpty(),
                             bindings = order?.bindings.orEmpty(),
                             cloudSafetyTier = safetyTier,
-                            compactPromptForNl = isNaturalLanguageCloudModel(effective.modelName),
+                            compactPromptForNl = isNaturalLanguageCloudModel(effective.modelName, effective.modelFamily),
+                            modelFamily = effective.modelFamily,
                             forceHeadOnlyRef = forceHead
                         )
                     } else null

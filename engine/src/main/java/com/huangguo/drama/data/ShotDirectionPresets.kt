@@ -346,8 +346,8 @@ object ShotDirectionAutoTagger {
         val isWebtoonProject = WEBTOON_STYLE_REGEX.containsMatchIn(projectVisualStyle) ||
             WEBTOON_STYLE_REGEX.containsMatchIn(text)
         val lightingPreset = when {
-            DARK_ROOM_REGEX.containsMatchIn(text) -> WebtoonLightingPreset.DARK_ROOM_RIM
             CURTAIN_LIGHT_REGEX.containsMatchIn(text) -> WebtoonLightingPreset.CURTAIN_BACKLIGHT
+            DARK_ROOM_REGEX.containsMatchIn(text) -> WebtoonLightingPreset.DARK_ROOM_RIM
             (shot.scale == ShotScale.CU || shot.scale == ShotScale.ECU) && FLUSHED_REGEX.containsMatchIn(text) ->
                 WebtoonLightingPreset.FLUSHED_CLOSEUP
             isWebtoonProject -> WebtoonLightingPreset.TOPTOON_SOFT_GLOW
@@ -1191,7 +1191,9 @@ object WebtoonRhythmAuditor {
             val curEye = (settingsByShotId[cur.id] ?: ShotImageSettings()).eyeLine
             val isHardFlip = (prevEye == WebtoonEyeLine.LOOKING_LEFT && curEye == WebtoonEyeLine.LOOKING_RIGHT) ||
                 (prevEye == WebtoonEyeLine.LOOKING_RIGHT && curEye == WebtoonEyeLine.LOOKING_LEFT)
-            if (isHardFlip && prev.characterIds.isNotEmpty() && prev.characterIds == cur.characterIds) {
+            val prevCharSet = prev.characterIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val curCharSet = cur.characterIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            if (isHardFlip && prevCharSet.isNotEmpty() && prevCharSet == curCharSet) {
                 issues += WebtoonRhythmIssue(
                     kind = WebtoonRhythmIssueKind.EYELINE_JUMP,
                     startShotIndex = prev.shotIndex,

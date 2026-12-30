@@ -79,7 +79,7 @@ internal fun ComicWorksChapterCard(
             contentAlignment = Alignment.Center
         ) {
             if (snapshot.thumbnailPath.isNotBlank()) {
-                AsyncImage(
+                ComicAsyncImage(
                     model = resolveComicImageModel(snapshot.thumbnailPath),
                     contentDescription = chapter.title,
                     contentScale = ContentScale.Crop,

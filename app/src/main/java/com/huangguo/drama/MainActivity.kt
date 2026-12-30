@@ -55,6 +55,8 @@ class MainActivity : ComponentActivity() {
     private var receivingExternalUri: Uri? = null
     private var receiveImportJob: Job? = null
     private var receiveImportGeneration = 0L
+    private var sharedTextJob: Job? = null
+    private var sharedTextGeneration = 0L
     private val sharedTextStore by lazy { PendingSharedTextStore(cacheDir) }
 
     private val notificationPermissionLauncher =
@@ -82,12 +84,13 @@ class MainActivity : ComponentActivity() {
         pendingSharedTextKey = restoredSharedTextKey
         val fallbackSharedText = if (savedInstanceState?.getBoolean("pending_shared_text") == true) sharedText(intent) else null
         if (!restoredSharedTextKey.isNullOrBlank()) {
-            val restoreGeneration = receiveImportGeneration
-            lifecycleScope.launch {
+            val restoreGeneration = ++sharedTextGeneration
+            sharedTextJob?.cancel()
+            sharedTextJob = lifecycleScope.launch {
                 val restored = withContext(Dispatchers.IO) {
                     runCatching { sharedTextStore.restore(restoredSharedTextKey) }.getOrNull()
                 }
-                if (receiveImportGeneration == restoreGeneration && pendingSharedTextKey == restoredSharedTextKey && pendingSharedText == null) {
+                if (sharedTextGeneration == restoreGeneration && pendingSharedTextKey == restoredSharedTextKey && pendingSharedText == null) {
                     pendingSharedText = restored ?: fallbackSharedText
                 }
             }
@@ -117,6 +120,9 @@ class MainActivity : ComponentActivity() {
                     pendingSharedText = pendingSharedText,
                     onSharedTextConsumed = {
                         if (pendingSharedText == it) {
+                            sharedTextGeneration++
+                            sharedTextJob?.cancel()
+                            sharedTextJob = null
                             val keyToRemove = pendingSharedTextKey
                             pendingSharedText = null
                             pendingSharedTextKey = null
@@ -176,7 +182,7 @@ class MainActivity : ComponentActivity() {
                 runCatchingCancellable { retainExternalImportUri(this@MainActivity, uri) }
                     .onSuccess {
                         if (receiveImportGeneration == generation) {
-                            if (pendingExternalUri == null) pendingExternalUri = it else if (pendingExternalQueue.size < 50) pendingExternalQueue.addLast(it)
+                            if (pendingExternalUri == null && pendingSharedText == null) pendingExternalUri = it else if (pendingExternalQueue.size < 50) pendingExternalQueue.addLast(it)
                             else { discardPendingExternalDocument(this@MainActivity, it); Toast.makeText(this@MainActivity, "待审阅文件已达 50 个上限", Toast.LENGTH_LONG).show() }
                         } else discardPendingExternalDocument(this@MainActivity, it)
                     }
@@ -203,6 +209,9 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this, externalImportHint(intent), Toast.LENGTH_LONG).show()
                 return
             }
+            sharedTextGeneration++
+            sharedTextJob?.cancel()
+            sharedTextJob = null
             val oldKeyToRemove = pendingSharedTextKey
             pendingSharedTextKey = null
             pendingSharedText = null
@@ -218,7 +227,7 @@ class MainActivity : ComponentActivity() {
                     try {
                         val retained = retainExternalImportUri(this@MainActivity, uri)
                         if (generation != receiveImportGeneration) { discardPendingExternalDocument(this@MainActivity, retained); break }
-                        if (pendingExternalUri == null) pendingExternalUri = retained else if (pendingExternalQueue.size < 50) pendingExternalQueue.addLast(retained)
+                        if (pendingExternalUri == null && pendingSharedText == null) pendingExternalUri = retained else if (pendingExternalQueue.size < 50) pendingExternalQueue.addLast(retained)
                         else { discardPendingExternalDocument(this@MainActivity, retained); Toast.makeText(this@MainActivity, "待审阅文件已达 50 个上限", Toast.LENGTH_LONG).show(); break }
                         retainedAny = true
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
@@ -236,11 +245,10 @@ class MainActivity : ComponentActivity() {
         val uri = extractExternalImportUri(intent)
         val text = if (uri == null) sharedText(intent) else null
         if (text != null) {
-            val generation = ++receiveImportGeneration
-            receiveImportJob?.cancel()
-            receivingExternalUri = null
+            val generation = ++sharedTextGeneration
+            sharedTextJob?.cancel()
             val oldKey = pendingSharedTextKey
-            receiveImportJob = lifecycleScope.launch {
+            sharedTextJob = lifecycleScope.launch {
                 val savedKey = try {
                     withContext(Dispatchers.IO) {
                         val key = sharedTextStore.save(text)
@@ -250,12 +258,12 @@ class MainActivity : ComponentActivity() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (error: Exception) {
-                    if (generation == receiveImportGeneration) {
+                    if (generation == sharedTextGeneration) {
                         Toast.makeText(this@MainActivity, error.message ?: "分享文本保存失败，请重试", Toast.LENGTH_LONG).show()
                     }
                     return@launch
                 }
-                if (generation != receiveImportGeneration) {
+                if (generation != sharedTextGeneration) {
                     withContext(Dispatchers.IO) { runCatching { sharedTextStore.remove(savedKey) } }
                     return@launch
                 }
@@ -263,8 +271,14 @@ class MainActivity : ComponentActivity() {
                 pendingExternalUri?.let { pendingExternalQueue.addFirst(it) }
                 pendingExternalUri = null
                 pendingSharedText = text
+                markExternalImportIntentConsumed(intent)
+                setIntent(intent)
             }
+            return
         } else if (uri != null) {
+            sharedTextGeneration++
+            sharedTextJob?.cancel()
+            sharedTextJob = null
             val oldKeyToRemove = pendingSharedTextKey
             pendingSharedTextKey = null
             pendingSharedText = null

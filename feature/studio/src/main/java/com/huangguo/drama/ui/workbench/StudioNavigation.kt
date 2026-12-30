@@ -220,29 +220,31 @@ internal fun ProjectStudioTopChrome(
         }
     }
 
+    val safeSelectedTab = if (tabs.isEmpty()) 0 else selectedTab.coerceIn(0, tabs.lastIndex)
     TabRow(
-        selectedTabIndex = selectedTab,
+        selectedTabIndex = safeSelectedTab,
         containerColor = HuangguoColors.SurfaceDark,
         contentColor = HuangguoColors.MangoGold,
         indicator = { positions ->
-            if (selectedTab < positions.size) {
+            if (safeSelectedTab in positions.indices) {
                 TabRowDefaults.SecondaryIndicator(
-                    modifier = Modifier.tabIndicatorOffset(positions[selectedTab]),
+                    modifier = Modifier.tabIndicatorOffset(positions[safeSelectedTab]),
                     color = HuangguoColors.MangoGold
                 )
             }
         }
     ) {
         tabs.forEachIndexed { idx, label ->
+            val isSelected = safeSelectedTab == idx
             Tab(
-                selected = selectedTab == idx,
+                selected = isSelected,
                 onClick = { onSelectTab(idx) },
                 text = {
                     Text(
                         text = label,
                         fontSize = 13.sp,
-                        fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Normal,
-                        color = if (selectedTab == idx) HuangguoColors.MangoGold else HuangguoColors.TextSecondary
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isSelected) HuangguoColors.MangoGold else HuangguoColors.TextSecondary
                     )
                 }
             )

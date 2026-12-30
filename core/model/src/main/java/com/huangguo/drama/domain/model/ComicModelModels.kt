@@ -40,6 +40,20 @@ enum class ImageProviderType(
         get() = this != LOCAL_KEYFRAME && this != COMFYUI
 }
 
+/**
+ * 显式指定底层生图模型协议族，用于中转站使用路由别名（如 group/t、group/2）时
+ * 绕过模型 ID 关键字正则，强制走对应的提示词预算、去写实/去负向策略与请求体协议。
+ */
+@Serializable
+enum class ImageModelFamily(
+    val label: String,
+    val hint: String
+) {
+    AUTO("自动识别", "按模型 ID 关键字自动匹配"),
+    GPT_IMAGE_26_SUNBURST("GPT Image 2.6 Sunburst", "强制按 Sunburst 协议：1600 字符预算、保留半写实厚涂、支持蒙版与 input_fidelity"),
+    AGNES_IMAGE_25_FLASH("Agnes Image 2.5 Flash", "强制按 Agnes 2.5 Flash 协议：size 档位 + ratio、去写实偏置、前置画风、剥离 Story Bible 与负面词")
+}
+
 /** Profiles set the idle limit. Each transport has its own total deadline. */
 object ModelTimeout {
     const val DEFAULT_SECONDS = 300
@@ -79,11 +93,44 @@ data class ImageModelConfig(
     /** Optional OpenAI-compatible output format (e.g. "png", "jpeg", "webp"); omitted when blank. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val outputFormat: String = "",
     /** Optional /images/edits input fidelity (e.g. "high", "low" for gpt-image-*); omitted when blank. */
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val inputFidelity: String = ""
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val inputFidelity: String = "",
+    /** Explicit underlying model family override for relay aliases (e.g. group/t, group/2). */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val modelFamily: ImageModelFamily = ImageModelFamily.AUTO
 ) {
     fun usesMagpie(): Boolean = providerType == ImageProviderType.OPENAI_COMPAT && magpieMode
 
-    fun gptImageGeneration(): String? = GPT_IMAGE.find(modelName.trim())?.groupValues?.get(1)
+    fun gptImageGeneration(): String? = when (modelFamily) {
+        ImageModelFamily.GPT_IMAGE_26_SUNBURST -> "2"
+        ImageModelFamily.AGNES_IMAGE_25_FLASH -> null
+        ImageModelFamily.AUTO -> GPT_IMAGE.find(modelName.trim())?.groupValues?.get(1)
+    }
+
+    fun isAgnesImage(): Boolean = when (modelFamily) {
+        ImageModelFamily.AGNES_IMAGE_25_FLASH -> true
+        ImageModelFamily.GPT_IMAGE_26_SUNBURST -> false
+        ImageModelFamily.AUTO -> {
+            val m = modelName.trim().lowercase()
+            m.contains("agnes-image") || m.startsWith("agnes-") || m.contains("/agnes-")
+        }
+    }
+
+    fun isAgnes25Flash(): Boolean = when (modelFamily) {
+        ImageModelFamily.AGNES_IMAGE_25_FLASH -> true
+        ImageModelFamily.GPT_IMAGE_26_SUNBURST -> false
+        ImageModelFamily.AUTO -> {
+            val m = modelName.trim().lowercase().replace('.', '-')
+            isAgnesImage() && (m.contains("2-5") || m.contains("2-1"))
+        }
+    }
+
+    fun supportsAgnesRatioParam(): Boolean = when (modelFamily) {
+        ImageModelFamily.AGNES_IMAGE_25_FLASH -> true
+        ImageModelFamily.GPT_IMAGE_26_SUNBURST -> false
+        ImageModelFamily.AUTO -> {
+            val m = modelName.trim().lowercase().replace('.', '-')
+            isAgnesImage() && m.contains("2-5")
+        }
+    }
 
     fun usesReferenceMask(): Boolean = usesMagpie() && gptImageGeneration() == null
 
@@ -134,7 +181,8 @@ data class ImageModelConfig(
             maxReferenceImages == other.maxReferenceImages &&
             quality == other.quality &&
             outputFormat == other.outputFormat &&
-            inputFidelity == other.inputFidelity
+            inputFidelity == other.inputFidelity &&
+            modelFamily == other.modelFamily
 
     companion object {
         private val GPT_IMAGE = Regex("""(?:^|[/:])gpt-image-(\d+)(?:[-./:]|$)""", RegexOption.IGNORE_CASE)

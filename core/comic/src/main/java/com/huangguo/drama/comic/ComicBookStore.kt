@@ -3818,28 +3818,28 @@ class ComicBookStore(
         require(fontScale.isFinite()) { "字号无效" }
         val clampedScale = fontScale.coerceIn(0.6f, 1.8f)
         val updatedPanels = existing.panels.map { panel ->
-            panel.copy(
-                bubbles = panel.bubbles.map { bubble ->
-                    if (onlySameType != null && bubble.type != onlySameType) bubble else {
-                        val nextZone = placementZone ?: bubble.placementZone
-                        val syncedAnchor = when {
-                            placementZone == null || placementZone == bubble.placementZone -> bubble.anchor
-                            placementZone == ComicBubblePlacementZone.GUTTER_ABOVE -> ComicBubbleAnchor.GUTTER_TOP
-                            placementZone == ComicBubblePlacementZone.GUTTER_BELOW -> ComicBubbleAnchor.GUTTER_BOTTOM
-                            else -> bubble.anchor
-                        }
-                        bubble.copy(
-                            fontScale = clampedScale,
-                            verticalTextOverride = verticalTextOverride,
-                            caption = if (updateCaption) caption else bubble.caption,
-                            captionStyle = if (updateCaptionStyle) captionStyle else bubble.captionStyle,
-                            sfxStyle = if (updateSfxStyle) sfxStyle else bubble.sfxStyle,
-                            placementZone = nextZone,
-                            anchor = syncedAnchor
-                        )
+            val nextBubbles = panel.bubbles.map { bubble ->
+                if (onlySameType != null && bubble.type != onlySameType) bubble else {
+                    val nextZone = placementZone ?: bubble.placementZone
+                    val syncedAnchor = when {
+                        placementZone == null || placementZone == bubble.placementZone -> bubble.anchor
+                        placementZone == ComicBubblePlacementZone.GUTTER_ABOVE -> ComicBubbleAnchor.GUTTER_TOP
+                        placementZone == ComicBubblePlacementZone.GUTTER_BELOW -> ComicBubbleAnchor.GUTTER_BOTTOM
+                        bubble.anchor == ComicBubbleAnchor.GUTTER_TOP || bubble.anchor == ComicBubbleAnchor.GUTTER_BOTTOM -> ComicBubbleAnchor.TOP_LEFT
+                        else -> bubble.anchor
                     }
+                    bubble.copy(
+                        fontScale = clampedScale,
+                        verticalTextOverride = verticalTextOverride,
+                        caption = if (updateCaption) caption else bubble.caption,
+                        captionStyle = if (updateCaptionStyle) captionStyle else bubble.captionStyle,
+                        sfxStyle = if (updateSfxStyle) sfxStyle else bubble.sfxStyle,
+                        placementZone = nextZone,
+                        anchor = syncedAnchor
+                    )
                 }
-            )
+            }
+            if (nextBubbles == panel.bubbles) panel else panel.copy(bubbles = nextBubbles, renderedPath = "")
         }
         if (updatedPanels == existing.panels) return@withLock existing
         val updated = existing.copy(

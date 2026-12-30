@@ -210,6 +210,7 @@ private fun ProviderConnectionCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Provider Header
+            val keyReady = !group.requiresApiKey || group.hasStoredKey
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -219,7 +220,7 @@ private fun ProviderConnectionCard(
                         .size(8.dp)
                         .clip(CircleShape)
                         .background(
-                            if (group.hasStoredKey) HuangguoColors.EmeraldDone else HuangguoColors.WarningInk
+                            if (keyReady) HuangguoColors.EmeraldDone else HuangguoColors.WarningInk
                         )
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -241,7 +242,6 @@ private fun ProviderConnectionCard(
                         )
                     }
                 }
-                val keyReady = !group.requiresApiKey || group.hasStoredKey
                 Text(
                     text = when {
                         group.providerKind == AgentProviderKind.COMFYUI && group.hasStoredKey -> "Token 已配置"
