@@ -1818,7 +1818,7 @@ class NovelAgentCore(
         const val SKIPPED_CIRCUIT_BREAKER_JSON = """{"skipped":true,"reason":"circuit_breaker"}"""
         const val SKIPPED_APPROVAL_SUPERSEDED_JSON = """{"skipped":true,"reason":"approval_superseded_by_user_message"}"""
         const val UNLIMITED_TOOL_ITERATIONS = 0
-        const val DEFAULT_MAX_TOOL_ITERATIONS = 40
+        const val DEFAULT_MAX_TOOL_ITERATIONS = 48
         const val DEFAULT_AUTO_COMPACT_THRESHOLD_CHARS = 120_000
         private const val MAX_RECENT_TOOL_SIGNATURES = 8
 

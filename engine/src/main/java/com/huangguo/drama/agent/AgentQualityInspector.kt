@@ -109,7 +109,9 @@ object AgentQualityInspector {
             .filter { it.isNotEmpty() }
             .toSet()
 
-        val allSlots = AgentModelSlot.entries
+        val allSlots = AgentModelSlot.entries.filterNot {
+            it == AgentModelSlot.IMAGE_FALLBACK && registry.profileFor(it) == null
+        }
         var readySlotCount = 0
 
         for (slot in allSlots) {

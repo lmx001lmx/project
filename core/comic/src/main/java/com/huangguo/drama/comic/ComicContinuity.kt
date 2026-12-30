@@ -144,9 +144,7 @@ object ComicContinuity {
         .firstOrNull()
 
     private fun usableTail(chapter: ComicChapter): ComicPanel? =
-        chapter.panels
-            .sortedByDescending { it.panelIndex }
-            .firstOrNull { !it.needsRedraw && it.isUsable() }
+        chapter.panels.maxByOrNull { it.panelIndex }?.takeIf { !it.needsRedraw && it.isUsable() }
 
     fun resolveAnchorImagePath(previousChapter: ComicChapter?): String {
         val prev = previousChapter ?: return ""
@@ -159,8 +157,9 @@ object ComicContinuity {
     fun currentSnapshot(chapter: ComicChapter?): ComicChapterEndSnapshot? {
         val snapshot = chapter?.endSnapshot ?: return null
         if (snapshot.manuallyEdited) return snapshot
-        val tail = usableTail(chapter) ?: return null
-        return snapshot.takeIf { it.anchorPanelId == tail.id && it.anchorImagePath == tail.imagePath }
+        val tail = chapter.panels.maxByOrNull { it.panelIndex } ?: return null
+        return snapshot.takeIf { it.anchorPanelId == tail.id && it.anchorImagePath == tail.imagePath &&
+            !tail.needsRedraw && tail.isUsable() }
     }
 
     /** Extract a deterministic end-of-chapter snapshot without overwriting user-edited snapshots. */

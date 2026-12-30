@@ -139,8 +139,8 @@ class AgnesAndSunburstAdaptationTest {
         assertTrue(isModerationRefusalMessage("content_policy_violation: blocked"))
         assertTrue(isModerationRefusalMessage("触发安全策略审核拦截"))
         assertFalse(isModerationRefusalMessage("socket timeout"))
-        assertTrue(AdapterException("blocked", httpCode = 451).isModerationRefusal())
-        assertFalse(AdapterException("rate limit", httpCode = 429).isModerationRefusal())
+        assertTrue(AdapterException(httpCode = 451, message = "blocked").isModerationRefusal())
+        assertFalse(AdapterException(httpCode = 429, message = "rate limit").isModerationRefusal())
     }
 
     @Test
@@ -203,24 +203,25 @@ class AgnesAndSunburstAdaptationTest {
             currentShot = shotA,
             nextShot = null,
             poseTemplateTag = "wall_pin",
-            cameraAngle = com.huangguo.drama.domain.model.ShotCameraAngle.LOW_ANGLE,
-            lightingPreset = com.huangguo.drama.domain.model.WebtoonLightingPreset.MOONLIGHT_RIM
+            cameraAngle = com.huangguo.drama.data.ShotCameraAngle.LOW_ANGLE,
+            lightingPreset = com.huangguo.drama.data.WebtoonLightingPreset.MOONLIGHT_RIM
         )
         val cleared = SingleShotAiRewriter.parseRewriteResponse(
-            raw = """{"visualPrompt":"新画面","dialogue":"台词","rationale":"ok","pose_template_tag":"","camera_angle":"HIGH_ANGLE","lighting_preset":"WARM_SUNSET"}""",
+            rawContent = """{"visualPrompt":"新画面","dialogue":"台词","rationale":"ok","pose_template_tag":"","camera_angle":"HIGH_ANGLE","lighting_preset":"WARM_SUNSET"}""",
+            fallbackShot = shotA,
             fallbackContext = ctx
         ).getOrThrow()
         assertEquals("", cleared.poseTemplateTag)
-        assertEquals(com.huangguo.drama.domain.model.ShotCameraAngle.HIGH_ANGLE, cleared.cameraAngle)
-        assertEquals(com.huangguo.drama.domain.model.WebtoonLightingPreset.WARM_SUNSET, cleared.lightingPreset)
+        assertEquals(com.huangguo.drama.data.ShotCameraAngle.HIGH_ANGLE, cleared.cameraAngle)
+        assertEquals(com.huangguo.drama.data.WebtoonLightingPreset.WARM_SUNSET, cleared.lightingPreset)
 
         // 3. ComicQualityGate.evaluateLocalStyleIssues flags severe aspect-ratio drift (e.g. 1:1 output for 9:16 strip)
-        val tallPanel = com.huangguo.drama.domain.model.ComicPanel(
+        val tallPanel = com.huangguo.drama.comic.ComicPanel(
             id = "p_tall",
             panelIndex = 0,
-            aspect = com.huangguo.drama.domain.model.ComicAspectRatio.VERTICAL_STRIP_9_16
+            aspect = com.huangguo.drama.comic.ComicPanelAspect.TALL_9_16
         )
-        val squareMetrics = com.huangguo.drama.domain.model.ComicLocalStyleMetrics(
+        val squareMetrics = com.huangguo.drama.comic.ComicLocalStyleMetrics(
             sampleWidth = 256,
             sampleHeight = 256,
             meanLuma = 140f,
@@ -234,7 +235,7 @@ class AgnesAndSunburstAdaptationTest {
         )
         val aspectIssues = com.huangguo.drama.comic.ComicQualityGate.evaluateLocalStyleIssues(
             panel = tallPanel,
-            artStyle = com.huangguo.drama.domain.model.ComicArtStyle.FULL_COLOR_ANIME,
+            artStyle = com.huangguo.drama.comic.ComicArtStyle.FULL_COLOR_ANIME,
             metrics = squareMetrics
         )
         assertTrue("应检出 1:1 对 9:16 纵横比偏差: $aspectIssues", aspectIssues.any { it.contains("纵横比偏差过大") })
@@ -265,9 +266,9 @@ class AgnesAndSunburstAdaptationTest {
         assertTrue(com.huangguo.drama.agent.NovelAgentCore.DEFAULT_AUTO_COMPACT_THRESHOLD_CHARS >= 60_000)
 
         // 3. ComicGenerationPipeline.buildDependencyChains groups non-adjacent same-scene panels when tone harmonization is enabled
-        val p0 = com.huangguo.drama.domain.model.ComicPanel(id = "p0", panelIndex = 0, sceneName = "Café")
-        val p1 = com.huangguo.drama.domain.model.ComicPanel(id = "p1", panelIndex = 1, sceneName = "Street")
-        val p2 = com.huangguo.drama.domain.model.ComicPanel(id = "p2", panelIndex = 2, sceneName = "café")
+        val p0 = com.huangguo.drama.comic.ComicPanel(id = "p0", panelIndex = 0, sceneName = "Café")
+        val p1 = com.huangguo.drama.comic.ComicPanel(id = "p1", panelIndex = 1, sceneName = "Street")
+        val p2 = com.huangguo.drama.comic.ComicPanel(id = "p2", panelIndex = 2, sceneName = "café")
         val chains = com.huangguo.drama.comic.ComicGenerationPipeline.buildDependencyChains(
             listOf(p0, p1, p2),
             harmonizeSameSceneTone = true
