@@ -105,9 +105,15 @@ object ComicToneHarmonizer {
             val r = (px ushr 16) and 0xFF
             val g = (px ushr 8) and 0xFF
             val b = px and 0xFF
-            val nr = ((r - tgt.meanR) * gR + tgt.meanR + sR).roundToInt().coerceIn(0, 255)
-            val ng = ((g - tgt.meanG) * gG + tgt.meanG + sG).roundToInt().coerceIn(0, 255)
-            val nb = ((b - tgt.meanB) * gB + tgt.meanB + sB).roundToInt().coerceIn(0, 255)
+            // 肤色保护阻尼：与文件路径一致，暖肤色像素减弱 65% 全局迁移避免人脸偏色。
+            val isWarmSkin = r >= 115 && r > g && g >= b && (r - b) in 18..140
+            val pScale = if (isWarmSkin) 0.35f else 1.0f
+            val tr = (r - tgt.meanR) * gR + tgt.meanR + sR
+            val tg = (g - tgt.meanG) * gG + tgt.meanG + sG
+            val tb = (b - tgt.meanB) * gB + tgt.meanB + sB
+            val nr = (r + (tr - r) * pScale).roundToInt().coerceIn(0, 255)
+            val ng = (g + (tg - g) * pScale).roundToInt().coerceIn(0, 255)
+            val nb = (b + (tb - b) * pScale).roundToInt().coerceIn(0, 255)
             targetPixels[i] = a or (nr shl 16) or (ng shl 8) or nb
         }
         return true

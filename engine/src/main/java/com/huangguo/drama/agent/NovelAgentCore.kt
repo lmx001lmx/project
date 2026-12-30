@@ -860,6 +860,7 @@ class NovelAgentCore(
                                     state.copy(spentCny = (state.spentCny + estimate).coerceAtMost(Double.MAX_VALUE))
                                 }
                             }
+                            consecutiveFailures = 0
 
                             currentCoroutineContext().ensureActive()
                             if (!isGenerationActive(runGen)) return@launch

@@ -77,9 +77,10 @@ object NovelChapterParser {
         RegexOption.IGNORE_CASE
     )
 
-    // Matches Korean webnovel/webtoon chapter headings: "제1화", "1화", "[1화]", "【제1화】", "프롤로그", "에필로그", "외전"
+    // Matches Korean webnovel/webtoon chapter headings with balanced brackets: "제1화", "1화", "1장", "1부", "[1화]", "【제1화】", "[프롤로그]", "【외전 1】"
+    private val KO_CHAPTER_BODY = """(?:제\s*\d+\s*[화장회부편]|\d+\s*[화장부]|프롤로그|에필로그|외전\s*\d*|후기)"""
     private val KO_CHAPTER_REGEX = Regex(
-        """^(?:[\[【(]?\s*(?:제\s*\d+\s*[화장회부편]|\d+\s*화)\s*[\]】)]?|프롤로그|에필로그|외전\s*\d*|후기)(?:$|[\s:：·\-—.．].*)$"""
+        """^(?:$KO_CHAPTER_BODY|\[$KO_CHAPTER_BODY\]|【$KO_CHAPTER_BODY】|\($KO_CHAPTER_BODY\))(?:$|[\s:：·\-—.．].*)$"""
     )
 
     private val BOOK_TITLE_BRACKET_REGEX = Regex("""^《([^《》]{1,40})》$""")

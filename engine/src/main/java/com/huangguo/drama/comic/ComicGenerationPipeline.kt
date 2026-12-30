@@ -1460,7 +1460,13 @@ class ComicGenerationPipeline(
                             val visual = bible.referencesFor(liveChapter, seededPending, previousChapter)
                             val rawBindings = visual.bindings + resolveReferenceBindings(seededPending, portraits, scenes,
                                 visual.bible, chapter.selectedCharacterNames, referenceContext)
-                            val bindings = applyPipelineReferenceBudget(rawBindings, bible, config)
+                            val effectivePanelConfig = config?.let { base ->
+                                val ov = seededPending.modelOverride.trim()
+                                if (ov.isNotEmpty() && base.providerType == ImageProviderType.OPENAI_COMPAT) {
+                                    base.copy(modelName = ov)
+                                } else base
+                            }
+                            val bindings = applyPipelineReferenceBudget(rawBindings, bible, effectivePanelConfig)
                             val references = bindings.map { it.path }
                             // 非直传路径（图床 URL）同样在半褪/全褪镜头预先裁切角色纯头部肖像再上传，防止全身穿衣照压过提示词。
                             val headCropTemps = mutableListOf<File>()
@@ -1642,6 +1648,7 @@ class ComicGenerationPipeline(
                     referenceRequestKey(referenceDigests, bindings, effectiveConfig),
                     effectiveConfig?.providerType?.id, effectiveConfig?.modelName, effectiveConfig?.baseUrl, effectiveConfig?.size,
                     effectiveConfig?.quality.orEmpty(), effectiveConfig?.outputFormat.orEmpty(), effectiveConfig?.inputFidelity.orEmpty(),
+                    forceHeadOnlyRef.toString(),
                     activeRegionEdit?.instruction, activeRegionEdit?.regionSummary,
                     activeRegionEdit?.maskFile?.let { ComicPublishManifest.sha256Hex(it) })
             }

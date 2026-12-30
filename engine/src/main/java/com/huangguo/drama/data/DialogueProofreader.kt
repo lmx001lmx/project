@@ -202,13 +202,21 @@ object DialogueProofreader {
         val honorificByPair = priorCarryover?.honorificByPair?.toMutableMap() ?: mutableMapOf()
         val addressTierByPair = mutableMapOf<String, String>() // "FORMAL:<term>" or "INTIMATE:<term>"
         val sawIntimateByPair = priorCarryover?.intimatePairs?.toMutableSet() ?: mutableSetOf()
-        val carriedTraces = priorCarryover?.physicalTraces.orEmpty()
+        val carriedTracesByChar: Map<String, Set<String>> =
+            if (priorCarryover?.physicalTracesByCharacter?.isNotEmpty() == true) {
+                priorCarryover.physicalTracesByCharacter
+            } else if (priorCarryover?.physicalTraces?.isNotEmpty() == true) {
+                mapOf("__GLOBAL__" to priorCarryover.physicalTraces)
+            } else emptyMap()
         val orderedShots = shots.sortedBy { it.shotIndex }
-        var checkedCrossEpTraces = false
+        val checkedTraceSubjects = mutableSetOf<String>()
         val chapterTextJoined = orderedShots.joinToString(" ") { "${it.visualPrompt} ${it.dialogue} ${it.narration}" }
-        val traceResetInChapter = TRACE_RESET_CUE_REGEX.containsMatchIn(
-            orderedShots.take(4).joinToString(" ") { "${it.visualPrompt} ${it.dialogue} ${it.narration}" }
-        )
+        val openingResetText = orderedShots.take(4).joinToString(" ") { "${it.visualPrompt} ${it.dialogue} ${it.narration}" }
+        val globalTimeResetInOpening = Regex("""次日|第二天|几天后|数日后|清晨|翌日""").containsMatchIn(openingResetText)
+        val resetCharIdsInOpening = orderedShots.take(4)
+            .filter { it.characterIds.size == 1 && TRACE_RESET_CUE_REGEX.containsMatchIn("${it.visualPrompt} ${it.dialogue} ${it.narration}") }
+            .map { it.characterIds.single() }
+            .toSet()
 
         for (shot in orderedShots) {
             val rawDialogue = shot.dialogue.trim()
@@ -398,21 +406,25 @@ object DialogueProofreader {
                     )
                 }
 
-                if (!checkedCrossEpTraces && carriedTraces.isNotEmpty() && !traceResetInChapter) {
-                    checkedCrossEpTraces = true
-                    val missing = carriedTraces.filterNot { chapterTextJoined.contains(it) }
-                    if (missing.isNotEmpty()) {
-                        issues += DialogueLintIssue(
-                            episodeId = episode.id,
-                            episodeNumber = episode.episodeNumber,
-                            shotIndex = shot.shotIndex,
-                            speakerId = speakerId,
-                            speakerName = speakerName,
-                            dialogueLine = speechText,
-                            kind = "PHYSICAL_TRACE_LOST",
-                            message = "上一话末尾保留的物理痕迹（${missing.joinToString("、")}）在本话未承接，且未见吹干/换衣/转场线索",
-                            severity = DialogueLintSeverity.WARNING
-                        )
+                if (carriedTracesByChar.isNotEmpty() && !globalTimeResetInOpening) {
+                    val subjectKey = if (speakerId.isNotEmpty() && speakerId in carriedTracesByChar) speakerId else "__GLOBAL__"
+                    if (subjectKey !in resetCharIdsInOpening && checkedTraceSubjects.add(subjectKey)) {
+                        val subjectTraces = carriedTracesByChar[subjectKey].orEmpty()
+                        val missing = subjectTraces.filterNot { chapterTextJoined.contains(it) }
+                        if (missing.isNotEmpty()) {
+                            val ownerLabel = if (subjectKey == "__GLOBAL__") "上一话末尾" else "「${charById[subjectKey]?.name ?: subjectKey}」上一话"
+                            issues += DialogueLintIssue(
+                                episodeId = episode.id,
+                                episodeNumber = episode.episodeNumber,
+                                shotIndex = shot.shotIndex,
+                                speakerId = speakerId,
+                                speakerName = speakerName,
+                                dialogueLine = speechText,
+                                kind = "PHYSICAL_TRACE_LOST",
+                                message = "${ownerLabel}保留的物理痕迹（${missing.joinToString("、")}）在本话未承接，且未见吹干/换衣/转场线索",
+                                severity = DialogueLintSeverity.WARNING
+                            )
+                        }
                     }
                 }
 
@@ -455,10 +467,10 @@ object DialogueProofreader {
             val subjectKey = if (shot.characterIds.size == 1) shot.characterIds.single() else "__GLOBAL__"
             if (TRACE_RESET_CUE_REGEX.containsMatchIn(combined)) {
                 val isGlobalReset = Regex("""次日|第二天|几天后|数日后|清晨|翌日""").containsMatchIn(combined)
-                if (isGlobalReset || subjectKey == "__GLOBAL__") {
-                    tracesBySubject.clear()
-                } else {
-                    tracesBySubject.remove(subjectKey)
+                when {
+                    isGlobalReset -> tracesBySubject.clear()
+                    subjectKey == "__GLOBAL__" -> tracesBySubject.remove("__GLOBAL__")
+                    else -> tracesBySubject.remove(subjectKey)
                 }
             }
             for (term in PHYSICAL_TRACE_TERMS) {

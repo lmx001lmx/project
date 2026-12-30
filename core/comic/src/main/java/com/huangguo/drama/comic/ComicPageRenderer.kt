@@ -475,6 +475,10 @@ object ComicLayoutEngine {
                     cut--
                 }
                 if (cut == i || cut <= chunkStart) {
+                    if ((i - 1) in protectedBreakAfter) {
+                        java.util.logging.Logger.getLogger("ComicPageRenderer")
+                            .warning("条漫限高 $maxChunkHeightPx px 内均为跨格气泡保护区，被迫在格 #${i} 处切分")
+                    }
                     chunks += chunkStart until i
                     chunkStart = i
                     chunkHeight = h
@@ -1420,7 +1424,12 @@ class ComicPageRenderer {
             orderedPanels.any {
                 (it.gutterTransition != null && it.gutterTransition != WebtoonGutterTransition.DEFAULT) ||
                     kotlin.math.abs(it.gutterHeightMultiplier - 1.0f) > 0.01f ||
-                    it.bubbles.any { b -> b.placementZone == ComicBubblePlacementZone.GUTTER_ABOVE || b.placementZone == ComicBubblePlacementZone.GUTTER_BELOW }
+                    it.bubbles.any { b ->
+                        b.placementZone == ComicBubblePlacementZone.GUTTER_ABOVE ||
+                            b.placementZone == ComicBubblePlacementZone.GUTTER_BELOW ||
+                            b.placementZone == ComicBubblePlacementZone.STRADDLE_TOP ||
+                            b.placementZone == ComicBubblePlacementZone.STRADDLE_BOTTOM
+                    }
             }
         val gutterBands = orderedPanels.mapIndexed { idx, panel ->
             val nextTransition = orderedPanels.getOrNull(idx + 1)?.let { next -> panelTransitions[next.panelIndex] }

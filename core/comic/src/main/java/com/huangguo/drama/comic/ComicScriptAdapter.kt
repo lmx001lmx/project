@@ -530,6 +530,9 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
 
         val pages = autoAssignPages(rawPanels, format)
         val panels = syncPanelPageIndices(rawPanels, pages)
+        val hookEnding = if (!illustration && lastBeat >= 0) {
+            segments[lastBeat].replace(Regex("""\s+"""), " ").trim().take(60)
+        } else ""
         return ComicChapter(
             id = chapterId,
             projectId = projectId,
@@ -539,7 +542,8 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
             readingDirection = readingDirection,
             artStyle = artStyle,
             panels = panels,
-            pages = pages
+            pages = pages,
+            hookEnding = hookEnding
         )
     }
 

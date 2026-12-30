@@ -196,7 +196,7 @@ object NovelAgentComicTools {
                     },
                     "target_panel_count": { "type": "integer", "minimum": 4, "maximum": 80 },
                     "selected_character_names": { "type": "array", "items": { "type": "string" }, "description": "省略使用项目角色，空数组禁用角色参考" },
-                    "aspect": { "type": "string", "enum": ["2:3", "3:4", "4:3", "1:1", "9:16", "16:9", "21:9"], "description": "统一画幅" },
+                    "aspect": { "type": "string", "enum": ["2:3", "3:4", "4:5", "4:3", "1:1", "9:16", "1:2", "9:21", "16:9", "21:9"], "description": "统一画幅" },
                     "seed": { "type": "integer", "description": "后续绘图使用的固定种子" },
                     "custom_text": {
                       "type": "string",
@@ -408,7 +408,7 @@ object NovelAgentComicTools {
                     "visual_prompt": { "type": "string", "description": "insert_panel 必填，纯视觉描述，不能包含对白文字" },
                     "character_names": { "type": "array", "items": { "type": "string" } },
                     "scene_name": { "type": "string" },
-                    "aspect": { "type": "string", "enum": ["2:3", "3:4", "4:3", "1:1", "9:16", "16:9", "21:9"] },
+                    "aspect": { "type": "string", "enum": ["2:3", "3:4", "4:5", "4:3", "1:1", "9:16", "1:2", "9:21", "16:9", "21:9"] },
                     "issue_id": { "type": "string", "description": "repair_fidelity 必填，取自 fidelity_issues" },
                     "continuity_notes": { "type": "string", "maxLength": 200, "description": "update_continuity 使用，记录章末服装、伤势、道具和场景变化，供下一话承接" },
                     "source_text": { "type": "string", "description": "revise_panel_source 使用用户提供的原文片段，只重写指定格提示词和对白。已有图保留待重绘。" },
@@ -468,6 +468,8 @@ object NovelAgentComicTools {
                     "bubble_style": { "type": "string", "description": "update_panel_director 可选，气泡氛围：STANDARD / WHISPER_FLOATING / MONOLOGUE_GRADIENT / TREMBLING_EMOTION" },
                     "cloud_safety_tier": { "type": "string", "description": "update_panel_director 可选，更新项目级云端安全视觉转译档位：NONE / ROMANTIC_TENSION / CLASSIC_IMPLIED / SILHOUETTE_MIST" },
                     "harmonize_same_scene_tone": { "type": "boolean", "description": "update_panel_director 可选，开关项目级同场景温和色调统一" },
+                    "model_override": { "type": "string", "description": "update_panel_director 可选，单格生图模型覆写（空串跟随全局，或填 gpt-image-2.6-sunburst / agnes-image-2.5-flash）" },
+                    "warm_glow_strength": { "type": "number", "minimum": 0.0, "maximum": 0.6, "description": "update_panel_director 可选，章节级空间柔光 Bloom 强度（0.0–0.6）" },
                     "repair_preset": { "type": "string", "description": "prepare_panel_repair 可选，语义修补预设：${WebtoonRepairSemanticPreset.entries.joinToString(" / ") { it.name }} 或中文别名，默认 FACE_EYES" }
                   },
                   "required": ["action"]
@@ -1098,6 +1100,16 @@ class NovelAgentComicToolExecutor(
                                     put("source_excerpt", range.excerpt(chapter.sourceNovelText).take(240))
                                 }
                                 put("candidates", JsonArray(panel.candidates.map(::candidatePayload)))
+                                put("model_override", panel.modelOverride)
+                                put("gutter_transition", panel.gutterTransition?.name.orEmpty())
+                                put("action_beat", panel.actionBeat.name)
+                                put("eye_line", panel.eyeLine.name)
+                                panel.director?.let { d ->
+                                    put("spatial_anchor", d.spatialAnchor)
+                                    put("dominant_character", d.dominantCharacterName)
+                                    put("wardrobe_state", d.wardrobeState)
+                                    put("lighting_preset", d.lightingPreset)
+                                }
                                 put("error_message", sanitizeMessage(panel.errorMessage))
                                 put(
                                     "bubbles",

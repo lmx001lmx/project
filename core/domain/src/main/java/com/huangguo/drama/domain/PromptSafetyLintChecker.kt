@@ -119,11 +119,23 @@ object PromptSafetyLintChecker {
             .filter { it.isNotEmpty() }
         val hardLocks = segments.drop(1).filter { HARD_LOCK_REGEX.containsMatchIn(it) }
         if (hardLocks.isNotEmpty()) {
-            val lockSuffix = hardLocks.joinToString(". ")
-            val leadBudget = (maxPromptLength - lockSuffix.length - 2).coerceAtLeast(maxPromptLength / 3)
-            if (leadBudget > 20 && lockSuffix.length < maxPromptLength) {
-                val lead = truncateRawBoundary(segments.first(), leadBudget)
-                return "$lead. $lockSuffix".take(maxPromptLength)
+            val maxLockBudget = (maxPromptLength * 2 / 3).coerceAtLeast(32)
+            val keptLocks = mutableListOf<String>()
+            var lockLen = 0
+            for (lk in hardLocks) {
+                val addLen = lk.length + if (keptLocks.isEmpty()) 0 else 2
+                if (lockLen + addLen <= maxLockBudget) {
+                    keptLocks += lk
+                    lockLen += addLen
+                }
+            }
+            if (keptLocks.isNotEmpty()) {
+                val lockSuffix = keptLocks.joinToString(". ")
+                val leadBudget = (maxPromptLength - lockSuffix.length - 2).coerceAtLeast(maxPromptLength / 3)
+                if (leadBudget > 20 && lockSuffix.length < maxPromptLength) {
+                    val lead = truncateRawBoundary(segments.first(), leadBudget)
+                    return "$lead. $lockSuffix"
+                }
             }
         }
         return truncateRawBoundary(text, maxPromptLength)

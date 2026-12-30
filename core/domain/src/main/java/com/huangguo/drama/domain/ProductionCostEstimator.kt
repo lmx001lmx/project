@@ -133,6 +133,14 @@ object ProductionCostEstimator {
         config.providerType == ImageProviderType.COMFYUI ->
             if (config.isReadyForRemote()) config.comfyUi.sanitizedCostPerCallCny() else 0.0
         config.apiKey.isBlank() -> 0.0
+        config.providerType == ImageProviderType.OPENAI_COMPAT -> {
+            val m = config.modelName.trim().lowercase()
+            when {
+                m.contains("sunburst") -> 0.24
+                m.contains("agnes-image") || m.contains("flash") -> 0.06
+                else -> imagePricePerCallCny(config.providerType)
+            }
+        }
         else -> imagePricePerCallCny(config.providerType)
     }
 

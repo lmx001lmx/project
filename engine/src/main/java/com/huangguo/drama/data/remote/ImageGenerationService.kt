@@ -189,6 +189,7 @@ internal fun compactPromptForNaturalLanguageCloud(
         return l.contains("wardrobe state") || l.contains("严禁画回") ||
             l.contains("no text") || l.contains("无文字") ||
             l.contains("no watermark") || l.contains("无水印") ||
+            l.contains("spatial identity lock") ||
             NL_HARD_LOCK_REF_REGEX.containsMatchIn(seg)
     }
     fun isCritical(seg: String): Boolean {
@@ -231,9 +232,18 @@ internal fun compactPromptForNaturalLanguageCloud(
         val l = seg.lowercase()
         val mustKeep = l.contains("wardrobe state") || l.contains("no text") || l.contains("无文字") ||
             l.contains("严禁画回") || l.contains("spatial identity lock")
-        if (length + seg.length + 2 <= budget || (mustKeep && length + seg.length + 2 <= budget + 240)) {
+        if (length + seg.length + 2 <= budget) {
             selected += seg
             length += seg.length + 2
+        } else if (mustKeep) {
+            val remaining = budget - length - 2
+            if (remaining >= 24) {
+                selected += seg.take(remaining)
+                length += remaining + 2
+            } else if (l.contains("no text") || l.contains("无文字") || l.contains("wardrobe state") || l.contains("严禁画回")) {
+                selected += seg.take(48)
+                length += seg.take(48).length + 2
+            }
         }
     }
     for (seg in softCritical) {
@@ -817,22 +827,25 @@ class ImageGenerationService(
         return withRedactedErrors(effectiveConfig.apiKey) {
             when (effectiveConfig.providerType) {
                 ImageProviderType.OPENAI_COMPAT -> {
-                    val cloudCtx = coroutineContext[CloudImagePanelContext]
-                    val shouldCompact = cloudCtx?.compactPromptForNl == true ||
-                        (cloudCtx?.compactPromptForNl != false && comicStaging)
+                    val safeNeg = sanitizeNegativeForNaturalLanguageCloud(effectiveConfig.modelName, negativePrompt)
+                    val appendAvoid = (comicStaging || cloudCtx?.compactPromptForNl == true) && safeNeg.isNotBlank()
+                    val avoidReserve = if (appendAvoid) safeNeg.length + 9 else 0
+                    val cloudCtxSafe = coroutineContext[CloudImagePanelContext]
+                    val shouldCompact = cloudCtxSafe?.compactPromptForNl == true ||
+                        (cloudCtxSafe?.compactPromptForNl != false && comicStaging)
                     val compacted = if (shouldCompact) {
                         compactPromptForNaturalLanguageCloud(
                             prompt = prompt,
                             modelName = effectiveConfig.modelName,
-                            safetyTier = cloudCtx?.cloudSafetyTier
+                            maxChars = (resolveCloudPromptBudget(effectiveConfig.modelName) - avoidReserve).coerceAtLeast(320),
+                            safetyTier = cloudCtxSafe?.cloudSafetyTier
                         )
-                    } else if (cloudCtx?.cloudSafetyTier != null) {
-                        cloudCtx.cloudSafetyTier.sanitizeCloudVisualPrompt(prompt)
+                    } else if (cloudCtxSafe?.cloudSafetyTier != null) {
+                        cloudCtxSafe.cloudSafetyTier.sanitizeCloudVisualPrompt(prompt)
                     } else {
                         prompt
                     }
-                    val safeNeg = sanitizeNegativeForNaturalLanguageCloud(effectiveConfig.modelName, negativePrompt)
-                    val cloudPrompt = if ((comicStaging || cloudCtx?.compactPromptForNl == true) && safeNeg.isNotBlank()) {
+                    val cloudPrompt = if (appendAvoid) {
                         "$compacted. Avoid: $safeNeg"
                     } else {
                         compacted
@@ -1496,7 +1509,7 @@ class ImageGenerationService(
             config.quality.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("quality", it) }
             config.outputFormat.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("output_format", it) }
             val forceHeadOnly = coroutineContext[CloudImagePanelContext]?.forceHeadOnlyRef == true
-            if (config.gptImageGeneration() != null && !forceHeadOnly) {
+            if (config.gptImageGeneration() != null && !forceHeadOnly && cropHeadOnlyPaths.isEmpty()) {
                 config.inputFidelity.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("input_fidelity", it) }
             }
             if (seed != null && !config.usesLocalAssetUpload()) form.addFormDataPart("seed", seed.toString())
@@ -1547,7 +1560,7 @@ class ImageGenerationService(
             put("n", 1)
             config.quality.trim().takeIf { it.isNotEmpty() }?.let { put("quality", it) }
             config.outputFormat.trim().takeIf { it.isNotEmpty() }?.let { put("output_format", it) }
-            if (seed != null && !config.usesLocalAssetUpload()) put("seed", seed)
+            if (seed != null && !config.usesLocalAssetUpload() && config.gptImageGeneration() == null) put("seed", seed)
             if (refs.isNotEmpty()) {
                 val images = buildJsonArray { refs.forEach { add(it) } }
                 if (config.useImageArray && refs.size > 1) put("image", images) else {

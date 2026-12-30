@@ -28,7 +28,9 @@ import com.huangguo.drama.data.remote.sizedForAspect
 import com.huangguo.drama.comic.ComicGenerationPipeline
 import com.huangguo.drama.domain.NovelChapterParser
 import com.huangguo.drama.domain.PacingIssueKind
+import com.huangguo.drama.domain.ProductionCostEstimator
 import com.huangguo.drama.domain.PromptSafetyLintChecker
+import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.ShotPacingAndVarietyAnalyzer
 import com.huangguo.drama.domain.V2PacingFrame
 import com.huangguo.drama.domain.model.CharacterAsset
@@ -332,6 +334,37 @@ class WebtoonDualModelAuditFixesTest {
         )
         assertTrue("甲吹干头发后乙的红痕归属仍应保留", carryover.physicalTracesByCharacter["c2"]?.contains("红痕") == true)
         assertFalse("甲自己的湿发应被清除", carryover.physicalTracesByCharacter.containsKey("c1"))
+
+        val ep2Issues = DialogueProofreader.proofreadChapter(
+            episode = Episode(id = "e2", projectId = "p1", episodeNumber = 2, title = "t", synopsis = "s"),
+            shots = listOf(
+                StoryboardShot(id = "b1", episodeId = "e2", projectId = "p1", shotIndex = 1, scale = ShotScale.MS, characterIds = listOf("c1"), visualPrompt = "甲吹干头发整理衬衫", dialogue = "走吧"),
+                StoryboardShot(id = "b2", episodeId = "e2", projectId = "p1", shotIndex = 2, scale = ShotScale.CU, characterIds = listOf("c2"), visualPrompt = "乙抬头看向窗外", dialogue = "嗯")
+            ),
+            characters = listOf(
+                CharacterAsset(id = "c1", projectId = "p1", name = "甲", roleTag = "主角", appearancePrompt = "", wardrobePrompt = ""),
+                CharacterAsset(id = "c2", projectId = "p1", name = "乙", roleTag = "主角", appearancePrompt = "", wardrobePrompt = "")
+            ),
+            characterProfiles = emptyMap(),
+            resolvedByShotIndex = emptyMap(),
+            priorCarryover = carryover
+        ).flatMap { it.issues }
+        assertTrue("甲单独重置不应压制乙的红痕丢失告警: $ep2Issues", ep2Issues.any { it.kind == "PHYSICAL_TRACE_LOST" && it.message.contains("乙") })
+
+        val sunburstCfg = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT, modelName = "gpt-image-2.6-sunburst", apiKey = "k")
+        val flashCfg = ImageModelConfig(providerType = ImageProviderType.OPENAI_COMPAT, modelName = "agnes-image-2.5-flash", apiKey = "k")
+        assertTrue(ProductionCostEstimator.imagePricePerCallCny(sunburstCfg) > ProductionCostEstimator.imagePricePerCallCny(flashCfg))
+        assertEquals(0.24, ProductionCostEstimator.imagePricePerCallCny(sunburstCfg), 0.001)
+        assertEquals(0.06, ProductionCostEstimator.imagePricePerCallCny(flashCfg), 0.001)
+
+        val koExtra = NovelChapterParser.parsePlainText("[프롤로그]\n시작.\n\n【외전 1】\n계속.\n\n1장 만남\n본문.")
+        assertTrue("应识别配对括号与 1장 韩文标题: ${koExtra.chapters.size}", koExtra.chapters.size >= 3)
+        val koMismatch = NovelChapterParser.parsePlainText("[제1화)\n내용만 있는 문서.")
+        assertEquals("不配对括号不应误判为章节标题", 1, koMismatch.chapters.size)
+
+        val lockPrompt = "双人走廊.${"背景环境修饰".repeat(45)}.Spatial identity lock: keep faces and hair strictly separate.no text"
+        val compactedLock = compactPromptForNaturalLanguageCloud(lockPrompt, "agnes-image-2.5-flash", maxChars = 420)
+        assertTrue("spatial identity lock 应被作为硬锁保留: $compactedLock", compactedLock.contains("Spatial identity lock"))
     }
 
     @Test

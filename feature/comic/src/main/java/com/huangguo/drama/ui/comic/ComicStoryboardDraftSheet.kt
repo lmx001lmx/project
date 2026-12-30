@@ -75,7 +75,10 @@ import java.util.Locale
 private val storyboardAspectChoices = listOf(
     ComicPanelAspect.WIDE_16_9,
     ComicPanelAspect.ULTRAWIDE_21_9,
+    ComicPanelAspect.PORTRAIT_4_5,
     ComicPanelAspect.TALL_9_16,
+    ComicPanelAspect.TALL_1_2,
+    ComicPanelAspect.TALL_9_21,
     ComicPanelAspect.PORTRAIT_2_3,
     ComicPanelAspect.PORTRAIT_3_4
 )

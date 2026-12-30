@@ -444,7 +444,24 @@ private fun ComicPublicationOptions(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("平台规格参数", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = HuangguoColors.TextPrimary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("平台规格参数", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = HuangguoColors.TextPrimary)
+                                Spacer(modifier = Modifier.weight(1f))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(HuangguoColors.AccentSoftBg)
+                                        .border(1.dp, HuangguoColors.MangoGold, RoundedCornerShape(999.dp))
+                                        .clickable(enabled = !busy) {
+                                            formState.exportWidthPx = 800
+                                            formState.exportFormat = ComicExportFormat.JPEG
+                                            formState.maxStripHeightPx = 8192
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                                ) {
+                                    Text("顶通预设", color = HuangguoColors.MangoGold, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("宽度:", fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
                                 listOf(800, 1080, 1280, 1440).forEach { w ->
@@ -475,7 +492,7 @@ private fun ComicPublicationOptions(
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("条漫长图单段限高:", fontSize = 11.5.sp, color = HuangguoColors.TextSecondary)
-                                listOf(listOf(2048, 4096, 6144), listOf(8192, 12288, 16384)).forEach { rowHeights ->
+                                listOf(listOf(1280, 2048, 4096, 6144), listOf(8192, 12288, 16384)).forEach { rowHeights ->
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         rowHeights.forEach { h ->
                                             val active = formState.maxStripHeightPx == h

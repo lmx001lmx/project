@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -288,6 +289,22 @@ internal fun WebtoonStripReaderView(
             }
 
             itemsIndexed(orderedPanels, key = { _, p -> p.id }) { idx, panel ->
+                if (idx == 0) {
+                    val topGutterBubbles = panel.bubbles.filter {
+                        it.placementZone == com.huangguo.drama.comic.ComicBubblePlacementZone.GUTTER_ABOVE && it.text.isNotBlank()
+                    }
+                    if (topGutterBubbles.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            topGutterBubbles.forEach { gb ->
+                                Text(gb.text, color = HuangguoColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
+                }
                 WebtoonPanelCard(
                     panel = panel,
                     isBusy = isBusy,
@@ -336,7 +353,7 @@ internal fun WebtoonStripReaderView(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .then(if (gutterBubbles.isEmpty()) Modifier.height(baseGapDp.dp) else Modifier.padding(vertical = 8.dp))
+                                .then(if (gutterBubbles.isEmpty()) Modifier.height(baseGapDp.dp) else Modifier.heightIn(min = baseGapDp.dp).padding(vertical = 8.dp))
                                 .then(bandMod),
                             contentAlignment = Alignment.Center
                         ) {
@@ -361,6 +378,21 @@ internal fun WebtoonStripReaderView(
                         }
                     } else {
                         Spacer(modifier = Modifier.height(baseGapDp.dp))
+                    }
+                } else {
+                    val tailGutterBubbles = panel.bubbles.filter {
+                        it.placementZone == com.huangguo.drama.comic.ComicBubblePlacementZone.GUTTER_BELOW && it.text.isNotBlank()
+                    }
+                    if (tailGutterBubbles.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            tailGutterBubbles.forEach { gb ->
+                                Text(gb.text, color = HuangguoColors.TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+                            }
+                        }
                     }
                 }
             }
