@@ -1703,15 +1703,8 @@ ${if (format == ComicFormat.ILLUSTRATION_PAGE) "" else ToptoonScriptRules.COMIC_
                 targetSubPanel = targetSubPanel
             )
         }
-        if (format != ComicFormat.ILLUSTRATION_PAGE && bubbles.size > MAX_LLM_BUBBLES_PER_PANEL) {
-            val head = bubbles.take(MAX_LLM_BUBBLES_PER_PANEL - 1)
-            val tail = bubbles.drop(MAX_LLM_BUBBLES_PER_PANEL - 1)
-            val anchorBubble = tail.first()
-            val mergedText = tail.joinToString("\n") { b ->
-                val clean = b.text.trim()
-                if (b.speaker.isNotBlank() && b.speaker != anchorBubble.speaker) "${b.speaker}：$clean" else clean
-            }
-            return head + anchorBubble.copy(text = mergedText)
+        require(format == ComicFormat.ILLUSTRATION_PAGE || bubbles.size <= MAX_LLM_BUBBLES_PER_PANEL) {
+            "单格返回 ${bubbles.size} 个气泡，超过 $MAX_LLM_BUBBLES_PER_PANEL 个上限，请增加分格后重试"
         }
         return bubbles
     }

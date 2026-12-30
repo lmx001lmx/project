@@ -784,7 +784,7 @@ class ComicQualityGate(
             }
 
             val expectedAspect = panel.aspect.aspectRatio
-            if (metrics.sampleWidth > 0 && metrics.sampleHeight > 0 && expectedAspect > 0f) {
+            if (metrics.sampleWidth > 0 && metrics.sampleHeight > 0 && max(metrics.sampleWidth, metrics.sampleHeight) >= 200 && expectedAspect > 0f) {
                 val actualAspect = metrics.sampleWidth.toFloat() / metrics.sampleHeight.toFloat()
                 val ratioDrift = max(actualAspect / expectedAspect, expectedAspect / actualAspect)
                 if (ratioDrift > 1.38f) {

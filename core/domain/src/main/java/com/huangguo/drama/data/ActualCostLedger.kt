@@ -156,7 +156,6 @@ object ActualCostLedgerAnalyzer {
         var amount = 0.0
         var rejected = 0
         for (entry in entries) {
-            if (entry.historicalCopy) continue
             val owner = entry.projectId.trim()
             if (owner.isEmpty()) {
                 if (entry.shotId.isBlank() || !ownsLegacyShot(entry.shotId)) continue

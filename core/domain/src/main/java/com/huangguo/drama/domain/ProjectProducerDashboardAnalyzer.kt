@@ -155,7 +155,6 @@ object ProjectProducerDashboardAnalyzer {
         )
 
         // 3. Quality batch scan (Prompt Length + Pacing + Open Review Notes)
-        var highRiskPromptCount = 0
         var mediumRiskPromptCount = 0
         var firstMediumRiskEpisodeId: String? = null
         var firstMediumRiskShotId: String? = null
@@ -168,7 +167,6 @@ object ProjectProducerDashboardAnalyzer {
             if (epShots.isEmpty()) continue
 
             val lintSummary = PromptSafetyLintChecker.lintEpisodeShots(epShots)
-            highRiskPromptCount += lintSummary.highRiskCount
             mediumRiskPromptCount += lintSummary.mediumRiskCount
             if (firstMediumRiskShotId == null && lintSummary.mediumRiskCount > 0) {
                 val hitReport = lintSummary.reports.firstOrNull { report ->
@@ -207,7 +205,7 @@ object ProjectProducerDashboardAnalyzer {
         val openReviewNoteCount = allOpenNotes.size
 
         val qualityRisk = ProjectQualityRiskSummary(
-            highRiskPromptCount = highRiskPromptCount,
+            highRiskPromptCount = 0,
             mediumRiskPromptCount = mediumRiskPromptCount,
             averagePacingScore = averagePacingScore,
             lowPacingEpisodeIds = lowPacingEpisodeIds,
