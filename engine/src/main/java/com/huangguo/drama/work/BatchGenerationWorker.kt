@@ -37,7 +37,9 @@ import com.huangguo.drama.comic.legacyComicRouteDigest
 import com.huangguo.drama.comic.ComicFormat
 import com.huangguo.drama.comic.normalizeComicBatchId
 import com.huangguo.drama.comic.ComicGenerationPipeline
+import com.huangguo.drama.comic.ComicPanelStatus
 import com.huangguo.drama.comic.ComicQualityGate
+import com.huangguo.drama.comic.ComicRenderReferenceContext
 import com.huangguo.drama.comic.ComicScriptAdapter
 import com.huangguo.drama.comic.ComicExporter
 import com.huangguo.drama.comic.comicBatchFile
@@ -46,6 +48,7 @@ import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.MAX_BATCH_ADAPT_CONCURRENCY
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.domain.model.ShotStatus
+import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.data.remote.AdapterException
 import com.huangguo.drama.data.remote.BudgetExceededException
@@ -69,6 +72,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -1192,9 +1196,48 @@ class BatchGenerationWorker(
         private val HTTP_5XX_REGEX = Regex("(?<!\\d)5\\d{2}(?!\\d)")
 
         private val MODERATION_BLOCK_REGEX = Regex(
-            """content_policy|content\s+policy|moderation|safety\s+(?:system|filter)|policy\s+violation|nsfw|sexual|explicit\s+content|inappropriate|审核未通过|审核拒绝|审核拦截|安全策略|敏感词|违规|拒图|风控|被拒绝生成""",
+            """content[_ -]?(?:policy|filter)|policy[_ -]?violation|moderation|safety[_ -]?(?:violation|block|system|filter)|nsfw|sexual|explicit\s+content|inappropriate|审核未通过|审核拒绝|审核拦截|安全策略|敏感词?|内容违规|违规|拒图|风控|被拒绝生成""",
             RegexOption.IGNORE_CASE
         )
+
+        internal const val SUNBURST_MAX_CONCURRENCY = 2
+
+        internal fun isModerationRefusalMessage(message: String?): Boolean {
+            val text = message?.trim().orEmpty()
+            return text.isNotEmpty() && MODERATION_BLOCK_REGEX.containsMatchIn(text)
+        }
+
+        internal fun isModerationRefusal(throwable: Throwable): Boolean {
+            val chain = generateSequence(throwable) { it.cause }.take(6).toList()
+            if (chain.any { it is CancellationException || it is BudgetExceededException }) return false
+            val httpCode = chain.filterIsInstance<AdapterException>()
+                .firstOrNull { it.httpCode in 400..599 }?.httpCode ?: 0
+            if (httpCode == 451) return true
+            return chain.any { isModerationRefusalMessage(it.message) }
+        }
+
+        internal fun isSunburstOrGptImageModel(modelName: String?): Boolean {
+            val normalized = modelName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            return normalized.contains("sunburst") || normalized.contains("gpt-image")
+        }
+
+        internal fun isAgnesOrFlashImageModel(modelName: String?): Boolean {
+            val normalized = modelName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            return normalized.contains("agnes-image") || normalized.contains("flash")
+        }
+
+        internal fun resolveDualModelConcurrencyLimit(
+            modelName: String?,
+            maxConcurrency: Int,
+            sunburstCap: Int = SUNBURST_MAX_CONCURRENCY
+        ): Int {
+            val safeMax = maxConcurrency.coerceAtLeast(1)
+            return if (isSunburstOrGptImageModel(modelName)) {
+                minOf(safeMax, sunburstCap.coerceAtLeast(1))
+            } else {
+                safeMax
+            }
+        }
 
         /**
          * 对被云端风控（`moderation_blocked`）拦截的提示词做安全视觉转译，便于批量一键改写重试。
@@ -1533,6 +1576,8 @@ class BatchGenerationWorker(
 
                     if (checkpointStore != null && allEpisodeIds.isNotEmpty()) {
                         var adaptedTotal = doneIds.size
+                        val skippedModerationIds = java.util.concurrent.CopyOnWriteArrayList<String>()
+                        val adaptLogger = java.util.logging.Logger.getLogger("BatchGenerationWorker")
 
                         if (safeConcurrency > 1 && pendingIndices.size > 1) {
                             val semaphore = Semaphore(safeConcurrency)
@@ -1544,123 +1589,168 @@ class BatchGenerationWorker(
                             var hardCancelRequested = false
                             var firstStepErr: Throwable? = null
                             val batchJobs = java.util.concurrent.CopyOnWriteArrayList<kotlinx.coroutines.Job>()
-                            coroutineScope {
+                            supervisorScope {
                                 for (episodeIndex in pendingIndices) {
                                     val job = launch {
                                         val epId = allEpisodeIds[episodeIndex]
                                         semaphore.withPermit {
-                                            currentCoroutineContext().ensureActive()
-                                            val (stopEarly, cancelSiblings) = stateMutex.withLock {
-                                                when {
-                                                    shouldPause || timedOut || hardCancelRequested -> true to true
-                                                    firstStepErr != null -> true to false
-                                                    checkpointStore.load(resolvedWorkName)?.paused == true -> {
-                                                        shouldPause = true
-                                                        hardCancelRequested = true
-                                                        true to true
+                                            try {
+                                                currentCoroutineContext().ensureActive()
+                                                val (stopEarly, cancelSiblings) = stateMutex.withLock {
+                                                    when {
+                                                        shouldPause || timedOut || hardCancelRequested -> true to true
+                                                        firstStepErr != null -> true to false
+                                                        checkpointStore.load(resolvedWorkName)?.paused == true -> {
+                                                            shouldPause = true
+                                                            hardCancelRequested = true
+                                                            true to true
+                                                        }
+                                                        isSafeTimeoutExceeded(startedAtMs, nowProvider(), safeTimeoutMs) -> {
+                                                            timedOut = true
+                                                            hardCancelRequested = true
+                                                            true to true
+                                                        }
+                                                        else -> false to false
                                                     }
-                                                    isSafeTimeoutExceeded(startedAtMs, nowProvider(), safeTimeoutMs) -> {
-                                                        timedOut = true
-                                                        hardCancelRequested = true
-                                                        true to true
-                                                    }
-                                                    else -> false to false
                                                 }
-                                            }
-                                            if (stopEarly) {
-                                                if (cancelSiblings) {
+                                                if (stopEarly) {
+                                                    if (cancelSiblings) {
+                                                        val selfJob = currentCoroutineContext()[kotlinx.coroutines.Job]
+                                                        batchJobs.forEach { if (it != selfJob) it.cancel() }
+                                                    }
+                                                    return@withPermit
+                                                }
+                                                val stepRes = try {
+                                                    adapter(cleanProjectId, listOf(epId)) { _, _, msg ->
+                                                        val doneNow = completedCheckedRef.get()
+                                                        val pct = ((doneNow.toFloat() / total.toFloat()) * 100f)
+                                                            .toInt()
+                                                            .coerceIn(0, 100)
+                                                        progressChannel.trySend(
+                                                            workDataOf(
+                                                                KEY_PROJECT_ID to cleanProjectId,
+                                                                KEY_STAGE to msg.ifBlank { "批量拆解章节中（${safeConcurrency}线程）" },
+                                                                KEY_PROGRESS_PERCENT to pct,
+                                                                KEY_OK_COUNT to adaptedTotalRef.get()
+                                                            )
+                                                        )
+                                                    }
+                                                } catch (ce: CancellationException) {
+                                                    throw ce
+                                                } catch (err: Throwable) {
+                                                    kotlin.Result.failure(err)
+                                                }
+                                                val stepErr = stepRes.exceptionOrNull()
+                                                if (stepErr != null) {
+                                                    if (stepErr is CancellationException || stepErr is Error) throw stepErr
+                                                    if (isModerationRefusal(stepErr)) {
+                                                        adaptLogger.warning("批量拆解章节 $epId 触发审核拦截，已跳过不中断其余章节：${stepErr.message}")
+                                                        stateMutex.withLock {
+                                                            if (epId !in skippedModerationIds) skippedModerationIds += epId
+                                                            val doneNow = completedCheckedRef.incrementAndGet()
+                                                            val pct = ((doneNow.toFloat() / total.toFloat()) * 100f)
+                                                                .toInt()
+                                                                .coerceIn(0, 100)
+                                                            progressChannel.trySend(
+                                                                workDataOf(
+                                                                    KEY_PROJECT_ID to cleanProjectId,
+                                                                    KEY_STAGE to "章节 $epId 触发审核拦截，已跳过 ($doneNow/$total)",
+                                                                    KEY_PROGRESS_PERCENT to pct,
+                                                                    KEY_OK_COUNT to adaptedTotalRef.get()
+                                                                )
+                                                            )
+                                                        }
+                                                        return@withPermit
+                                                    }
+                                                    val (errorCategory, retryable) = classifyWorkerError(stepErr)
+                                                    val isBatchFatal = stepErr is BudgetExceededException ||
+                                                        errorCategory == ERROR_CATEGORY_BUDGET ||
+                                                        errorCategory == ERROR_CATEGORY_AUTH ||
+                                                        errorCategory == ERROR_CATEGORY_QUOTA
+                                                    stateMutex.withLock {
+                                                        // A terminal error must outrank a transient failure from a faster sibling.
+                                                        if (firstStepErr == null || (!retryable && !hardCancelRequested)) {
+                                                            firstStepErr = stepErr
+                                                        }
+                                                        if (isBatchFatal) hardCancelRequested = true
+                                                    }
+                                                    if (isBatchFatal) {
+                                                        val selfJob = currentCoroutineContext()[kotlinx.coroutines.Job]
+                                                        batchJobs.forEach { if (it != selfJob) it.cancel() }
+                                                    }
+                                                    return@withPermit
+                                                }
+                                                if (validateCompletion?.invoke(epId) == false) {
+                                                    stateMutex.withLock {
+                                                        if (!hardCancelRequested) {
+                                                            firstStepErr = IllegalArgumentException("章节已删除、移出项目或分镜已失效")
+                                                        }
+                                                        hardCancelRequested = true
+                                                    }
                                                     val selfJob = currentCoroutineContext()[kotlinx.coroutines.Job]
                                                     batchJobs.forEach { if (it != selfJob) it.cancel() }
+                                                    return@withPermit
                                                 }
-                                                return@withPermit
-                                            }
-                                            val stepRes = try {
-                                                adapter(cleanProjectId, listOf(epId)) { _, _, msg ->
-                                                    val doneNow = completedCheckedRef.get()
-                                                    val pct = ((doneNow.toFloat() / total.toFloat()) * 100f)
+                                                stateMutex.withLock {
+                                                    if (stepRes.getOrThrow() > 0 && epId !in doneIds) {
+                                                        doneIds += epId
+                                                        adaptedTotal = adaptedTotalRef.incrementAndGet()
+                                                    }
+                                                    val doneNow = completedCheckedRef.incrementAndGet()
+                                                    val completedPct = ((doneNow.toFloat() / total.toFloat()) * 100f)
                                                         .toInt()
                                                         .coerceIn(0, 100)
+                                                    val stageText = "已检查 $doneNow/$total 章，拆解 $adaptedTotal 章（${safeConcurrency}线程）"
+                                                    checkpointStore.update(resolvedWorkName) { current ->
+                                                        val base = current ?: WorkerCheckpoint(
+                                                            workName = resolvedWorkName,
+                                                            mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                                            projectId = cleanProjectId
+                                                        )
+                                                        base.copy(
+                                                            mode = MODE_BATCH_ADAPT_CHAPTERS,
+                                                            projectId = cleanProjectId,
+                                                            episodeIds = allEpisodeIds,
+                                                            completedEpisodeIds = doneIds.toList(),
+                                                            currentIndex = doneNow.coerceAtMost(total),
+                                                            progressPercent = completedPct,
+                                                            lastStage = if (current?.paused == true) current.lastStage else stageText,
+                                                            paused = current?.paused == true,
+                                                            targetShotCount = safeTargetShotCount,
+                                                            maxConcurrency = safeConcurrency,
+                                                            transientFailureCount = if (stepRes.getOrThrow() > 0) 0 else current?.transientFailureCount ?: 0,
+                                                            updatedAtMs = System.currentTimeMillis()
+                                                        )
+                                                    }
                                                     progressChannel.trySend(
                                                         workDataOf(
                                                             KEY_PROJECT_ID to cleanProjectId,
-                                                            KEY_STAGE to msg.ifBlank { "批量拆解章节中（${safeConcurrency}线程）" },
-                                                            KEY_PROGRESS_PERCENT to pct,
-                                                            KEY_OK_COUNT to adaptedTotalRef.get()
+                                                            KEY_STAGE to stageText,
+                                                            KEY_PROGRESS_PERCENT to completedPct,
+                                                            KEY_OK_COUNT to adaptedTotal
                                                         )
                                                     )
                                                 }
                                             } catch (ce: CancellationException) {
                                                 throw ce
-                                            } catch (err: Throwable) {
-                                                kotlin.Result.failure(err)
-                                            }
-                                            val stepErr = stepRes.exceptionOrNull()
-                                            if (stepErr != null) {
-                                                if (stepErr is CancellationException || stepErr is Error) throw stepErr
-                                                val (_, retryable) = classifyWorkerError(stepErr)
+                                            } catch (err: Error) {
+                                                throw err
+                                            } catch (err: Exception) {
+                                                val (errorCategory, retryable) = classifyWorkerError(err)
+                                                val isBatchFatal = err is BudgetExceededException ||
+                                                    errorCategory == ERROR_CATEGORY_BUDGET ||
+                                                    errorCategory == ERROR_CATEGORY_AUTH ||
+                                                    errorCategory == ERROR_CATEGORY_QUOTA
                                                 stateMutex.withLock {
-                                                    // A terminal error must outrank a transient failure from a faster sibling.
                                                     if (firstStepErr == null || (!retryable && !hardCancelRequested)) {
-                                                        firstStepErr = stepErr
+                                                        firstStepErr = err
                                                     }
-                                                    if (!retryable) hardCancelRequested = true
+                                                    if (isBatchFatal) hardCancelRequested = true
                                                 }
-                                                if (!retryable) {
+                                                if (isBatchFatal) {
                                                     val selfJob = currentCoroutineContext()[kotlinx.coroutines.Job]
                                                     batchJobs.forEach { if (it != selfJob) it.cancel() }
                                                 }
-                                                return@withPermit
-                                            }
-                                            if (validateCompletion?.invoke(epId) == false) {
-                                                stateMutex.withLock {
-                                                    if (!hardCancelRequested) {
-                                                        firstStepErr = IllegalArgumentException("章节已删除、移出项目或分镜已失效")
-                                                    }
-                                                    hardCancelRequested = true
-                                                }
-                                                val selfJob = currentCoroutineContext()[kotlinx.coroutines.Job]
-                                                batchJobs.forEach { if (it != selfJob) it.cancel() }
-                                                return@withPermit
-                                            }
-                                            stateMutex.withLock {
-                                                if (stepRes.getOrThrow() > 0 && epId !in doneIds) {
-                                                    doneIds += epId
-                                                    adaptedTotal = adaptedTotalRef.incrementAndGet()
-                                                }
-                                                val doneNow = completedCheckedRef.incrementAndGet()
-                                                val completedPct = ((doneNow.toFloat() / total.toFloat()) * 100f)
-                                                    .toInt()
-                                                    .coerceIn(0, 100)
-                                                val stageText = "已检查 $doneNow/$total 章，拆解 $adaptedTotal 章（${safeConcurrency}线程）"
-                                                checkpointStore.update(resolvedWorkName) { current ->
-                                                    val base = current ?: WorkerCheckpoint(
-                                                        workName = resolvedWorkName,
-                                                        mode = MODE_BATCH_ADAPT_CHAPTERS,
-                                                        projectId = cleanProjectId
-                                                    )
-                                                    base.copy(
-                                                        mode = MODE_BATCH_ADAPT_CHAPTERS,
-                                                        projectId = cleanProjectId,
-                                                        episodeIds = allEpisodeIds,
-                                                        completedEpisodeIds = doneIds.toList(),
-                                                        currentIndex = doneNow.coerceAtMost(total),
-                                                        progressPercent = completedPct,
-                                                        lastStage = if (current?.paused == true) current.lastStage else stageText,
-                                                        paused = current?.paused == true,
-                                                        targetShotCount = safeTargetShotCount,
-                                                        maxConcurrency = safeConcurrency,
-                                                        transientFailureCount = if (stepRes.getOrThrow() > 0) 0 else current?.transientFailureCount ?: 0,
-                                                        updatedAtMs = System.currentTimeMillis()
-                                                    )
-                                                }
-                                                progressChannel.trySend(
-                                                    workDataOf(
-                                                        KEY_PROJECT_ID to cleanProjectId,
-                                                        KEY_STAGE to stageText,
-                                                        KEY_PROGRESS_PERCENT to completedPct,
-                                                        KEY_OK_COUNT to adaptedTotal
-                                                    )
-                                                )
                                             }
                                         }
                                     }
@@ -1731,18 +1821,29 @@ class BatchGenerationWorker(
                                     )
                                 }
                             }
-                            require(loadAdapted == null || revalidateCompleted(checkpointStore, resolvedWorkName, loadAdapted(), allEpisodeIds)) {
+                            require(loadAdapted == null || revalidateCompleted(checkpointStore, resolvedWorkName, loadAdapted() + skippedModerationIds, allEpisodeIds)) {
                                 "执行期间已有章节失效，请从断点恢复"
                             }
                             progressChannel.close()
                             progressJob.join()
                             return@coroutineScope Result.success(
-                                workDataOf(
-                                    KEY_PROJECT_ID to cleanProjectId,
-                                    KEY_STAGE to STAGE_COMPLETED,
-                                    KEY_PROGRESS_PERCENT to 100,
-                                    KEY_OK_COUNT to adaptedTotal
-                                )
+                                if (skippedModerationIds.isEmpty()) {
+                                    workDataOf(
+                                        KEY_PROJECT_ID to cleanProjectId,
+                                        KEY_STAGE to STAGE_COMPLETED,
+                                        KEY_PROGRESS_PERCENT to 100,
+                                        KEY_OK_COUNT to adaptedTotal
+                                    )
+                                } else {
+                                    workDataOf(
+                                        KEY_PROJECT_ID to cleanProjectId,
+                                        KEY_STAGE to STAGE_COMPLETED,
+                                        KEY_PROGRESS_PERCENT to 100,
+                                        KEY_OK_COUNT to adaptedTotal,
+                                        KEY_FAIL_COUNT to skippedModerationIds.size,
+                                        KEY_STATUS_MESSAGE to "已完成（${skippedModerationIds.size} 章触发审核拦截已跳过）"
+                                    )
+                                }
                             )
                         }
 
@@ -1807,6 +1908,22 @@ class BatchGenerationWorker(
                             val stepErr = stepRes.exceptionOrNull()
                             if (stepErr != null) {
                                 if (stepErr is CancellationException || stepErr is Error) throw stepErr
+                                if (isModerationRefusal(stepErr)) {
+                                    adaptLogger.warning("批量拆解章节 $epId 触发审核拦截，已跳过不中断其余章节：${stepErr.message}")
+                                    if (epId !in skippedModerationIds) skippedModerationIds += epId
+                                    val skippedPct = ((chapterOrdinal.toFloat() / total.toFloat()) * 100f)
+                                        .toInt()
+                                        .coerceIn(0, 100)
+                                    progressChannel.trySend(
+                                        workDataOf(
+                                            KEY_PROJECT_ID to cleanProjectId,
+                                            KEY_STAGE to "章节 $epId 触发审核拦截，已跳过 ($chapterOrdinal/$total)",
+                                            KEY_PROGRESS_PERCENT to skippedPct,
+                                            KEY_OK_COUNT to adaptedTotal
+                                        )
+                                    )
+                                    continue
+                                }
                                 progressChannel.close()
                                 progressJob.join()
                                 val (errorCategory, isRetryable) = classifyWorkerError(stepErr)
@@ -1869,18 +1986,29 @@ class BatchGenerationWorker(
                             )
                         }
 
-                        require(loadAdapted == null || revalidateCompleted(checkpointStore, resolvedWorkName, loadAdapted(), allEpisodeIds)) {
+                        require(loadAdapted == null || revalidateCompleted(checkpointStore, resolvedWorkName, loadAdapted() + skippedModerationIds, allEpisodeIds)) {
                             "执行期间已有章节失效，请从断点恢复"
                         }
                         progressChannel.close()
                         progressJob.join()
                         return@coroutineScope Result.success(
-                            workDataOf(
-                                KEY_PROJECT_ID to cleanProjectId,
-                                KEY_STAGE to STAGE_COMPLETED,
-                                KEY_PROGRESS_PERCENT to 100,
-                                KEY_OK_COUNT to adaptedTotal
-                            )
+                            if (skippedModerationIds.isEmpty()) {
+                                workDataOf(
+                                    KEY_PROJECT_ID to cleanProjectId,
+                                    KEY_STAGE to STAGE_COMPLETED,
+                                    KEY_PROGRESS_PERCENT to 100,
+                                    KEY_OK_COUNT to adaptedTotal
+                                )
+                            } else {
+                                workDataOf(
+                                    KEY_PROJECT_ID to cleanProjectId,
+                                    KEY_STAGE to STAGE_COMPLETED,
+                                    KEY_PROGRESS_PERCENT to 100,
+                                    KEY_OK_COUNT to adaptedTotal,
+                                    KEY_FAIL_COUNT to skippedModerationIds.size,
+                                    KEY_STATUS_MESSAGE to "已完成（${skippedModerationIds.size} 章触发审核拦截已跳过）"
+                                )
+                            }
                         )
                     }
 
@@ -2075,6 +2203,12 @@ class BatchGenerationWorker(
         }
         val batchContext = BatchCostContext(batchId)
         var previousContinuity = ""
+        val maxImageConcurrency = imageConfig.effectiveMaxConcurrency()
+        val sunburstSemaphore = Semaphore(minOf(maxImageConcurrency, SUNBURST_MAX_CONCURRENCY))
+        val flashSemaphore = Semaphore(maxImageConcurrency)
+        val effectiveBatchImageConcurrency = resolveDualModelConcurrencyLimit(imageConfig.modelName, maxImageConcurrency)
+        val moderationWarnings = mutableListOf<String>()
+        val comicLogger = java.util.logging.Logger.getLogger("BatchGenerationWorker")
 
         return try {
             val budget = ComicCallBudget(repository, projectId, { !isStopped })
@@ -2163,51 +2297,174 @@ class BatchGenerationWorker(
                             repository.requireProductionAllowed(projectId)
 
                             comicTarget = null
-                            val resultChapter = pipeline.executeBatchChapterLifecycle(
-                                projectId = projectId,
-                                input = input,
-                                meta = meta,
-                                characters = allChars,
-                                scenes = scenes,
-                                creationCtx = creationCtx,
-                                scriptSlot = scriptSlot,
-                                visionSlot = visionSlot,
-                                gate = gate,
-                                imageCostCny = imageCost,
-                                modelDisplayLabel = imageConfig.modelName,
-                                previousContinuity = previousContinuity,
-                                imageMaxConcurrency = imageConfig.effectiveMaxConcurrency(),
-                                reportStage = reportStage,
-                                onChapterUpdated = { chapter ->
-                                    if (comicTarget?.chapter != chapter.id) {
-                                        comicTarget = ComicLink(projectId, chapter.id)
-                                        tryPromoteForeground("第${input.chapterNumber}话 · 查看分镜", doneNow * 100 / total, MODE_BATCH_COMIC, force = true)
+                            val chapterSemaphore = if (isSunburstOrGptImageModel(imageConfig.modelName)) {
+                                sunburstSemaphore
+                            } else {
+                                flashSemaphore
+                            }
+                            suspend fun runChapterLifecycle(): ComicChapter = chapterSemaphore.withPermit {
+                                pipeline.executeBatchChapterLifecycle(
+                                    projectId = projectId,
+                                    input = input,
+                                    meta = meta,
+                                    characters = allChars,
+                                    scenes = scenes,
+                                    creationCtx = creationCtx,
+                                    scriptSlot = scriptSlot,
+                                    visionSlot = visionSlot,
+                                    gate = gate,
+                                    imageCostCny = imageCost,
+                                    modelDisplayLabel = imageConfig.modelName,
+                                    previousContinuity = previousContinuity,
+                                    imageMaxConcurrency = effectiveBatchImageConcurrency,
+                                    reportStage = reportStage,
+                                    onChapterUpdated = { chapter ->
+                                        if (comicTarget?.chapter != chapter.id) {
+                                            comicTarget = ComicLink(projectId, chapter.id)
+                                            tryPromoteForeground("第${input.chapterNumber}话 · 查看分镜", doneNow * 100 / total, MODE_BATCH_COMIC, force = true)
+                                        }
+                                    },
+                                    onRenderedPanel = { cid, panel, last ->
+                                        comicTarget = ComicLink(projectId, cid, panel.id)
+                                        val label = "第${input.chapterNumber}话 · 查看第${panel.panelIndex + 1}格"
+                                        val pct = doneNow * 100 / total
+                                        if (foregroundThrottle.shouldUpdate(label, pct, force = last)) {
+                                            runCatching { setForegroundAsync(buildForegroundInfo(label, pct, MODE_BATCH_COMIC)) }
+                                        }
                                     }
-                                },
-                                onRenderedPanel = { cid, panel, last ->
-                                    comicTarget = ComicLink(projectId, cid, panel.id)
-                                    val label = "第${input.chapterNumber}话 · 查看第${panel.panelIndex + 1}格"
-                                    val pct = doneNow * 100 / total
-                                    if (foregroundThrottle.shouldUpdate(label, pct, force = last)) {
-                                        runCatching { setForegroundAsync(buildForegroundInfo(label, pct, MODE_BATCH_COMIC)) }
+                                ) { _, _, estimateCny, _, block ->
+                                    currentCoroutineContext().ensureActive()
+                                    if (isStopped) throw CancellationException("后台漫画任务已停止")
+                                    require(estimateCny.isFinite() && estimateCny >= 0.0) { "漫画单章费用估算无效" }
+                                    if (checkpointStore.load(workName)?.paused == true) {
+                                        throw CancellationException("后台漫画任务已暂停")
                                     }
+                                    budget.verify()
+                                    repository.requireProductionAllowed(projectId)
+                                    block()
                                 }
-                            ) { _, _, estimateCny, _, block ->
-                                currentCoroutineContext().ensureActive()
-                                if (isStopped) throw CancellationException("后台漫画任务已停止")
-                                require(estimateCny.isFinite() && estimateCny >= 0.0) { "漫画单章费用估算无效" }
-                                if (checkpointStore.load(workName)?.paused == true) {
-                                    throw CancellationException("后台漫画任务已暂停")
+                            }
+                            val resultChapter: ComicChapter? = try {
+                                runChapterLifecycle()
+                            } catch (err: Exception) {
+                                if (err is CancellationException || err is BudgetExceededException ||
+                                    err is ComicCheckpointException
+                                ) {
+                                    throw err
                                 }
-                                budget.verify()
-                                repository.requireProductionAllowed(projectId)
-                                block()
+                                val targetChapterId = comicTarget?.chapter?.takeIf { it.isNotBlank() } ?: input.chapterId
+                                val currentChapter = targetChapterId.takeIf { it.isNotBlank() }?.let { cid ->
+                                    runCatching { comicStore.loadChapter(projectId, cid) }.getOrNull()
+                                }
+                                val failedPanels = currentChapter?.panels.orEmpty().filter {
+                                    it.status == ComicPanelStatus.FAILED || it.needsRedraw
+                                }
+                                val moderationPanels = failedPanels.filter {
+                                    isModerationRefusalMessage(it.failureReason) || isModerationRefusalMessage(it.errorMessage)
+                                }
+                                when {
+                                    moderationPanels.isNotEmpty() && moderationPanels.size == failedPanels.size -> {
+                                        val safetyTier = runCatching {
+                                            ComicBibleStore(comicStore.rootFilesDir).loadBible(projectId)?.cloudSafetyTier
+                                        }.getOrNull() ?: WebtoonCloudSafetyTier.SILHOUETTE_MIST
+                                        var workingChapter = currentChapter
+                                        var anyStillRefused = false
+                                        var nonModerationFailure: Exception? = null
+                                        for (panel in moderationPanels) {
+                                            currentCoroutineContext().ensureActive()
+                                            if (isStopped) throw CancellationException("后台漫画任务已停止")
+                                            budget.verify()
+                                            repository.requireProductionAllowed(projectId)
+                                            val rewrittenPrompt = rewritePromptForModerationRetry(panel.visualPrompt, safetyTier)
+                                            val effectivePanelModel = panel.modelOverride.ifBlank { imageConfig.modelName }
+                                            val retrySemaphore = if (isSunburstOrGptImageModel(effectivePanelModel)) {
+                                                sunburstSemaphore
+                                            } else {
+                                                flashSemaphore
+                                            }
+                                            reportStage("第${input.chapterNumber}话第${panel.panelIndex + 1}格触发审核拦截，已安全改写并重试 1 次…")
+                                            try {
+                                                val latestChapter = workingChapter ?: break
+                                                val retriedChapter = retrySemaphore.withPermit {
+                                                    pipeline.regenerateSinglePanel(
+                                                        projectId = projectId,
+                                                        chapterId = latestChapter.id,
+                                                        panelId = panel.id,
+                                                        promptOverride = rewrittenPrompt,
+                                                        characterPortraitMap = creationCtx.characterPortraitMap,
+                                                        sceneReferenceMap = creationCtx.sceneReferenceMap,
+                                                        characterAppearanceAnchors = creationCtx.characterAppearanceAnchors,
+                                                        sceneConsistencyAnchors = creationCtx.sceneConsistencyAnchors,
+                                                        seed = latestChapter.seed ?: meta.seed,
+                                                        maxRetriesPerPanel = 0,
+                                                        qualityGate = gate,
+                                                        qualityLlmProfile = visionSlot?.first,
+                                                        qualityApiKey = visionSlot?.second.orEmpty(),
+                                                        autoHealFailedPanels = false,
+                                                        expectedChapter = latestChapter,
+                                                        referenceContext = ComicRenderReferenceContext.from(creationCtx)
+                                                    )
+                                                }
+                                                workingChapter = retriedChapter
+                                                val retriedPanel = retriedChapter.panels.firstOrNull { it.id == panel.id }
+                                                if (retriedPanel == null || retriedPanel.status == ComicPanelStatus.FAILED || retriedPanel.needsRedraw) {
+                                                    val reason = retriedPanel?.let {
+                                                        it.failureReason.ifBlank { it.errorMessage }
+                                                    }.orEmpty()
+                                                    if (retriedPanel != null && (isModerationRefusalMessage(reason) || reason.isBlank())) {
+                                                        anyStillRefused = true
+                                                        val warn = "第${input.chapterNumber}话第${panel.panelIndex + 1}格改写重试后仍被审核拦截，已跳过"
+                                                        moderationWarnings += warn
+                                                        comicLogger.warning("漫画批处理审核拦截跳过：project=$projectId, chapter=${latestChapter.id}, panel=${panel.id}, reason=$reason")
+                                                        reportStage(warn)
+                                                    } else {
+                                                        nonModerationFailure = IllegalStateException(
+                                                            reason.ifBlank { "第${panel.panelIndex + 1}格审核改写重试失败" }
+                                                        )
+                                                    }
+                                                }
+                                            } catch (retryErr: Exception) {
+                                                if (retryErr is CancellationException || retryErr is BudgetExceededException ||
+                                                    retryErr is ComicCheckpointException
+                                                ) {
+                                                    throw retryErr
+                                                }
+                                                if (isModerationRefusal(retryErr)) {
+                                                    anyStillRefused = true
+                                                    val warn = "第${input.chapterNumber}话第${panel.panelIndex + 1}格改写重试后仍被审核拦截，已跳过"
+                                                    moderationWarnings += warn
+                                                    comicLogger.warning("漫画批处理审核拦截跳过：project=$projectId, panel=${panel.id}, reason=${retryErr.message}")
+                                                    reportStage(warn)
+                                                } else {
+                                                    nonModerationFailure = retryErr
+                                                }
+                                            }
+                                        }
+                                        if (nonModerationFailure != null) throw nonModerationFailure
+                                        if (anyStillRefused) null else runChapterLifecycle()
+                                    }
+                                    failedPanels.isEmpty() && isModerationRefusal(err) -> {
+                                        val warn = "第${input.chapterNumber}话触发审核拦截，已跳过"
+                                        moderationWarnings += warn
+                                        comicLogger.warning("漫画批处理整话审核拦截跳过：project=$projectId, chapter=${input.chapterId}, reason=${err.message}")
+                                        reportStage(warn)
+                                        null
+                                    }
+                                    else -> throw err
+                                }
                             }
 
                             accumulatedCostCny = readCumulativeCostCny()
-                            previousContinuity = ComicScriptAdapter.summarizePreviousChapterContinuity(resultChapter)
+                            if (resultChapter != null) {
+                                previousContinuity = ComicScriptAdapter.summarizePreviousChapterContinuity(resultChapter)
+                            }
                             val updatedDone = (coordinator.progress.value.completedChapters + 1).coerceAtMost(total)
                             val pct = ((updatedDone.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                            val stageLabel = if (resultChapter != null) {
+                                "已完成第${input.chapterNumber}话 ($updatedDone/$total)"
+                            } else {
+                                "第${input.chapterNumber}话含审核拦截已跳过 ($updatedDone/$total)"
+                            }
                             checkpointStore.update(workName) { current ->
                                 val base = current ?: WorkerCheckpoint(
                                     workName = workName,
@@ -2219,7 +2476,7 @@ class BatchGenerationWorker(
                                     projectId = base.projectId.ifBlank { projectId },
                                     currentIndex = updatedDone,
                                     progressPercent = pct,
-                                    lastStage = if (base.paused) base.lastStage else "已完成第${input.chapterNumber}话 ($updatedDone/$total)",
+                                    lastStage = if (base.paused) base.lastStage else stageLabel,
                                     pauseReason = if (base.paused) base.pauseReason else "",
                                     pauseRefillable = if (base.paused) base.pauseRefillable else false,
                                     maxBudgetCny = maxBudgetCny,
@@ -2229,7 +2486,7 @@ class BatchGenerationWorker(
                                     batchId = batchId
                                 )
                             }
-                            resultChapter.id
+                            resultChapter?.id ?: input.chapterId
                         }
                     } catch (stop: IllegalStateException) {
                         if (stop !is BudgetExceededException && stop !is ComicCheckpointException) throw stop
@@ -2307,12 +2564,23 @@ class BatchGenerationWorker(
                             ComicBatchCoordinator.removeFinishedManifest(canonicalManifest, batchId)
                         }
                         Result.success(
-                            workDataOf(
-                                KEY_PROJECT_ID to projectId,
-                                KEY_STAGE to STAGE_COMPLETED,
-                                KEY_PROGRESS_PERCENT to 100,
-                                KEY_OK_COUNT to batchProgress.completedChapters
-                            )
+                            if (moderationWarnings.isEmpty()) {
+                                workDataOf(
+                                    KEY_PROJECT_ID to projectId,
+                                    KEY_STAGE to STAGE_COMPLETED,
+                                    KEY_PROGRESS_PERCENT to 100,
+                                    KEY_OK_COUNT to batchProgress.completedChapters
+                                )
+                            } else {
+                                workDataOf(
+                                    KEY_PROJECT_ID to projectId,
+                                    KEY_STAGE to STAGE_COMPLETED,
+                                    KEY_PROGRESS_PERCENT to 100,
+                                    KEY_OK_COUNT to batchProgress.completedChapters,
+                                    KEY_FAIL_COUNT to moderationWarnings.size,
+                                    KEY_STATUS_MESSAGE to "已完成（含 ${moderationWarnings.size} 处审核拦截跳过：${moderationWarnings.take(3).joinToString("；")}）"
+                                )
+                            }
                         )
                     }
             }
@@ -2346,11 +2614,16 @@ class BatchGenerationWorker(
                 }
                 Result.retry()
             } else {
+                val errorMessage = if (errorCategory == ERROR_CATEGORY_MODERATION) {
+                    "触发云端内容审核拦截，请调整提示词后重试：${err.message ?: ERROR_CATEGORY_MODERATION}"
+                } else {
+                    err.message ?: "batch_comic_failed"
+                }
                 Result.failure(
                     workDataOf(
                         KEY_PROJECT_ID to projectId,
                         KEY_ERROR_CATEGORY to errorCategory,
-                        KEY_ERROR_MESSAGE to (err.message ?: "batch_comic_failed")
+                        KEY_ERROR_MESSAGE to errorMessage
                     )
                 )
             }

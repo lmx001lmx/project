@@ -37,7 +37,8 @@ data class ActualCostLedgerSummary(
     val byEpisode: List<LedgerGroupSummary>,
     val byProvider: List<LedgerGroupSummary>,
     val recentEntries: List<ActualCostLedgerEntry>,
-    val byStage: Map<String, Double> = emptyMap()
+    val byStage: Map<String, Double> = emptyMap(),
+    val byModel: Map<String, Double> = emptyMap()
 ) {
     companion object {
         val EMPTY = ActualCostLedgerSummary(
@@ -52,7 +53,8 @@ data class ActualCostLedgerSummary(
             byEpisode = emptyList(),
             byProvider = emptyList(),
             recentEntries = emptyList(),
-            byStage = emptyMap()
+            byStage = emptyMap(),
+            byModel = emptyMap()
         )
     }
 }
@@ -83,7 +85,12 @@ object ActualCostLedgerAnalyzer {
 
     const val UNKNOWN_PROJECT_KEY = "__unknown_project__"
     const val UNKNOWN_EPISODE_KEY = "__unknown_episode__"
+    const val UNKNOWN_MODEL_KEY = "unknown"
     const val DEFAULT_STAGE = "image"
+
+    /** 归一化模型键名，用于区分同一 provider（如 OPENAI_COMPAT）下的不同模型。 */
+    fun resolveModelKey(entry: ActualCostLedgerEntry): String =
+        entry.modelName.trim().ifBlank { UNKNOWN_MODEL_KEY }
 
     private val lenientJson = Json {
         ignoreUnknownKeys = true
@@ -174,6 +181,7 @@ object ActualCostLedgerAnalyzer {
         val episodeAgg = linkedMapOf<Pair<String, String>, MutableAgg>()
         val providerAgg = linkedMapOf<String, MutableAgg>()
         val stageAmounts = linkedMapOf<String, Double>()
+        val modelAmounts = linkedMapOf<String, Double>()
 
         var succeeded = 0
         var rejected = 0
@@ -205,6 +213,7 @@ object ActualCostLedgerAnalyzer {
             val providerKey = entry.providerId.ifBlank { entry.providerName.ifBlank { "unknown" } }
             val providerLabel = entry.providerName.ifBlank { entry.providerId.ifBlank { "未知引擎" } }
             val stageKey = resolveStage(entry)
+            val modelKey = resolveModelKey(entry)
 
             projectAgg.getOrPut(projectKey) { MutableAgg(projectLabel) }
                 .add(isSucceeded, amount, duration)
@@ -213,9 +222,13 @@ object ActualCostLedgerAnalyzer {
             providerAgg.getOrPut(providerKey) { MutableAgg(providerLabel) }
                 .add(isSucceeded, amount, duration)
             stageAmounts[stageKey] = (stageAmounts[stageKey] ?: 0.0) + amount
+            modelAmounts[modelKey] = (modelAmounts[modelKey] ?: 0.0) + amount
         }
 
         val sortedByStage = stageAmounts.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
+            .associate { it.key to it.value }
+        val sortedByModel = modelAmounts.entries
             .sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
             .associate { it.key to it.value }
 
@@ -231,8 +244,54 @@ object ActualCostLedgerAnalyzer {
             byEpisode = episodeAgg.map { (key, agg) -> agg.toSummary(key.second) }.sortedByDescending { it.amountCny },
             byProvider = providerAgg.toSummaries(),
             recentEntries = payments.sortedByDescending { it.timestamp }.take(recentLimit.coerceAtLeast(0)),
-            byStage = sortedByStage
+            byStage = sortedByStage,
+            byModel = sortedByModel
         )
+    }
+
+    /** 按模型名称聚合实际花费（排除 historicalCopy），可区分共享同一 provider 的不同模型。 */
+    fun summarizeByModel(entries: List<ActualCostLedgerEntry>): List<LedgerGroupSummary> {
+        val payments = entries.filterNot { it.historicalCopy }
+        if (payments.isEmpty()) return emptyList()
+        val modelAgg = linkedMapOf<String, MutableAgg>()
+        for (entry in payments) {
+            val isSucceeded = entry.outcome.equals("SUCCEEDED", ignoreCase = true)
+            val amount = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
+            val duration = entry.durationSeconds.coerceAtLeast(0)
+            val modelKey = resolveModelKey(entry)
+            val modelLabel = entry.modelName.trim().ifBlank { "未知模型" }
+            modelAgg.getOrPut(modelKey) { MutableAgg(modelLabel) }
+                .add(isSucceeded, amount, duration)
+        }
+        return modelAgg.toSummaries()
+    }
+
+    /** 按（章节 -> 模型）聚合实际花费（排除 historicalCopy）；可选按 projectId 过滤以避免跨项目重名 episodeId 合并。 */
+    fun summarizeByEpisodeAndModel(
+        entries: List<ActualCostLedgerEntry>,
+        shotContext: Map<String, LedgerShotContext> = emptyMap(),
+        chapters: List<LedgerShotContext> = emptyList(),
+        projectId: String? = null
+    ): Map<String, List<LedgerGroupSummary>> {
+        val payments = entries.filterNot { it.historicalCopy }
+        if (payments.isEmpty()) return emptyMap()
+        val labels = LedgerLabels(shotContext, chapters)
+        val projectFilter = projectId?.trim()?.takeIf { it.isNotEmpty() }
+        val grouped = linkedMapOf<String, LinkedHashMap<String, MutableAgg>>()
+        for (entry in payments) {
+            val ctx = labels.resolve(entry)
+            if (projectFilter != null && ctx.projectId != projectFilter) continue
+            val isSucceeded = entry.outcome.equals("SUCCEEDED", ignoreCase = true)
+            val amount = if (entry.amountCny.isFinite() && entry.amountCny > 0.0) entry.amountCny else 0.0
+            val duration = entry.durationSeconds.coerceAtLeast(0)
+            val episodeKey = ctx.episodeId.ifBlank { UNKNOWN_EPISODE_KEY }
+            val modelKey = resolveModelKey(entry)
+            val modelLabel = entry.modelName.trim().ifBlank { "未知模型" }
+            val bucket = grouped.getOrPut(episodeKey) { linkedMapOf() }
+            bucket.getOrPut(modelKey) { MutableAgg(modelLabel) }
+                .add(isSucceeded, amount, duration)
+        }
+        return grouped.mapValues { (_, modelAgg) -> modelAgg.toSummaries() }
     }
 
     /** 导出 CSV（含 UTF-8 BOM 友好的纯文本，字段按 RFC4180 转义）。 */

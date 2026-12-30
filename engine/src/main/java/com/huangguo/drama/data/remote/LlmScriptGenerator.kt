@@ -917,7 +917,13 @@ class LlmScriptGenerator(
         budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
         firstEpisodeNumber: Int = 1,
         previousChapterSummary: String = "",
-        targetShotCount: Int = 0
+        targetShotCount: Int = 0,
+        mode: ChapterScriptMode = ChapterScriptMode.LOCKED,
+        tensionArcPreset: WebtoonTensionArcPreset = WebtoonTensionArcPreset.AUTO,
+        relationshipContext: String = "",
+        characterVoiceContext: String = "",
+        cloudSafetyTier: WebtoonCloudSafetyTier? = null,
+        arcContextBlock: String = ""
     ): List<GeneratedScriptResult> {
         val trimmedNovel = novelText.trim()
         if (trimmedNovel.isEmpty()) {
@@ -945,7 +951,13 @@ class LlmScriptGenerator(
                     existingScenes = accumulatedScenes,
                     previousChapterSummary = runningMemory,
                     targetShotCount = targetShotCount,
-                    budgetGate = budgetGate
+                    budgetGate = budgetGate,
+                    arcContextBlock = arcContextBlock,
+                    mode = mode,
+                    tensionArcPreset = tensionArcPreset,
+                    relationshipContext = relationshipContext,
+                    characterVoiceContext = characterVoiceContext,
+                    cloudSafetyTier = cloudSafetyTier
                 )
                 val newChars = adapted.characters.filter { ch ->
                     accumulatedCharacters.none { it.id == ch.id }
@@ -969,11 +981,26 @@ class LlmScriptGenerator(
             }
             return results
         }
-        if (config.apiKey.isBlank() || config.baseUrl.isBlank()) return adaptSegments()
-        return checkpoints.resume(
-            "novel", project.id, config.baseUrl, config.modelName, config.temperature.toString(),
-            count.toString(), trimmedNovel, firstEpisodeNumber.toString(), previousChapterSummary
-        ) { adaptSegments() }
+        if (mode == ChapterScriptMode.LOCAL || config.apiKey.isBlank() || config.baseUrl.isBlank()) return adaptSegments()
+        val extraKeyParts = buildList {
+            if (mode != ChapterScriptMode.LOCKED) add("mode=${mode.name}")
+            if (tensionArcPreset != WebtoonTensionArcPreset.AUTO) add("arc=${tensionArcPreset.name}")
+            if (relationshipContext.isNotBlank()) add("rel=${relationshipContext.trim()}")
+            if (characterVoiceContext.isNotBlank()) add("voice=${characterVoiceContext.trim()}")
+            if (cloudSafetyTier != null) add("safety=${cloudSafetyTier.name}")
+            if (arcContextBlock.isNotBlank()) add("arcCtx=${arcContextBlock.trim()}")
+        }
+        val keyInputs = buildList {
+            add(config.baseUrl)
+            add(config.modelName)
+            add(config.temperature.toString())
+            add(count.toString())
+            add(trimmedNovel)
+            add(firstEpisodeNumber.toString())
+            add(previousChapterSummary)
+            addAll(extraKeyParts)
+        }.toTypedArray()
+        return checkpoints.resume("novel", project.id, *keyInputs) { adaptSegments() }
     }
 
     suspend fun adaptNovelChapterFaithfully(
@@ -1221,7 +1248,9 @@ class LlmScriptGenerator(
                     tensionArcPreset = tensionArcPreset,
                     relationshipContext = relationshipContext,
                     characterVoiceContext = characterVoiceContext,
-                    cloudSafetyTier = cloudSafetyTier
+                    cloudSafetyTier = cloudSafetyTier,
+                    prevWardrobe = carriedWardrobe,
+                    prevCharWardrobes = carriedCharWardrobes
                 )
             }
 
@@ -1506,7 +1535,9 @@ class LlmScriptGenerator(
         tensionArcPreset: WebtoonTensionArcPreset = WebtoonTensionArcPreset.AUTO,
         relationshipContext: String = "",
         characterVoiceContext: String = "",
-        cloudSafetyTier: WebtoonCloudSafetyTier? = null
+        cloudSafetyTier: WebtoonCloudSafetyTier? = null,
+        prevWardrobe: WardrobeDishevelment = WardrobeDishevelment.NEAT,
+        prevCharWardrobes: Map<String, WardrobeDishevelment> = emptyMap()
     ): GeneratedScriptBundle {
         val endpoint = scriptEndpoint(config)
 
@@ -1724,13 +1755,13 @@ class LlmScriptGenerator(
             val (pinnedForRetry, _) = splitPinnedDirectivesFromSummary(previousChapterSummary)
             val round = MAX_TAIL_CONTINUATION_ROUNDS - maxTailContinuationRounds + 1
             val remainingShots = NovelHandoff.tailTarget(targetShotCount, finalShots.size, remainingTail.length, chapterText.length)
-            val (tailHint, _, _) = buildChunkTailSummaryWithState(
+            val (tailHint, nextWardrobe, nextCharWardrobes) = buildChunkTailSummaryWithState(
                 chunkText = coveredPrefix,
                 chunkShots = finalShots,
                 directionHintsByShotId = finalDirectionHints,
                 characters = (existingCharacters + finalChars).distinctBy { it.id },
-                prevWardrobe = WardrobeDishevelment.NEAT,
-                prevCharWardrobes = emptyMap()
+                prevWardrobe = prevWardrobe,
+                prevCharWardrobes = prevCharWardrobes
             )
             val retryContext = buildPinnedAndRollingContext(
                 pinnedDirectives = pinnedForRetry,
@@ -1754,7 +1785,10 @@ class LlmScriptGenerator(
                 maxTailContinuationRounds = maxTailContinuationRounds - 1,
                 tensionArcPreset = tensionArcPreset,
                 relationshipContext = relationshipContext,
-                characterVoiceContext = characterVoiceContext
+                characterVoiceContext = characterVoiceContext,
+                cloudSafetyTier = cloudSafetyTier,
+                prevWardrobe = nextWardrobe,
+                prevCharWardrobes = nextCharWardrobes
             )
             val baseShotCount = finalShots.size
             retryBundle.continuityDeltaJson?.takeIf { it.isNotBlank() }?.let { raw ->

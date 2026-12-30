@@ -83,7 +83,11 @@ enum class ComicDefectCategory(val label: String) {
     /** 双人贴近时的肢体穿模、多余手臂或多指粘连。 */
     LIMB_CLIPPING_OR_EXTRA_DIGITS("肢体穿模/多指"),
     /** 云端模型偶发把对白、拟声词或乱码文字画进无字底图。 */
-    BAKED_TEXT_ARTIFACT("底图误绘文字/乱码")
+    BAKED_TEXT_ARTIFACT("底图误绘文字/乱码"),
+    /** 角色五官、发型或身份标识相对参考图发生漂移。 */
+    FACE_IDENTITY_DRIFT("角色五官/身份漂移"),
+    /** 画风、线条、色彩或光影质感偏离目标风格。 */
+    STYLE_INCONSISTENCY("画风/色彩不一致")
 }
 
 @Serializable
@@ -470,13 +474,34 @@ class ComicQualityGate(
         val cleanedIssues = result.issues
             .map { it.trim() }
             .filter { it.isNotEmpty() }
-        val passed = result.passed && normalizedScore >= effectivePassThreshold
-        val summary = result.summary.trim().ifBlank {
-            if (passed) {
-                "视觉质检通过（${normalizedScore} 分）"
-            } else {
-                "视觉质检未通过（${normalizedScore} 分，低于阈值 ${effectivePassThreshold} 分）"
+            .toMutableList()
+        val rubricFloorFailures = result.rubricScores.entries
+            .mapNotNull { (rawKey, rawScore) ->
+                val key = rawKey.trim().lowercase(Locale.ROOT)
+                val clampedScore = rawScore.coerceIn(0, 100)
+                if (key in CRITICAL_RUBRIC_KEYS && clampedScore < CRITICAL_RUBRIC_FLOOR) {
+                    key to clampedScore
+                } else {
+                    null
+                }
             }
+            .sortedBy { it.first }
+        for ((key, score) in rubricFloorFailures) {
+            val label = CRITICAL_RUBRIC_LABELS[key] ?: key
+            cleanedIssues += "分项评分硬阈值未达标：${label}（$key=${score}，最低要求 ${CRITICAL_RUBRIC_FLOOR}）"
+        }
+        val passed = result.passed && normalizedScore >= effectivePassThreshold && rubricFloorFailures.isEmpty()
+        val rubricFloorSummary = rubricFloorFailures.joinToString("、") { (key, score) ->
+            "${CRITICAL_RUBRIC_LABELS[key] ?: key}=$score"
+        }
+        val rawSummary = result.summary.trim()
+        val summary = when {
+            rawSummary.isBlank() && passed -> "视觉质检通过（${normalizedScore} 分）"
+            rawSummary.isBlank() && rubricFloorFailures.isNotEmpty() ->
+                "视觉质检未通过（${normalizedScore} 分，分项未达硬阈值 ${CRITICAL_RUBRIC_FLOOR} 分：$rubricFloorSummary）"
+            rawSummary.isBlank() -> "视觉质检未通过（${normalizedScore} 分，低于阈值 ${effectivePassThreshold} 分）"
+            rubricFloorFailures.isNotEmpty() -> "$rawSummary · 分项硬阈值未达标：$rubricFloorSummary"
+            else -> rawSummary
         }
         val suggestedFix = if (passed && cleanedIssues.isEmpty()) {
             ""
@@ -513,13 +538,19 @@ class ComicQualityGate(
         summary: String,
         issues: List<String>
     ): List<ComicDefectCategory> {
-        val corpus = (issues + summary).joinToString(" ").lowercase(Locale.ROOT)
-        if (corpus.isBlank()) return emptyList()
+        val segments = (issues + summary)
+            .map { it.lowercase(Locale.ROOT) }
+            .filter { it.isNotBlank() }
+        if (segments.isEmpty()) return emptyList()
+        val corpus = segments.joinToString(" ")
         return buildList {
             val expectsUndress = panel.director?.anyWardrobeSuppressesBase() == true
-            if (containsAny(corpus, RECLOTHED_KEYWORDS) ||
-                (expectsUndress && containsAny(corpus, listOf("西装", "衬衫", "外套", "suit", "jacket", "clothed")))
-            ) {
+            val reclothedKeywords = if (expectsUndress) {
+                RECLOTHED_KEYWORDS + UNDRESS_GARMENT_KEYWORDS
+            } else {
+                RECLOTHED_KEYWORDS
+            }
+            if (hasUnnegatedMatch(segments, reclothedKeywords)) {
                 add(ComicDefectCategory.RECLOTHED_REGRESSION)
             }
             if (containsAny(corpus, ANATOMY_KEYWORDS) || containsAny(corpus, CLIPPING_KEYWORDS)) {
@@ -527,6 +558,12 @@ class ComicQualityGate(
             }
             if (containsAny(corpus, TEXT_OR_WATERMARK_KEYWORDS)) {
                 add(ComicDefectCategory.BAKED_TEXT_ARTIFACT)
+            }
+            if (hasUnnegatedMatch(segments, FACE_IDENTITY_KEYWORDS)) {
+                add(ComicDefectCategory.FACE_IDENTITY_DRIFT)
+            }
+            if (hasUnnegatedMatch(segments, STYLE_INCONSISTENCY_KEYWORDS)) {
+                add(ComicDefectCategory.STYLE_INCONSISTENCY)
             }
         }
     }
@@ -549,10 +586,11 @@ class ComicQualityGate(
         issues: List<String>,
         passed: Boolean
     ): String {
-        val corpus = (issues + summary).joinToString(" ").lowercase(Locale.ROOT)
+        val segments = (issues + summary).map { it.lowercase(Locale.ROOT) }.filter { it.isNotBlank() }
+        val corpus = segments.joinToString(" ")
         val suggestions = mutableListOf<String>()
 
-        if (containsAny(corpus, RECLOTHED_KEYWORDS)) {
+        if (hasUnnegatedMatch(segments, RECLOTHED_KEYWORDS)) {
             suggestions += "检测到自主和谐「穿回衣服」：建议切换为纯头部肖像参考图、清空基础服饰锚点后重绘，并在剧本层启用云端含蓄借位/剪影水雾视觉转译。"
         }
 
@@ -588,10 +626,69 @@ class ComicQualityGate(
     private fun containsAny(text: String, keywords: List<String>): Boolean =
         keywords.any { keyword -> text.contains(keyword) }
 
+    private fun hasUnnegatedMatch(segments: List<String>, keywords: List<String>): Boolean {
+        for (segment in segments) {
+            val clauses = CLAUSE_SPLIT_REGEX.split(segment)
+            for (clause in clauses) {
+                if (clause.isBlank()) continue
+                for (keyword in keywords) {
+                    if (clauseHasUnnegatedKeyword(clause, keyword)) return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun clauseHasUnnegatedKeyword(clause: String, keyword: String): Boolean {
+        val isAscii = keyword.all { it.code < 128 }
+        var searchFrom = 0
+        while (searchFrom < clause.length) {
+            val idx = clause.indexOf(keyword, searchFrom)
+            if (idx < 0) return false
+            val end = idx + keyword.length
+            searchFrom = end
+            if (isAscii) {
+                val leftOk = idx == 0 || !clause[idx - 1].isLetter()
+                val rightOk = end == clause.length || !clause[end].isLetter()
+                if (!leftOk || !rightOk) continue
+            }
+            val prefix = clause.substring(max(0, idx - 24), idx)
+            val suffix = clause.substring(end, min(clause.length, end + 28))
+            if (!isMatchNegated(prefix, suffix)) return true
+        }
+        return false
+    }
+
+    private fun isMatchNegated(prefix: String, suffix: String): Boolean {
+        // Double negation on a removal verb (e.g. "没有脱下西装", "did not remove suit", "西装未脱下") means still present.
+        if (DOUBLE_NEGATED_REMOVAL_PREFIX_ZH.containsMatchIn(prefix) ||
+            DOUBLE_NEGATED_REMOVAL_PREFIX_EN.containsMatchIn(prefix)
+        ) {
+            return false
+        }
+        if (NEGATION_PREFIX_ZH.containsMatchIn(prefix) || NEGATION_PREFIX_EN.containsMatchIn(prefix)) {
+            return true
+        }
+        if (DOUBLE_NEGATED_REMOVAL_SUFFIX_ZH.containsMatchIn(suffix) ||
+            DOUBLE_NEGATED_REMOVAL_SUFFIX_EN.containsMatchIn(suffix)
+        ) {
+            return false
+        }
+        return NEGATION_SUFFIX_ZH.containsMatchIn(suffix) || NEGATION_SUFFIX_EN.containsMatchIn(suffix)
+    }
+
     companion object {
         const val DEFAULT_PASS_THRESHOLD: Int = 72
+        const val CRITICAL_RUBRIC_FLOOR: Int = 55
         const val LOCAL_FALLBACK_SCORE: Int = 80
         const val MAX_PD_HARD_ANCHORS: Int = 3
+        val CRITICAL_RUBRIC_KEYS: Set<String> = setOf("identity", "anatomy", "text_artifact", "wardrobe")
+        private val CRITICAL_RUBRIC_LABELS: Map<String, String> = mapOf(
+            "identity" to "角色一致性",
+            "anatomy" to "人体结构",
+            "text_artifact" to "无文字纯净度",
+            "wardrobe" to "服装状态"
+        )
 
         fun measureLocalStyleMetrics(
             file: File,
@@ -741,6 +838,61 @@ class ComicQualityGate(
         private val RECLOTHED_KEYWORDS = listOf(
             "穿回", "穿衣", "自动穿", "画回衣服", "和谐", "多穿", "完整西装", "完整外衣",
             "reclothed", "clothed again", "fully clothed", "put clothes back", "censored outfit"
+        )
+
+        private val UNDRESS_GARMENT_KEYWORDS = listOf(
+            "西装", "衬衫", "外套", "suit", "jacket", "clothed"
+        )
+
+        private val FACE_IDENTITY_KEYWORDS = listOf(
+            "撞脸", "串脸", "换脸", "脸型漂移", "五官漂移", "五官走样", "人物漂移", "角色漂移",
+            "身份漂移", "发型漂移", "发型不一致", "外貌不一致", "外貌漂移", "五官不一致", "走样",
+            "face swap", "identity drift", "face drift", "wrong face", "inconsistent face",
+            "identity", "character drift", "hair drift"
+        )
+
+        private val STYLE_INCONSISTENCY_KEYWORDS = listOf(
+            "画风偏差", "画风不一致", "画风不符", "画风突兀", "画风跑偏", "画风跳变", "画风错误",
+            "风格偏差", "风格不一致", "风格不符", "风格跑偏", "色彩溢出", "彩色溢出", "混入彩色",
+            "色彩污染", "彩色污染", "上色不一致", "黑白混彩", "偏写实", "变成3d",
+            "style mismatch", "style drift", "inconsistent style", "wrong style",
+            "style inconsistency", "color leak", "photorealistic"
+        )
+
+        private val CLAUSE_SPLIT_REGEX = Regex(
+            """[，,。；;！!？?、\n\r]+|但是|不过|然而|但|\b(?:but|however|instead|yet)\b"""
+        )
+
+        private val DOUBLE_NEGATED_REMOVAL_PREFIX_ZH = Regex(
+            """(?:没有|没|未能|并未|未|不曾|不能|无法)[^\s，。；！？,.;!?]{0,2}(?:褪去|褪下|脱下|脱掉|脱去|卸下|摘下|解开|敞开|滑落|除去|去除|脱了|剥去|剥下)[^\s，。；！？,.;!?]{0,2}$"""
+        )
+
+        private val DOUBLE_NEGATED_REMOVAL_PREFIX_EN = Regex(
+            """\b(?:not|never|didn't|did\s+not|hasn't|has\s+not|haven't|have\s+not|failed\s+to|unable\s+to)\s+(?:\w+\s+){0,2}(?:remove|removed|removing|take\s+off|took\s+off|taken\s+off|shed|strip|stripped|unbutton|unbuttoned|open|opened|loosen|loosened)\b[\w\s'-]{0,12}$"""
+        )
+
+        private val NEGATION_PREFIX_ZH = Regex(
+            """(?:没有|没|未曾|未能|并未|并无|未|无|非|不曾|不再|不会|不是|无需|不需要|勿|严禁|禁止|避免|防止|已褪去|已脱下|已脱掉|已脱去|已褪下|褪去|褪下|脱下|脱掉|脱去|卸下|摘下|除去|去除|脱了|脱|解开|敞开|拉开|滑落|半褪|半脱|扯开|撕开|剥去|剥下)[^\s，。；！？,.;!?]{0,4}$"""
+        )
+
+        private val NEGATION_PREFIX_EN = Regex(
+            """\b(?:no|not|never|without|none|neither|nor|removed|remove|removing|taken\s+off|taking\s+off|took\s+off|stripped|undressed|unbuttoned|opened|loosened|shed)\b[\w\s'-]{0,16}$"""
+        )
+
+        private val DOUBLE_NEGATED_REMOVAL_SUFFIX_ZH = Regex(
+            """^\s*(?:未|没|没有|并未|未能|无法)[^\s，。；！？,.;!?]{0,2}(?:褪去|褪下|脱下|脱掉|脱去|卸下|滑落|去除|去掉|移除|解开|敞开)"""
+        )
+
+        private val DOUBLE_NEGATED_REMOVAL_SUFFIX_EN = Regex(
+            """^\s*(?:(?:is|was|are|were|has|have|been)\s+){0,2}(?:not|never|isn't|wasn't|aren't|weren't|hasn't|haven't|didn't|failed\s+to)\s+(?:been\s+)?(?:removed|off|taken\s+off|unbuttoned|opened|loosened|stripped)\b"""
+        )
+
+        private val NEGATION_SUFFIX_ZH = Regex(
+            """^\s*(?:已|已经|被|完全)?(?:褪去|褪下|脱下|脱掉|脱去|卸下|滑落|去除|去掉|移除|不在|不存在|未出现|无残留|扯开|撕开|解开|敞开|未成功|失败)"""
+        )
+
+        private val NEGATION_SUFFIX_EN = Regex(
+            """^\s*(?:is\s+|was\s+|are\s+|were\s+|has\s+been\s+|have\s+been\s+|already\s+|fully\s+|partially\s+|half\s+)?(?:removed|off|taken\s+off|gone|absent|missing|unbuttoned|open|opened|loosened|discarded|dropped|undone|stripped)\b"""
         )
 
         private val CLIPPING_KEYWORDS = listOf(

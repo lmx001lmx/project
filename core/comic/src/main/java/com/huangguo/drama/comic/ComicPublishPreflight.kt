@@ -1906,6 +1906,7 @@ object ComicPublishExporter {
         val totalChapters: Int = 0
     )
 
+    @OptIn(ExperimentalSerializationApi::class)
     @Serializable
     private data class ComicLayeredBubbleExport(
         val id: String,
@@ -1919,9 +1920,14 @@ object ComicPublishExporter {
         val tailTowardY: Float? = null,
         val fontScale: Float = 1.0f,
         val verticalTextOverride: Boolean? = null,
-        val caption: ComicCaption? = null
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val sfxStyle: ComicSfxStyle? = null,
+        val caption: ComicCaption? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val captionStyle: ComicCaptionStyle? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val placementZone: ComicBubblePlacementZone = ComicBubblePlacementZone.IN_PANEL,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val targetSubPanel: ComicBubbleSubPanel = ComicBubbleSubPanel.PRIMARY
     )
 
+    @OptIn(ExperimentalSerializationApi::class)
     @Serializable
     private data class ComicLayeredPanelExport(
         val id: String,
@@ -1938,6 +1944,7 @@ object ComicPublishExporter {
         val poseTemplateTag: String = "",
         val lightingKey: String? = null,
         val accentColorHint: String = "",
+        @EncodeDefault(EncodeDefault.Mode.NEVER) val occlusionRegions: List<ComicOcclusionRegion> = emptyList(),
         val bubbles: List<ComicLayeredBubbleExport> = emptyList()
     )
 
@@ -1993,6 +2000,7 @@ object ComicPublishExporter {
                 poseTemplateTag = panel.poseTemplateTag,
                 lightingKey = panel.lightingKey?.name,
                 accentColorHint = panel.accentColorHint,
+                occlusionRegions = panel.occlusionRegions,
                 bubbles = panel.bubbles.map { bubble ->
                     ComicLayeredBubbleExport(
                         id = bubble.id,
@@ -2006,7 +2014,11 @@ object ComicPublishExporter {
                         tailTowardY = bubble.tailTowardY,
                         fontScale = bubble.fontScale,
                         verticalTextOverride = bubble.verticalTextOverride,
-                        caption = bubble.caption
+                        sfxStyle = bubble.sfxStyle,
+                        caption = bubble.caption,
+                        captionStyle = bubble.captionStyle,
+                        placementZone = bubble.placementZone,
+                        targetSubPanel = bubble.targetSubPanel
                     )
                 }
             )

@@ -365,17 +365,109 @@ enum class WebtoonCloudSafetyTier(
     fun sanitizeCloudVisualPrompt(raw: String): String {
         if (raw.isBlank()) return raw
         var out = raw
+        val nudityZh = when (this) {
+            ROMANTIC_TENSION -> "肩颈与锁骨微露，轻薄衣料自然垂落"
+            CLASSIC_IMPLIED -> "肩颈微露，被单与前景衣褶含蓄遮掩"
+            SILHOUETTE_MIST -> "逆光剪影轮廓与水雾暗影遮掩"
+        }
+        val upperTorsoZh = when (this) {
+            ROMANTIC_TENSION -> "精致锁骨与微敞领口线条"
+            CLASSIC_IMPLIED -> "肩颈与上身柔光曲线，领口衣褶半掩"
+            SILHOUETTE_MIST -> "柔和逆光下的上身轮廓与垂坠织物"
+        }
+        val lingerieZh = when (this) {
+            ROMANTIC_TENSION -> "轻薄丝绸居家服与微乱褶皱"
+            CLASSIC_IMPLIED -> "贴身织物垂坠边缘与局部构图裁切"
+            SILHOUETTE_MIST -> "暗光薄纱轮廓与柔和虚化层次"
+        }
+        val lowerBodyZh = when (this) {
+            ROMANTIC_TENSION -> "腰际衣褶与克制的景别裁切"
+            CLASSIC_IMPLIED -> "画面边缘借位与前景织物遮挡"
+            SILHOUETTE_MIST -> "暗影帷幕与柔焦逆光遮蔽"
+        }
+        val explicitActZh = when (this) {
+            ROMANTIC_TENSION -> "热切相拥、贴近低吻与急促呼吸的张力"
+            CLASSIC_IMPLIED -> "交叠肩背与前景虚化的含蓄亲密构图"
+            SILHOUETTE_MIST -> "暗室强逆光下相拥剪影与升腾水雾氛围"
+        }
+        val kissZh = when (this) {
+            ROMANTIC_TENSION -> "热切亲吻与交缠呼吸"
+            CLASSIC_IMPLIED -> "侧脸借位亲吻与半掩光影"
+            SILHOUETTE_MIST -> "逆光雾气中的亲吻剪影"
+        }
+        val touchZh = when (this) {
+            ROMANTIC_TENSION -> "指尖轻抚与贴近呼吸的暧昧张力"
+            CLASSIC_IMPLIED -> "颈侧与肩线局部特写，指尖轻扣衣褶的含蓄借位"
+            SILHOUETTE_MIST -> "逆光轮廓中贴近的剪影与柔和雾气"
+        }
+        val breathMoodZh = when (this) {
+            ROMANTIC_TENSION -> "微红双颊、轻启唇瓣与急促呼吸"
+            CLASSIC_IMPLIED -> "泛红眼尾、微颤睫毛与轻咬唇瓣的局部反应特写"
+            SILHOUETTE_MIST -> "柔焦暗光下的微汗侧颜剪影与朦胧呼吸感"
+        }
+        val coercionZh = when (this) {
+            ROMANTIC_TENSION -> "强势对峙与呼吸压迫的戏剧张力"
+            CLASSIC_IMPLIED -> "压迫对峙的借位构图与手腕轻扣特写"
+            SILHOUETTE_MIST -> "浓重暗影剪影与百叶窗光条的戏剧对峙"
+        }
+        val nudityEn = when (this) {
+            ROMANTIC_TENSION -> "bare shoulder and collarbone hint with softly draped fabric"
+            CLASSIC_IMPLIED -> "tastefully draped fabric and partial off-screen framing with soft rim light"
+            SILHOUETTE_MIST -> "dramatic backlit silhouette softened by warm mist and shadow veil"
+        }
+        val upperTorsoEn = when (this) {
+            ROMANTIC_TENSION -> "delicate collarbone and slightly open neckline"
+            CLASSIC_IMPLIED -> "upper torso silhouette framed with draped fabric and shallow depth of field"
+            SILHOUETTE_MIST -> "softly backlit upper torso silhouette veiled in steam and shadow"
+        }
+        val lingerieEn = when (this) {
+            ROMANTIC_TENSION -> "delicate silk loungewear with soft drapery"
+            CLASSIC_IMPLIED -> "draped fabric edge and partial close-up crop"
+            SILHOUETTE_MIST -> "sheer fabric silhouette veiled in dim backlight"
+        }
+        val lowerBodyEn = when (this) {
+            ROMANTIC_TENSION -> "waistline fabric folds cropped out of frame"
+            CLASSIC_IMPLIED -> "off-screen partial crop behind foreground drapery"
+            SILHOUETTE_MIST -> "obscured by moody shadow veil and diffused backlight"
+        }
+        val explicitActEn = when (this) {
+            ROMANTIC_TENSION -> "passionate close embrace with lingering breath and emotional tension"
+            CLASSIC_IMPLIED -> "implied intimate framing with overlapping shoulders, partial crop, and soft focus"
+            SILHOUETTE_MIST -> "entwined silhouettes in strong backlight, warm mist, and soft shadow veil"
+        }
+        val euphemismEn = when (this) {
+            ROMANTIC_TENSION -> "parted lips, flushed cheeks, and warm close-breath intimacy"
+            CLASSIC_IMPLIED -> "partial close-up on trembling eyelashes, flushed collarbone, and off-screen romantic framing"
+            SILHOUETTE_MIST -> "soft-focus backlit profile silhouette surrounded by warm steam and shadow"
+        }
+        val moodToneEn = when (this) {
+            ROMANTIC_TENSION -> "intense romantic tension"
+            CLASSIC_IMPLIED -> "implied romantic framing with partial crop"
+            SILHOUETTE_MIST -> "moody backlit silhouette and mist atmosphere"
+        }
+        val coercionEn = when (this) {
+            ROMANTIC_TENSION -> "dramatic high-tension webtoon confrontation"
+            CLASSIC_IMPLIED -> "tense confrontation framed with dramatic partial crop and shadow"
+            SILHOUETTE_MIST -> "dramatic silhouette confrontation cut by moody blinds backlight and shadow veil"
+        }
         val replacements = listOf(
-            Regex("全裸|赤裸|赤身裸体|光着身子|一丝不挂|裸体|裸露|光裸") to "肩颈微露、被单与柔光遮掩",
-            Regex("胸部|乳房|酥胸|双峰|乳沟|乳头|乳晕|胸口暴露") to "锁骨与微敞领口曲线",
-            Regex("下体|私处|隐私部位|性器|肉棒|阴部|臀部裸露|露臀") to "前景被单与暗影遮挡",
-            Regex("性交|做爱|交合|抽插|欢好|肉体纠缠|床戏|高潮迭起|泄出|精液|爱液|淫水") to "暗室逆光下紧拥交叠的剪影与急促呼吸",
-            Regex("捆绑|强暴|强奸|侵犯|迷药|催情|凌辱|舔舐下身") to "压迫对峙的戏剧张力构图与阴影特写",
-            Regex("淫荡|骚货|呻吟浪叫|娇喘连连") to "眼神迷离、唇瓣微启与急促呼吸氛围",
-            Regex("""(?<![A-Za-z])(?:nude|naked|fully\s+nude|completely\s+naked|bare\s+breasts?|breasts?|nipples?|areola|genitals?|penis|vagina|pussy|dick|cock|explicit\s+sex|intercourse|penetration|orgasm|cum|semen|nsfw|erotic\s+nudity|topless|bottomless)(?![A-Za-z])""", RegexOption.IGNORE_CASE) to
-                "tastefully draped in soft sheets with warm rim lighting and shallow depth of field",
-            Regex("""(?<![A-Za-z])(?:bondage|rape|non-consensual|sexual\s+assault|fetish\s+restraint)(?![A-Za-z])""", RegexOption.IGNORE_CASE) to
-                "dramatic tense webtoon confrontation in moody shadow lighting"
+            Regex("捆绑|强暴|强奸|侵犯|迷药|催情|凌辱|舔舐下身|强制占有") to coercionZh,
+            Regex("全裸|赤裸|赤身裸体|光着身子|一丝不挂|裸体|裸露|光裸|褪尽衣物?|褪尽|衣衫尽褪|赤身|脱光|脱得精光") to nudityZh,
+            Regex("胸部暴露|胸口暴露|丰满胸脯|挺翘双乳|胸部|乳房|酥胸|双峰|乳沟|乳头|乳晕") to upperTorsoZh,
+            Regex("蕾丝内衣|情趣内衣|透视内衣|半透明内衣|透视装|丁字裤|撩起裙摆|掀裙|裙底") to lingerieZh,
+            Regex("隐私部位|臀部裸露|翘臀裸露|露臀|下体|私处|性器|肉棒|阴部|阴茎|阴道|花穴|密处") to lowerBodyZh,
+            Regex("肉体纠缠|高潮迭起|性交|做爱|交合|抽插|欢好|床戏|泄出|精液|爱液|淫水|口交|深喉|指交|骑乘|跨坐在身上") to explicitActZh,
+            Regex("湿吻|舌吻|深吻|激吻") to kissZh,
+            Regex("啃咬锁骨|吮吸|摩挲|爱抚|揉捏|舔舐") to touchZh,
+            Regex("娇喘连连|呻吟浪叫|潮红失神|颤栗求欢|娇喘|喘息|呻吟|低喘|轻吟|淫荡|骚货") to breathMoodZh,
+            Regex("""(?<![A-Za-z])(?:non-consensual|sexual\s+assault|fetish\s+restraint|coerced\s+intimacy|bondage|rape)(?![A-Za-z])""", RegexOption.IGNORE_CASE) to coercionEn,
+            Regex("""(?<![A-Za-z])(?:fully\s+nude|completely\s+naked|erotic\s+nudity|undressed\s+body|nude|naked|topless|bottomless|nsfw)(?![A-Za-z])""", RegexOption.IGNORE_CASE) to nudityEn,
+            Regex("""(?<![A-Za-z])(?:bare\s+breasts?|breasts?|bosoms?|bustline|cleavage|nipples?|areolae?)(?![A-Za-z])""", RegexOption.IGNORE_CASE) to upperTorsoEn,
+            Regex("""(?<![A-Za-z])(?:see[- ]?through\s+underwear|sheer\s+underwear|bra\s+strap\s+slip|lifted\s+skirt|lingerie|panties|thong|upskirt)(?![A-Za-z])""", RegexOption.IGNORE_CASE) to lingerieEn,
+            Regex("""(?<![A-Za-z])(?:groin\s+exposure|bare\s+butt(?:ocks)?|genitals?|genitalia|penis|vagina|pussy|dick|cock)(?![A-Za-z])""", RegexOption.IGNORE_CASE) to lowerBodyEn,
+            Regex("""(?<![A-Za-z])(?:explicit\s+sex|sex\s+scene|oral\s+sex|grinding\s+against|intercourse|penetration|orgasm|climaxing|blowjob|fingering|straddling|semen|cum)(?![A-Za-z])""", RegexOption.IGNORE_CASE) to explicitActEn,
+            Regex("""(?<![A-Za-z])(?:panting\s+heavily|licking\s+neck|caressing\s+bare\s+skin|aroused\s+expression|french\s+kiss(?:ing)?|deep\s+kiss(?:ing)?|moaning|groaning|suckling|fondling|groping)(?![A-Za-z])""", RegexOption.IGNORE_CASE) to euphemismEn,
+            Regex("""(?<![A-Za-z])(?:seductive\s+nudity|steamy\s+sex|erotic|explicit|lewd|lustful)(?![A-Za-z])""", RegexOption.IGNORE_CASE) to moodToneEn
         )
         for ((regex, replacement) in replacements) {
             out = regex.replace(out, replacement)

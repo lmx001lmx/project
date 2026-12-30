@@ -29,7 +29,7 @@ data class PanelComparison(val panel: ComicPanel, val shot: StoryboardShot?, val
 data class SyncRequest(val panelId: String, val shotId: String?, val direction: SyncDirection, val field: SyncField? = null)
 
 private fun ComicSpeechBubble.belongsTo(field: SyncField) = when (field) {
-    SyncField.DIALOGUE -> type != ComicBubbleType.NARRATION && type != ComicBubbleType.SFX
+    SyncField.DIALOGUE -> type != ComicBubbleType.NARRATION && type != ComicBubbleType.SFX && type != ComicBubbleType.THOUGHT
     SyncField.NARRATION -> type == ComicBubbleType.NARRATION
     SyncField.CAST, SyncField.DIRECTOR_STYLE -> false
 }
@@ -61,7 +61,9 @@ private fun ComicPanel.replaceText(
     val lines = if (text.isEmpty()) emptyList() else text.split('\n')
     val count = bubbles.count { it.belongsTo(field) }
     var index = 0
-    val targetDialogueType = bubbleStyle.toComicBubbleType()
+    val rawDialogueType = bubbleStyle.toComicBubbleType()
+    // Keep spoken dialogue bubbles isolated from THOUGHT bubbles even if style defaults to MONOLOGUE_GRADIENT.
+    val targetDialogueType = if (rawDialogueType == ComicBubbleType.THOUGHT) ComicBubbleType.SPEECH else rawDialogueType
     val result = buildList {
         for (bubble in bubbles) {
             if (!bubble.belongsTo(field)) add(bubble)
@@ -291,20 +293,34 @@ data class ComicShotReport(
                 )
             )
         }
-        val draft = basePanel.copy(
-            gutterTransition = gutterTransition ?: basePanel.gutterTransition,
-            gutterHeightMultiplier = if (kotlin.math.abs(gutterHeightMultiplier - 1.0f) > 0.01f) {
-                gutterHeightMultiplier
-            } else {
-                basePanel.gutterHeightMultiplier
-            },
-            compositeLayout = compositeLayout ?: basePanel.compositeLayout,
-            secondaryImagePath = if (clearSecondaryIfBlank) secondaryImagePath.trim() else secondaryImagePath.ifBlank { basePanel.secondaryImagePath },
-            insetFocusPrompt = insetFocusPrompt.trim().ifBlank { basePanel.insetFocusPrompt },
-            actionBeat = if (actionBeat != WebtoonActionBeat.NONE) actionBeat else basePanel.actionBeat,
-            eyeLine = if (eyeLine != WebtoonEyeLine.NONE) eyeLine else basePanel.eyeLine,
-            poseTemplateTag = poseTemplateTag.trim().ifBlank { basePanel.poseTemplateTag }
-        )
+        val hasDirectorOverride = field == SyncField.DIRECTOR_STYLE ||
+            gutterTransition != null ||
+            kotlin.math.abs(gutterHeightMultiplier - 1.0f) > 0.01f ||
+            compositeLayout != null ||
+            clearSecondaryIfBlank ||
+            secondaryImagePath.isNotBlank() ||
+            insetFocusPrompt.isNotBlank() ||
+            actionBeat != WebtoonActionBeat.NONE ||
+            eyeLine != WebtoonEyeLine.NONE ||
+            poseTemplateTag.isNotBlank()
+        val draft = if (hasDirectorOverride) {
+            basePanel.copy(
+                gutterTransition = gutterTransition ?: basePanel.gutterTransition,
+                gutterHeightMultiplier = if (kotlin.math.abs(gutterHeightMultiplier - 1.0f) > 0.01f) {
+                    gutterHeightMultiplier
+                } else {
+                    basePanel.gutterHeightMultiplier
+                },
+                compositeLayout = compositeLayout ?: basePanel.compositeLayout,
+                secondaryImagePath = if (clearSecondaryIfBlank) secondaryImagePath.trim() else secondaryImagePath.ifBlank { basePanel.secondaryImagePath },
+                insetFocusPrompt = insetFocusPrompt.trim().ifBlank { basePanel.insetFocusPrompt },
+                actionBeat = if (actionBeat != WebtoonActionBeat.NONE) actionBeat else basePanel.actionBeat,
+                eyeLine = if (eyeLine != WebtoonEyeLine.NONE) eyeLine else basePanel.eyeLine,
+                poseTemplateTag = poseTemplateTag.trim().ifBlank { basePanel.poseTemplateTag }
+            )
+        } else {
+            basePanel
+        }
         return panel.mergeEditorDraft(panel, draft)
     }
 
@@ -367,31 +383,41 @@ suspend fun DramaRepository.syncComicShot(expected: ComicChapter, report: ComicS
                 latest
             } else {
                 val shotSettings = runCatching { readShotImageSettings(shot) }.getOrNull()
+                val syncDialogue = field == SyncField.DIALOGUE
+                val syncDirector = field == SyncField.DIRECTOR_STYLE
                 comicBookStore.applyStoryboardPanel(
                     live,
                     report.applyToComic(
                         panel = panel,
                         shot = shot,
                         field = field,
-                        bubbleStyle = shotSettings?.bubbleStyle ?: WebtoonBubbleStyle.STANDARD,
-                        sfxText = shotSettings?.sfxText.orEmpty(),
-                        extraBubbles = shotSettings?.extraBubbles.orEmpty(),
-                        bubblePlacement = shotSettings?.bubblePlacement ?: WebtoonBubblePlacement.BOTTOM,
-                        innerMonologue = shotSettings?.innerMonologue.orEmpty(),
-                        sfxStylePreset = shotSettings?.sfxStylePreset ?: WebtoonSfxStylePreset.AUTO,
-                        sfxRotationOverride = shotSettings?.sfxRotationOverride,
-                        sfxFontScale = shotSettings?.sfxFontScale ?: 1.0f,
-                        primaryBubbleFontScale = shotSettings?.primaryBubbleFontScale ?: 1.0f,
-                        primaryBubbleTailDirection = shotSettings?.primaryBubbleTailDirection ?: WebtoonBubbleTailDirection.AUTO,
-                        gutterTransition = shotSettings?.gutterTransition?.takeIf { it != WebtoonGutterTransition.DEFAULT },
-                        gutterHeightMultiplier = shotSettings?.gutterHeightMultiplier ?: 1.0f,
-                        compositeLayout = shotSettings?.compositeLayout?.takeIf { it != WebtoonCompositeLayout.NONE },
-                        secondaryImagePath = shotSettings?.secondaryImagePath.orEmpty(),
-                        clearSecondaryIfBlank = shotSettings != null,
-                        insetFocusPrompt = shotSettings?.insetFocusPrompt.orEmpty(),
-                        actionBeat = shotSettings?.actionBeat ?: WebtoonActionBeat.NONE,
-                        eyeLine = shotSettings?.eyeLine ?: WebtoonEyeLine.NONE,
-                        poseTemplateTag = shotSettings?.poseTemplateTag.orEmpty()
+                        bubbleStyle = if (syncDialogue) shotSettings?.bubbleStyle ?: WebtoonBubbleStyle.STANDARD else WebtoonBubbleStyle.STANDARD,
+                        sfxText = if (syncDialogue) shotSettings?.sfxText.orEmpty() else "",
+                        extraBubbles = if (syncDialogue) shotSettings?.extraBubbles.orEmpty() else emptyList(),
+                        bubblePlacement = if (syncDialogue || field == SyncField.NARRATION) {
+                            shotSettings?.bubblePlacement ?: WebtoonBubblePlacement.BOTTOM
+                        } else {
+                            WebtoonBubblePlacement.BOTTOM
+                        },
+                        innerMonologue = "",
+                        sfxStylePreset = if (syncDialogue) shotSettings?.sfxStylePreset ?: WebtoonSfxStylePreset.AUTO else WebtoonSfxStylePreset.AUTO,
+                        sfxRotationOverride = if (syncDialogue) shotSettings?.sfxRotationOverride else null,
+                        sfxFontScale = if (syncDialogue) shotSettings?.sfxFontScale ?: 1.0f else 1.0f,
+                        primaryBubbleFontScale = if (syncDialogue) shotSettings?.primaryBubbleFontScale ?: 1.0f else 1.0f,
+                        primaryBubbleTailDirection = if (syncDialogue) {
+                            shotSettings?.primaryBubbleTailDirection ?: WebtoonBubbleTailDirection.AUTO
+                        } else {
+                            WebtoonBubbleTailDirection.AUTO
+                        },
+                        gutterTransition = if (syncDirector) shotSettings?.gutterTransition?.takeIf { it != WebtoonGutterTransition.DEFAULT } else null,
+                        gutterHeightMultiplier = if (syncDirector) shotSettings?.gutterHeightMultiplier ?: 1.0f else 1.0f,
+                        compositeLayout = if (syncDirector) shotSettings?.compositeLayout?.takeIf { it != WebtoonCompositeLayout.NONE } else null,
+                        secondaryImagePath = if (syncDirector) shotSettings?.secondaryImagePath.orEmpty() else "",
+                        clearSecondaryIfBlank = syncDirector && shotSettings != null,
+                        insetFocusPrompt = if (syncDirector) shotSettings?.insetFocusPrompt.orEmpty() else "",
+                        actionBeat = if (syncDirector) shotSettings?.actionBeat ?: WebtoonActionBeat.NONE else WebtoonActionBeat.NONE,
+                        eyeLine = if (syncDirector) shotSettings?.eyeLine ?: WebtoonEyeLine.NONE else WebtoonEyeLine.NONE,
+                        poseTemplateTag = if (syncDirector) shotSettings?.poseTemplateTag.orEmpty() else ""
                     )
                 )
             }

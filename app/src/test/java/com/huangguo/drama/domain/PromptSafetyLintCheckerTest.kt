@@ -23,18 +23,20 @@ class PromptSafetyLintCheckerTest {
         )
 
     @Test
-    fun `lintPrompt preserves violent descriptions without content checks or rewriting`() {
+    fun `lintPrompt flags severe violence and provides safe sanitized rewrite`() {
         val prompt = "暴雨夜废墟中，刺客挥刀斩首并捅刺敌人，地面喷血，周围躺着尸体。"
 
         val report = PromptSafetyLintChecker.lintPrompt(prompt, shotId = "shot_1", shotIndex = 1)
 
-        assertTrue(report.isSafe)
-        assertTrue(report.hits.isEmpty())
+        assertFalse(report.isSafe)
+        assertTrue(report.hits.any { it.category == PromptRiskCategory.SEVERE_VIOLENCE && it.severity == PromptRiskSeverity.HIGH })
         assertEquals("shot_1", report.shotId)
         assertEquals(1, report.shotIndex)
         assertEquals(prompt, report.originalPrompt)
-        assertEquals(prompt, report.sanitizedPrompt)
-        assertEquals(prompt, PromptSafetyLintChecker.sanitizePrompt(prompt))
+        assertFalse(report.sanitizedPrompt.contains("斩首"))
+        assertFalse(report.sanitizedPrompt.contains("喷血"))
+        assertFalse(report.sanitizedPrompt.contains("尸体"))
+        assertEquals(report.sanitizedPrompt, PromptSafetyLintChecker.sanitizePrompt(prompt))
     }
 
     @Test
@@ -65,26 +67,25 @@ class PromptSafetyLintCheckerTest {
     }
 
     @Test
-    fun `lintPrompt preserves sensitive descriptions and IP names`() {
-        val prompts = listOf(
-            "角色身穿透视装，呈现出迪士尼风格的宫崎骏画面，同时包含全裸和钢铁侠元素。",
-            "Disney and Marvel characters, Iron Man in Studio Ghibli style."
-        )
+    fun `lintPrompt flags explicit and suggestive terms while leaving IP names untouched`() {
+        val zhReport = PromptSafetyLintChecker.lintPrompt("角色身穿透视装，呈现出迪士尼风格的宫崎骏画面，同时包含全裸和钢铁侠元素。")
+        assertFalse(zhReport.isSafe)
+        assertTrue(zhReport.hits.any { it.category == PromptRiskCategory.EXPLICIT_SEXUAL && it.severity == PromptRiskSeverity.HIGH })
+        assertTrue(zhReport.hits.any { it.category == PromptRiskCategory.SUGGESTIVE_RISK && it.severity == PromptRiskSeverity.MEDIUM })
+        assertFalse(zhReport.sanitizedPrompt.contains("全裸"))
+        assertFalse(zhReport.sanitizedPrompt.contains("透视装"))
+        assertTrue(zhReport.sanitizedPrompt.contains("迪士尼"))
 
-        for (prompt in prompts) {
-            val report = PromptSafetyLintChecker.lintPrompt(prompt)
-
-            assertTrue(report.isSafe)
-            assertTrue(report.hits.isEmpty())
-            assertEquals(prompt, report.originalPrompt)
-            assertEquals(prompt, report.sanitizedPrompt)
-            assertEquals(prompt, PromptSafetyLintChecker.sanitizePrompt(prompt))
-        }
+        val ipPrompt = "Disney and Marvel characters, Iron Man in Studio Ghibli style."
+        val ipReport = PromptSafetyLintChecker.lintPrompt(ipPrompt)
+        assertTrue(ipReport.isSafe)
+        assertTrue(ipReport.hits.isEmpty())
+        assertEquals(ipPrompt, ipReport.sanitizedPrompt)
     }
 
     @Test
-    fun `lintPrompt does not expand or truncate content exactly at length limit`() {
-        val prompt = "斩首、喷血、尸体，迪士尼风格的宫崎骏画面，保留完整结尾😀"
+    fun `lintPrompt does not truncate clean content exactly at length limit`() {
+        val prompt = "冷峻对峙，迪士尼风格的宫崎骏画面，保留完整结尾😀"
 
         val report = PromptSafetyLintChecker.lintPrompt(prompt, maxPromptLength = prompt.length)
 
@@ -114,7 +115,7 @@ class PromptSafetyLintCheckerTest {
     }
 
     @Test
-    fun `lintEpisodeShots counts only overlong prompts and preserves short content`() {
+    fun `lintEpisodeShots counts high-risk violence and overlong prompts accurately`() {
         val shots = listOf(
             shot("s1", 1, "电影级35mm写实画面，清晨薄雾中的古镇石板路，温暖晨光。"),
             shot("s2", 2, "暗巷决斗，断肢与血泊触目惊心。"),
@@ -125,19 +126,17 @@ class PromptSafetyLintCheckerTest {
         val summary = PromptSafetyLintChecker.lintEpisodeShots(shots, maxPromptLength = 200)
 
         assertEquals(4, summary.totalShots)
-        assertEquals(1, summary.riskyShotCount)
-        assertEquals(0, summary.highRiskCount)
+        assertEquals(2, summary.riskyShotCount)
+        assertEquals(1, summary.highRiskCount)
         assertEquals(1, summary.mediumRiskCount)
         assertEquals(4, summary.reports.size)
-        for (index in 0..2) {
-            assertTrue(summary.reports[index].isSafe)
-            assertTrue(summary.reports[index].hits.isEmpty())
-            assertEquals(shots[index].visualPrompt, summary.reports[index].sanitizedPrompt)
-        }
+        assertTrue(summary.reports[0].isSafe)
+        assertFalse(summary.reports[1].isSafe)
+        assertTrue(summary.reports[1].hits.any { it.category == PromptRiskCategory.SEVERE_VIOLENCE })
+        assertTrue(summary.reports[2].isSafe)
         assertFalse(summary.reports[3].isSafe)
         assertEquals(shots[3].visualPrompt, summary.reports[3].originalPrompt)
         assertEquals(PromptRiskCategory.LENGTH_OVERFLOW, summary.reports[3].hits.single().category)
         assertTrue(summary.summaryText.contains("共检测 4 个镜头"))
-        assertTrue(summary.summaryText.contains("1 个超长提示词"))
     }
 }

@@ -160,10 +160,11 @@ internal fun compactPromptForNaturalLanguageCloud(
     maxChars: Int = resolveCloudPromptBudget(modelName),
     safetyTier: WebtoonCloudSafetyTier? = null
 ): String {
+    if (!isNaturalLanguageCloudModel(modelName)) return prompt
     val safeBase = safetyTier?.sanitizeCloudVisualPrompt(prompt) ?: prompt
-    if (!isNaturalLanguageCloudModel(modelName)) return safeBase
+    val budget = maxChars.coerceAtLeast(1)
     val normalized = safeBase.replace(Regex("""[ \t]{2,}"""), " ").trim()
-    if (normalized.length <= maxChars) {
+    if (normalized.length <= budget) {
         return normalized.replace(Regex("""\s*\n+\s*"""), " ").trim()
     }
     val coarseSegments = normalized
@@ -172,7 +173,7 @@ internal fun compactPromptForNaturalLanguageCloud(
         .filter { it.isNotEmpty() }
     val segments = buildList {
         for (seg in coarseSegments) {
-            if (seg.length > 220 || (coarseSegments.size == 1 && seg.length > maxChars)) {
+            if (seg.length > 220 || (coarseSegments.size == 1 && seg.length > budget)) {
                 val sub = seg.split(Regex("""\s*[,，]\s*"""))
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
@@ -187,14 +188,17 @@ internal fun compactPromptForNaturalLanguageCloud(
     fun isHardLock(seg: String): Boolean {
         val l = seg.lowercase()
         return l.contains("wardrobe state") || l.contains("严禁画回") ||
+            l.contains("防穿回") || l.contains("着装状态") ||
             l.contains("no text") || l.contains("无文字") ||
             l.contains("no watermark") || l.contains("无水印") ||
-            l.contains("spatial identity lock") ||
+            l.contains("spatial identity lock") || l.contains("身份锁定") ||
+            l.contains("多角色同框") || l.contains("站位锚点") ||
             NL_HARD_LOCK_REF_REGEX.containsMatchIn(seg)
     }
     fun isCritical(seg: String): Boolean {
         val l = seg.lowercase()
         return isHardLock(seg) || l.contains("camera") ||
+            l.contains("角色外貌") || l.contains("视觉画风") ||
             l.contains("rim light") || l.contains("backlight") ||
             l.contains("bokeh") || l.contains("逆光") ||
             l.contains("浅景深") || l.contains("gaze") ||
@@ -212,26 +216,32 @@ internal fun compactPromptForNaturalLanguageCloud(
             val l = seg.lowercase()
             when {
                 l.contains("no text") || l.contains("无文字") -> 3
-                l.contains("wardrobe state") || l.contains("严禁画回") -> 2
-                l.contains("spatial identity lock") || NL_HARD_LOCK_REF_REGEX.containsMatchIn(seg) -> 1
+                l.contains("wardrobe state") || l.contains("严禁画回") ||
+                    l.contains("防穿回") || l.contains("着装状态") -> 2
+                l.contains("spatial identity lock") || l.contains("身份锁定") ||
+                    l.contains("多角色同框") || l.contains("站位锚点") ||
+                    NL_HARD_LOCK_REF_REGEX.containsMatchIn(seg) -> 1
                 else -> 0
             }
         }
         .map { it.take(260) }
     val softCritical = tailSegments.filter { isCritical(it) && !isHardLock(it) }.map { it.take(160) }
     val rest = tailSegments.filterNot(::isCritical)
-    val budget = maxChars.coerceAtLeast(320)
     val reservedForLocks = minOf(hardLocks.sumOf { it.length + 2 }, (budget * 0.62f).toInt())
-    val leadMax = (budget - reservedForLocks).coerceIn(80, (budget * 0.45f).toInt().coerceAtLeast(80))
+    val minLead = minOf(80, (budget * 0.45f).toInt().coerceAtLeast(1))
+    val maxLead = (budget * 0.45f).toInt().coerceAtLeast(minLead)
+    val leadMax = (budget - reservedForLocks).coerceIn(minLead, maxLead)
     val selected = linkedSetOf<String>()
     var length = 0
     val clippedLead = subjectLead.take(leadMax)
     selected += clippedLead
-    length += clippedLead.length + 2
+    length += clippedLead.length
     for (seg in hardLocks) {
         val l = seg.lowercase()
         val mustKeep = l.contains("wardrobe state") || l.contains("no text") || l.contains("无文字") ||
-            l.contains("严禁画回") || l.contains("spatial identity lock")
+            l.contains("严禁画回") || l.contains("防穿回") || l.contains("着装状态") ||
+            l.contains("spatial identity lock") || l.contains("身份锁定") ||
+            l.contains("多角色同框") || l.contains("站位锚点")
         if (length + seg.length + 2 <= budget) {
             selected += seg
             length += seg.length + 2
@@ -240,9 +250,17 @@ internal fun compactPromptForNaturalLanguageCloud(
             if (remaining >= 24) {
                 selected += seg.take(remaining)
                 length += remaining + 2
-            } else if (l.contains("no text") || l.contains("无文字") || l.contains("wardrobe state") || l.contains("严禁画回")) {
-                selected += seg.take(48)
-                length += seg.take(48).length + 2
+            } else if (remaining > 0 && (
+                    l.contains("no text") || l.contains("无文字") ||
+                        l.contains("wardrobe state") || l.contains("严禁画回") ||
+                        l.contains("防穿回") || l.contains("着装状态")
+                    )
+            ) {
+                val clipped = seg.take(minOf(48, remaining))
+                if (clipped.isNotEmpty()) {
+                    selected += clipped
+                    length += clipped.length + 2
+                }
             }
         }
     }
@@ -307,9 +325,12 @@ private val missingEditEndpoint = Regex(
     RegexOption.IGNORE_CASE
 )
 private val imageRefusal = Regex(
-    "content[_ -]?(policy|filter)|sensitivecontent|safety[_ -]?(violation|block)|moderation[_ -]?blocked|审核未通过|内容违规|安全策略",
+    """content[_ -]?(?:policy|filter)|policy[_ -]?violation|sensitive[_ -]?content|safety[_ -]?(?:violation|block|system)|moderation[_ -]?(?:block(?:ed)?|flagged|reject(?:ed)?)|nsfw|sexually?\s+explicit|\bsexual\b|rejected\s+by\s+(?:the\s+)?safety|审核未通过|内容违规|安全策略|敏感内容|风控|色情|低俗|违规内容|违禁词|涉黄|不符合[^\n。]{0,16}(?:规范|政策)""",
     RegexOption.IGNORE_CASE
 )
+
+internal fun isImageModerationRefusal(message: String): Boolean =
+    message.isNotBlank() && imageRefusal.containsMatchIn(message)
 
 /** 轮询是免费的 GET：只有限流与网关/服务端错误值得再试，其余状态码必须立刻暴露。 */
 private fun isTransientPollStatus(code: Int): Boolean = code == 429 || code in 500..599
@@ -366,7 +387,7 @@ internal suspend fun postImageSubmissionWithRetry(
             }
             throw ioe
         }
-        if (isRetryableProviderStatus(resp.code) && !imageRefusal.containsMatchIn(resp.body) &&
+        if (isRetryableProviderStatus(resp.code) && !isImageModerationRefusal(resp.body) &&
             submission?.unresolved != true && retryBudget.tryConsume()) {
             submission?.prepareRetry()
             delay(providerRetryBackoffMs(resp.retryAfterMs, attempt, baseBackoffMs))
@@ -476,11 +497,21 @@ class ImageGenerationService(
         seed: Long? = null,
         styleImageUrls: List<String> = emptyList()
     ): Result<File> = try {
+        val cloudCtx = coroutineContext[CloudImagePanelContext]
+        val isNlOpenAi = config.providerType == ImageProviderType.OPENAI_COMPAT &&
+            isNaturalLanguageCloudModel(config.modelName)
+        val effectiveTurnaroundNeg = if (isNlOpenAi) {
+            sanitizeNegativeForNaturalLanguageCloud(config.modelName, customNegativePrompt)
+        } else {
+            customNegativePrompt
+        }
         val description = buildCharacterTurnaroundPrompt(
             character = character,
             projectStyle = projectStyle,
             storyBibleNotes = storyBibleNotes,
-            customNegativePrompt = customNegativePrompt
+            customNegativePrompt = effectiveTurnaroundNeg,
+            cloudSafetyTier = if (isNlOpenAi) cloudCtx?.cloudSafetyTier else null,
+            sanitizeForNlCloud = isNlOpenAi
         )
         val useRemote = config.providerType != ImageProviderType.LOCAL_KEYFRAME && config.isReadyForRemote()
 
@@ -509,13 +540,29 @@ class ImageGenerationService(
             val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
             withRedactedErrors(effectiveConfig.apiKey) {
                 when (effectiveConfig.providerType) {
-                    ImageProviderType.OPENAI_COMPAT -> generateViaOpenAiCompat(
-                        config = effectiveConfig,
-                        prompt = prompt,
-                        outputFile = outputFile,
-                        referenceImageUrls = refUrls,
-                        seed = seed
-                    )
+                    ImageProviderType.OPENAI_COMPAT -> {
+                        val turnaroundCloudCtx = coroutineContext[CloudImagePanelContext]
+                        val turnaroundPrompt = if (isNaturalLanguageCloudModel(effectiveConfig.modelName)) {
+                            if (turnaroundCloudCtx?.compactPromptForNl == true) {
+                                compactPromptForNaturalLanguageCloud(
+                                    prompt = prompt,
+                                    modelName = effectiveConfig.modelName,
+                                    safetyTier = turnaroundCloudCtx.cloudSafetyTier
+                                )
+                            } else {
+                                turnaroundCloudCtx?.cloudSafetyTier?.sanitizeCloudVisualPrompt(prompt) ?: prompt
+                            }
+                        } else {
+                            prompt
+                        }
+                        generateViaOpenAiCompat(
+                            config = effectiveConfig,
+                            prompt = turnaroundPrompt,
+                            outputFile = outputFile,
+                            referenceImageUrls = refUrls,
+                            seed = seed
+                        )
+                    }
                     ImageProviderType.DASHSCOPE_WANX_IMG -> generateViaDashScopeWanx(
                         config = effectiveConfig,
                         prompt = prompt,
@@ -562,7 +609,9 @@ class ImageGenerationService(
         character: CharacterAsset,
         projectStyle: String,
         storyBibleNotes: String = "",
-        customNegativePrompt: String = ""
+        customNegativePrompt: String = "",
+        cloudSafetyTier: WebtoonCloudSafetyTier? = null,
+        sanitizeForNlCloud: Boolean = false
     ): String {
         val namePart = character.name.trim().ifBlank { "核心角色" }
         val rolePart = character.roleTag.trim().ifBlank { "主演" }
@@ -579,7 +628,7 @@ class ImageGenerationService(
             .take(MAX_TURNAROUND_STORY_BIBLE_CHARS)
         val negativePart = customNegativePrompt.trim()
 
-        return buildString {
+        val rawPrompt = buildString {
             append("Comic character turnaround sheet (16:9, four aligned full-body views: ")
             append("front view, three-quarter view, side profile view, back view), ")
             append("漫画角色四视图设定表（正面、四分之三侧、正侧面、背面），同一角色自然站姿，头顶与脚底分别对齐，完整展示服装和配饰，")
@@ -596,12 +645,17 @@ class ImageGenerationService(
             if (storyBibleSummary.isNotEmpty()) {
                 append("，全书美术与时代设定摘要（Story Bible）：").append(storyBibleSummary)
             }
-            append("，无水印、无文字、无字幕、无Logo、无多余肢体畸变")
+            if (sanitizeForNlCloud) {
+                append("，无水印、无文字、无字幕、无Logo")
+            } else {
+                append("，无水印、无文字、无字幕、无Logo、无多余肢体畸变")
+            }
             if (negativePart.isNotEmpty()) {
                 append("，避免元素：").append(negativePart)
             }
             append("。")
         }
+        return cloudSafetyTier?.sanitizeCloudVisualPrompt(rawPrompt) ?: rawPrompt
     }
 
     suspend fun generateSceneConceptArt(
@@ -945,10 +999,16 @@ class ImageGenerationService(
         val editPrefix = "Regional inpaint edit on the original frame: "
         val editKeepSuffix = ". Strictly keep unmasked areas consistent in linework, colors, lighting and character identity."
         val negativeSuffix = if (cleanNegative.isNotEmpty()) " Avoid: $cleanNegative" else ""
+        val editCloudCtx = coroutineContext[CloudImagePanelContext]
         val compactedInstruction = if (isNaturalLanguageCloudModel(effectiveConfig.modelName)) {
             val budgetChars = (resolveCloudPromptBudget(effectiveConfig.modelName) -
                 editPrefix.length - editKeepSuffix.length - negativeSuffix.length).coerceAtLeast(240)
-            compactPromptForNaturalLanguageCloud(cleanInstruction, effectiveConfig.modelName, maxChars = budgetChars)
+            compactPromptForNaturalLanguageCloud(
+                prompt = cleanInstruction,
+                modelName = effectiveConfig.modelName,
+                maxChars = budgetChars,
+                safetyTier = editCloudCtx?.cloudSafetyTier
+            )
         } else cleanInstruction
         val combinedPrompt = buildString {
             append(editPrefix)
@@ -1434,7 +1494,7 @@ class ImageGenerationService(
                 // Only a confirmed missing endpoint can switch protocols. Direct upload would use edits again.
                 val unsupported = resp.code == 405 || (resp.code == 404 && missingEditEndpoint.containsMatchIn(resp.body))
                 if (nativeMask && !config.usesLocalAssetUpload() && unsupported &&
-                    !imageRefusal.containsMatchIn(resp.body) && budget.tryConsume()) {
+                    !isImageModerationRefusal(resp.body) && budget.tryConsume()) {
                     coroutineContext[ModelSubmission]?.prepareRetry()
                     throw MaskEditUnsupportedException(reason)
                 }
@@ -1517,10 +1577,12 @@ class ImageGenerationService(
             config.quality.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("quality", it) }
             config.outputFormat.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("output_format", it) }
             val forceHeadOnly = coroutineContext[CloudImagePanelContext]?.forceHeadOnlyRef == true
-            if (config.gptImageGeneration() != null && !forceHeadOnly && cropHeadOnlyPaths.isEmpty()) {
+            val suppressFidelityForHeadCrop = mask == null && (forceHeadOnly || cropHeadOnlyPaths.isNotEmpty())
+            if (config.gptImageGeneration() != null && !suppressFidelityForHeadCrop) {
                 config.inputFidelity.trim().takeIf { it.isNotEmpty() }?.let { form.addFormDataPart("input_fidelity", it) }
             }
-            if (seed != null && !config.usesLocalAssetUpload()) form.addFormDataPart("seed", seed.toString())
+            val omitSeed = config.usesLocalAssetUpload() || config.gptImageGeneration() != null
+            if (seed != null && !omitSeed) form.addFormDataPart("seed", seed.toString())
             val field = if (paths.size > 1) "image[]" else "image"
             paths.forEachIndexed { index, path ->
                 val rawFile = if (isValidHttpUrl(path)) {
@@ -1541,7 +1603,7 @@ class ImageGenerationService(
             }
             if (mask != null) form.addFormDataPart("mask", "mask.png", mask.asRequestBody("image/png".toMediaType()))
             submitImage(config, "edits", form.build(), outputFile, budget, paths.size,
-                seed.takeUnless { config.usesLocalAssetUpload() }, nativeMask = mask != null)
+                seed.takeUnless { omitSeed }, nativeMask = mask != null)
         } finally {
             downloads.forEach { it.delete() }
         }

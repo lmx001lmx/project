@@ -12,6 +12,10 @@ import com.huangguo.drama.comic.ComicPublishPreferencesStore
 import com.huangguo.drama.comic.applyPanelModelOverride
 import com.huangguo.drama.comic.fallbackImageCallCostCny
 import com.huangguo.drama.comic.primaryDefectCropHint
+import com.huangguo.drama.data.remote.isImageModerationRefusal
+import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
+import com.huangguo.drama.domain.model.ActualCostLedgerEntry
+import com.huangguo.drama.data.ActualCostLedgerAnalyzer
 import com.huangguo.drama.comic.ComicBubbleAnchor
 import com.huangguo.drama.comic.ComicBubblePlacementZone
 import com.huangguo.drama.comic.ComicBubbleType
@@ -647,5 +651,60 @@ class WebtoonDualModelAuditFixesTest {
         assertTrue("纯韩语超 36 字应报 LONG_BUBBLE: $koIssues", koIssues.any { it.kind == "LONG_BUBBLE" && it.shotIndex == 4 })
         assertTrue("纯韩语 26..36 字不应误报 LONG_BUBBLE: $koIssues", koIssues.none { it.kind == "LONG_BUBBLE" && it.shotIndex == 5 })
         assertTrue("纯中文超长气泡仍应报 LONG_BUBBLE: $koIssues", koIssues.any { it.kind == "LONG_BUBBLE" && it.shotIndex == 6 })
+    }
+
+    @Test
+    fun batch1P0Contracts_safetyTiersRefusalAnchorsAndLedgerByModel() {
+        val raw = "nude breasts straddling moaning 全裸酥胸喘息摩挲"
+        val t1 = WebtoonCloudSafetyTier.ROMANTIC_TENSION.sanitizeCloudVisualPrompt(raw)
+        val t2 = WebtoonCloudSafetyTier.CLASSIC_IMPLIED.sanitizeCloudVisualPrompt(raw)
+        val t3 = WebtoonCloudSafetyTier.SILHOUETTE_MIST.sanitizeCloudVisualPrompt(raw)
+        assertTrue("三档安全转译应各自区分: t1=$t1 | t2=$t2 | t3=$t3", t1 != t2 && t2 != t3 && t1 != t3)
+        assertFalse("不应再粗暴替换为 soft sheets", t1.contains("soft sheets") || t2.contains("soft sheets") || t3.contains("soft sheets"))
+
+        assertTrue(isImageModerationRefusal("policy_violation"))
+        assertTrue(isImageModerationRefusal("rejected by safety system: nsfw"))
+        assertTrue(isImageModerationRefusal("触发风控敏感内容拦截"))
+        assertFalse(isImageModerationRefusal("HTTP 429 rate limit exceeded"))
+
+        val zhLong = "主画面描述。${"环境雨夜光影氛围细节补充".repeat(35)}。角色外貌：银发红瞳。多角色同框身份锁定：甲乙绝不串脸。防穿回：严禁画回西装。无文字。"
+        val compacted = compactPromptForNaturalLanguageCloud(zhLong, "agnes-image-2.5-flash", maxChars = 240)
+        assertTrue("压缩后不得超预算: len=${compacted.length}", compacted.length <= 240)
+        assertTrue("应保留中文硬锁防穿回: $compacted", compacted.contains("防穿回"))
+        assertTrue("应保留无文字约束: $compacted", compacted.contains("无文字"))
+
+        val entries = listOf(
+            ActualCostLedgerEntry(
+                id = "1",
+                timestamp = 1L,
+                shotId = "s1",
+                providerId = "openai_compat",
+                providerName = "OpenAI",
+                modelName = "gpt-image-2.6-sunburst",
+                action = "COMIC_IMAGE",
+                amountCny = 0.24,
+                outcome = "SUCCEEDED",
+                stage = "IMAGE",
+                projectId = "p"
+            ),
+            ActualCostLedgerEntry(
+                id = "2",
+                timestamp = 2L,
+                shotId = "s2",
+                providerId = "openai_compat",
+                providerName = "OpenAI",
+                modelName = "agnes-image-2.5-flash",
+                action = "COMIC_IMAGE",
+                amountCny = 0.06,
+                outcome = "SUCCEEDED",
+                stage = "IMAGE",
+                projectId = "p"
+            )
+        )
+        val summary = ActualCostLedgerAnalyzer.summarize(entries)
+        assertEquals(0.24, summary.byModel["gpt-image-2.6-sunburst"] ?: 0.0, 0.001)
+        assertEquals(0.06, summary.byModel["agnes-image-2.5-flash"] ?: 0.0, 0.001)
+        val groups = ActualCostLedgerAnalyzer.summarizeByModel(entries)
+        assertEquals("gpt-image-2.6-sunburst", groups.first().key)
     }
 }

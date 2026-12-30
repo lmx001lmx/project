@@ -351,7 +351,8 @@ class ComicGenerationPipeline(
     private suspend fun <T> remoteCall(
         projectId: String, chapterId: String, stage: String, model: String, amount: Double,
         panelId: String = "", attempt: Int = 1, config: ImageModelConfig? = null,
-        action: String = "COMIC_$stage", verifyTarget: () -> Unit = {}, request: suspend () -> T
+        action: String = "COMIC_$stage", verifyTarget: () -> Unit = {},
+        panelModelOverride: String = "", request: suspend () -> T
     ): T {
         val operation = currentCoroutineContext()[OperationCosts]
         val repository = budgetRepository
@@ -363,7 +364,8 @@ class ComicGenerationPipeline(
                     error.rethrowComicStop()
                     throw BudgetExceededException("无法核实当前生图模型")
                 }
-                if (!live.sameBillingRoute(config)) throw BudgetExceededException("生图模型已变化，请重新核对模型")
+                val expectedLive = if (panelModelOverride.isBlank()) live else applyPanelModelOverride(live, panelModelOverride)
+                if (!expectedLive.sameBillingRoute(config)) throw BudgetExceededException("生图模型已变化，请重新核对模型")
             }
             verifyTarget()
         }
@@ -1048,7 +1050,8 @@ class ComicGenerationPipeline(
                         val generated = remoteCall(
                             projectId, chapterId, "IMAGE", effectiveCandConfig?.modelName ?: "comic",
                             amount, panelId, index + 1, effectiveCandConfig, action = "COMIC_CANDIDATE",
-                            verifyTarget = { comicStore.verifyPanel(task, original) }
+                            verifyTarget = { comicStore.verifyPanel(task, original) },
+                            panelModelOverride = template.modelOverride
                         ) {
                             suspend fun invoke() = invokePanelGenerator(
                                 draftPanel, chapter.artStyle, candidateReferences, bindings, target, candSeed
@@ -1200,10 +1203,14 @@ class ComicGenerationPipeline(
             val selectedRatio = localMaskFile?.let {
                 requireNotNull(ComicRegionMaskCompositor.maskSelectionRatio(it)) { "蒙版缺失或损坏，请重新涂抹" }
             } ?: 0f
-            val useLocalAssets = config?.usesLocalAssetUpload() == true
+            val effectiveRegionConfig = config?.let { applyPanelModelOverride(it, original.modelOverride) }
+            val useLocalAssets = effectiveRegionConfig?.usesLocalAssetUpload() == true
             val nativeMaskPotential = (
-                (config?.providerType == ImageProviderType.OPENAI_COMPAT && !config.usesReferenceMask() && config.apiKey.isNotBlank()) ||
-                    (config?.providerType == ImageProviderType.COMFYUI && config.isReadyForRemote())
+                (effectiveRegionConfig?.providerType == ImageProviderType.OPENAI_COMPAT &&
+                    !effectiveRegionConfig.usesReferenceMask() &&
+                    effectiveRegionConfig.apiKey.isNotBlank()) ||
+                    (effectiveRegionConfig?.providerType == ImageProviderType.COMFYUI &&
+                        effectiveRegionConfig.isReadyForRemote())
                 ) && selectedRatio > 0f
             val referenceMask = localMaskFile?.takeIf { selectedRatio > 0f }?.let { mask ->
                 ComicRegionMaskCompositor.prepareReferenceMask(
@@ -1226,9 +1233,9 @@ class ComicGenerationPipeline(
             }
             // A native mask is a separate form field. Keep it for recovery, without displacing an input image.
             val separateMask = nativeMaskPotential && useLocalAssets &&
-                config?.providerType == ImageProviderType.OPENAI_COMPAT && maskImagePath != null
-            val limit = pipelineReferenceLimit(bible, config)
-            if (config?.providerType == ImageProviderType.OPENAI_COMPAT) {
+                effectiveRegionConfig?.providerType == ImageProviderType.OPENAI_COMPAT && maskImagePath != null
+            val limit = pipelineReferenceLimit(bible, effectiveRegionConfig)
+            if (effectiveRegionConfig?.providerType == ImageProviderType.OPENAI_COMPAT) {
                 val required = if (selectedRatio > 0f && !nativeMaskPotential) 2 else 1
                 require(limit >= required) { "局部重绘至少需要 $required 张输入图，请提高模型和漫画参考图上限" }
             }
@@ -1411,7 +1418,10 @@ class ComicGenerationPipeline(
             val previousChapter = resolvePreviousChapter(
                 comicStore, projectId, chapter.parentChapterNumber ?: chapter.chapterNumber, chapter.subEpisodeIndex
             )
-            val semaphore = Semaphore(concurrency.coerceAtLeast(1))
+            val safeConcurrency = concurrency.coerceAtLeast(1)
+            val outerSemaphore = Semaphore(safeConcurrency)
+            val sunburstSemaphore = Semaphore(minOf(safeConcurrency, 2))
+            val flashSemaphore = Semaphore(safeConcurrency)
             val progressLock = Mutex()
             var completed = 0
             // With a zero reference budget or all-broken smart triggers, panels can render in parallel
@@ -1427,7 +1437,16 @@ class ComicGenerationPipeline(
                     hasSameSceneToneDep
                 )
             suspend fun render(source: ComicPanel) {
-                semaphore.withPermit {
+                val panelModelName = config?.let { applyPanelModelOverride(it, source.modelOverride).modelName }
+                    ?: source.modelOverride
+                val panelModelLower = panelModelName.trim().lowercase(Locale.ROOT)
+                val panelSemaphore = if (panelModelLower.contains("sunburst") || panelModelLower.contains("gpt-image")) {
+                    sunburstSemaphore
+                } else {
+                    flashSemaphore
+                }
+                panelSemaphore.withPermit {
+                outerSemaphore.withPermit {
                     currentCoroutineContext().ensureActive()
                     comicStore.verifyPanel(task, source)
                     if (!inspectExistingOnly && failureGate.isTripped()) {
@@ -1559,6 +1578,7 @@ class ComicGenerationPipeline(
                         comicStore.current(task)
                         progress(++completed, panels.size, result)
                     }
+                }
                 }
             }
             if (sequential) {
@@ -1732,7 +1752,8 @@ class ComicGenerationPipeline(
                             activeRegionEdit != null -> "COMIC_INPAINT"
                             redraw -> "COMIC_REDRAW"
                             else -> "COMIC_IMAGE"
-                        }, verifyTarget = { comicStore.verifyPanel(task, original) }) {
+                        }, verifyTarget = { comicStore.verifyPanel(task, original) },
+                        panelModelOverride = panel.modelOverride) {
                         suspend fun invoke(): File {
                             val headCropTemps = mutableListOf<File>()
                             val invokeRefs = if (forceHeadOnlyRef && effectiveConfig?.usesLocalAssetUpload() == false && uploads != null) {
@@ -1856,9 +1877,16 @@ class ComicGenerationPipeline(
                     compositeLayout = com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE,
                     visualPrompt = "$focusText；呼应主图场景：${firstBase.visualPrompt.take(120)}"
                 )
-                val secRouteCtx: kotlin.coroutines.CoroutineContext = config?.let { ComicImageRoute(it) }
-                    ?: kotlin.coroutines.EmptyCoroutineContext
-                val invokeSec: suspend () -> Unit = {
+                val effectiveSecConfig = config?.let { applyPanelModelOverride(it, secInput.modelOverride) }
+                val secAmount = if (effectiveSecConfig == null) 0.15
+                else budgetRepository?.estimateImageCallCostCny(effectiveSecConfig)
+                    ?: fallbackImageCallCostCny(effectiveSecConfig)
+                val safetyTierSec = visual.bible?.cloudSafetyTier
+                val secRouteCtx: kotlin.coroutines.CoroutineContext = listOfNotNull(
+                    effectiveSecConfig?.let { ComicImageRoute(it) },
+                    safetyTierSec?.let { ComicCloudSafetyElement(it) }
+                ).fold(kotlin.coroutines.EmptyCoroutineContext as kotlin.coroutines.CoroutineContext) { acc, el -> acc + el }
+                val invokeSec: suspend () -> File = {
                     invokePanelGenerator(
                         secInput, chapter.artStyle, refs, bindings, secTarget, firstBase.seed?.plus(17L),
                         regionEdit = null, onGenerated = { generated ->
@@ -1866,16 +1894,33 @@ class ComicGenerationPipeline(
                         }
                     )
                 }
-                if (secRouteCtx === kotlin.coroutines.EmptyCoroutineContext) invokeSec() else withContext(secRouteCtx) { invokeSec() }
+                remoteCall(
+                    projectId, chapter.id, "IMAGE", effectiveSecConfig?.modelName ?: "comic",
+                    secAmount, secInput.id, 1, effectiveSecConfig,
+                    action = "COMIC_COMPOSITE_SECONDARY",
+                    verifyTarget = { comicStore.verifyPanel(task, original) },
+                    panelModelOverride = secInput.modelOverride
+                ) {
+                    if (secRouteCtx === kotlin.coroutines.EmptyCoroutineContext) invokeSec() else withContext(secRouteCtx) { invokeSec() }
+                }
                 if (secTarget.isFile && ComicExporter.isDecodableImage(secTarget)) {
-                    firstBase.copy(secondaryImagePath = secTarget.absolutePath)
+                    val harmonizedSec = if (visual.bible?.harmonizeSameSceneTone == true && firstBase.hasReadableImage()) {
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                ComicToneHarmonizer.harmonizeFileToReferenceCopy(
+                                    targetFile = secTarget,
+                                    referenceFile = File(firstBase.imagePath)
+                                )
+                            }
+                        }.getOrNull()
+                    } else null
+                    firstBase.copy(secondaryImagePath = (harmonizedSec ?: secTarget).absolutePath)
                 } else {
                     runCatching { secTarget.delete() }
                     firstBase
                 }
-            } catch (ce: CancellationException) {
-                throw ce
             } catch (err: Exception) {
+                err.rethrowComicStop()
                 java.util.logging.Logger.getLogger("ComicGenerationPipeline")
                     .warning("复合分镜副格图生成失败（panel=${firstBase.id}），保留主图：${err.message}")
                 firstBase

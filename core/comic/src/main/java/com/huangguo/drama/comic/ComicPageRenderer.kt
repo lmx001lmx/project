@@ -1278,7 +1278,8 @@ class ComicPageRenderer {
                            style: ComicPageRenderStyle = ComicPageRenderStyle.DEFAULT,
                            fullPage: Boolean = false, hideBorder: Boolean = false,
                            chapterPostProcess: ComicTonePostProcess? = null,
-                           renderSecondaryAndGutterExternally: Boolean = false): Bitmap {
+                           renderSecondaryAndGutterExternally: Boolean = false,
+                           forceSrgb: Boolean = false): Bitmap {
         checkRenderActive()
         require(safeWidth.toLong() * safeHeight <= MAX_BITMAP_PIXELS)
         val postProcess = panel.resolvedPostProcess(chapterPostProcess)
@@ -1321,7 +1322,32 @@ class ComicPageRenderer {
                 drawMangaToneAndSpeedlinesOverlay(canvas, fullRect, style, effects, panel.effects == null)
             }
 
-            // 2. 叠加 crisp 黑色漫画边框
+            // 2. 遮挡层（圣光 / 水雾 / 马赛克）仅作用于底图与特效，绝不打码气泡与文字
+            if (panel.occlusionRegions.isNotEmpty()) {
+                drawOcclusionRegions(
+                    canvas = canvas,
+                    regions = panel.occlusionRegions,
+                    panelRect = fullRect,
+                    sourceBitmap = output
+                )
+            }
+
+            // 3. 复合分格副格/插格叠加层（始终位于底图与遮挡层之上、边框与矢量气泡之下）
+            val compLayout = panel.compositeLayout?.takeIf { it != WebtoonCompositeLayout.NONE }
+            val hasComposite = compLayout != null
+            if (compLayout != null) {
+                drawCompositePanelOverlay(
+                    canvas = canvas,
+                    panel = panel,
+                    left = 0f,
+                    top = 0f,
+                    width = safeWidth.toFloat(),
+                    height = safeHeight.toFloat(),
+                    forceSrgb = forceSrgb
+                )
+            }
+
+            // 4. 叠加 crisp 黑色漫画边框（位于复合分格之上、气泡之下）
             val borderWidth = ((safeWidth * 0.008f).coerceIn(4f, 10f) * style.panelBorderWidthScale).coerceAtLeast(1f)
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.style = Paint.Style.STROKE
@@ -1332,12 +1358,16 @@ class ComicPageRenderer {
             val inset = borderWidth * 0.5f
             if (!hideBorder && !fullPage) canvas.drawRect(inset, inset, safeWidth - inset, safeHeight - inset, borderPaint)
 
-            // 3. 解析并绘制所有矢量气泡（条漫长图模式下将留白带悬浮气泡与副格气泡延后至叠加层之后绘制）
-            val hasComposite = panel.compositeLayout != null && panel.compositeLayout != WebtoonCompositeLayout.NONE
+            // 5. 最顶层绘制矢量气泡、旁白、SFX 与字幕（条漫长图模式下将留白带悬浮气泡与副格气泡延后至条漫合成层绘制）
             val inPanelBubbles = if (renderSecondaryAndGutterExternally) {
                 panel.bubbles.filter {
                     it.placementZone == ComicBubblePlacementZone.IN_PANEL &&
                         (!hasComposite || it.targetSubPanel == ComicBubbleSubPanel.PRIMARY)
+                }
+            } else if (hasComposite) {
+                panel.bubbles.filter {
+                    it.placementZone != ComicBubblePlacementZone.IN_PANEL ||
+                        it.targetSubPanel != ComicBubbleSubPanel.SECONDARY
                 }
             } else {
                 panel.bubbles
@@ -1362,6 +1392,41 @@ class ComicPageRenderer {
                         verticalText = verticalText,
                         style = style
                     )
+                }
+            }
+            if (!renderSecondaryAndGutterExternally && compLayout != null) {
+                val secBubbles = panel.bubbles.filter {
+                    it.placementZone == ComicBubblePlacementZone.IN_PANEL &&
+                        it.targetSubPanel == ComicBubbleSubPanel.SECONDARY
+                }
+                if (secBubbles.isNotEmpty()) {
+                    val secRect = computeCompositeSecondaryRect(
+                        layout = compLayout,
+                        left = 0f,
+                        top = 0f,
+                        width = safeWidth.toFloat(),
+                        height = safeHeight.toFloat(),
+                        secondaryRatio = panel.compositeSecondaryRatio,
+                        diagonalOffset = panel.compositeDiagonalAngleOffset
+                    )
+                    val localRects = ComicLayoutEngine.resolveBubbleRects(secBubbles, secRect.width, secRect.height)
+                    val secSave = canvas.save()
+                    canvas.clipRect(secRect.left, secRect.top, secRect.right, secRect.bottom)
+                    canvas.translate(secRect.left, secRect.top)
+                    for (bi in secBubbles.indices) {
+                        checkRenderActive()
+                        drawVectorBubble(
+                            canvas = canvas,
+                            bubble = secBubbles[bi],
+                            rect = localRects[bi],
+                            panelWidth = secRect.width,
+                            panelHeight = secRect.height,
+                            monochrome = effectiveMonochrome,
+                            verticalText = verticalText,
+                            style = style
+                        )
+                    }
+                    canvas.restoreToCount(secSave)
                 }
             }
 
@@ -1601,31 +1666,15 @@ class ComicPageRenderer {
                         panel, width, height, monochrome, chapter.artStyle, verticalText, resolvedStyle,
                         hideBorder = panel.panelIndex in fullBleedPanelIndices,
                         chapterPostProcess = chapter.tonePostProcess,
-                        renderSecondaryAndGutterExternally = true
+                        renderSecondaryAndGutterExternally = true,
+                        forceSrgb = forceSrgb
                     )
                     val panelBitmap = if (forceSrgb) ComicExporter.normalizeBitmapToSrgb(rawPanelBitmap) else rawPanelBitmap
                     try {
                         val drawLeft = (safeWidth - width) / 2f
                         val panelTopF = cursorY.toFloat()
                         canvas.drawBitmap(panelBitmap, drawLeft, panelTopF, null)
-                        drawCompositePanelOverlay(
-                            canvas = canvas,
-                            panel = panel,
-                            left = drawLeft,
-                            top = panelTopF,
-                            width = width.toFloat(),
-                            height = panelBitmap.height.toFloat(),
-                            forceSrgb = forceSrgb
-                        )
-                        if (panel.occlusionRegions.isNotEmpty()) {
-                            drawOcclusionRegions(
-                                canvas = canvas,
-                                regions = panel.occlusionRegions,
-                                panelRect = RectF(drawLeft, panelTopF, drawLeft + width.toFloat(), panelTopF + panelBitmap.height.toFloat()),
-                                sourceBitmap = panelBitmap
-                            )
-                        }
-                        // 副格/插格独立气泡：绘制在复合覆盖层之上，并严格约束于副格区域内
+                        // 副格/插格独立气泡：绘制在已合成（底图→遮挡→复合副格→边框→主格气泡）的分格之上，并严格约束于副格区域内
                         val compLayout = panel.compositeLayout
                         if (compLayout != null && compLayout != WebtoonCompositeLayout.NONE) {
                             val secBubbles = panel.bubbles.filter {
@@ -2798,9 +2847,11 @@ class ComicPageRenderer {
                         var x = l
                         var colIdx = 0
                         while (x < r) {
+                            val xEnd = min(x + block, r)
+                            val yEnd = min(y + block, b)
                             val color = if (sourceBitmap != null && !sourceBitmap.isRecycled) {
-                                val sx = (((x + block * 0.5f - panelRect.left) / panelRect.width()) * sourceBitmap.width).toInt().coerceIn(0, sourceBitmap.width - 1)
-                                val sy = (((y + block * 0.5f - panelRect.top) / panelRect.height()) * sourceBitmap.height).toInt().coerceIn(0, sourceBitmap.height - 1)
+                                val sx = ((((x + xEnd) * 0.5f) - panelRect.left) / panelRect.width() * sourceBitmap.width).toInt().coerceIn(0, sourceBitmap.width - 1)
+                                val sy = ((((y + yEnd) * 0.5f) - panelRect.top) / panelRect.height() * sourceBitmap.height).toInt().coerceIn(0, sourceBitmap.height - 1)
                                 val p = sourceBitmap.getPixel(sx, sy)
                                 Color.argb(alpha, Color.red(p), Color.green(p), Color.blue(p))
                             } else {
@@ -2808,7 +2859,7 @@ class ComicPageRenderer {
                                 Color.argb(alpha, v, v, v)
                             }
                             mosaicPaint.color = color
-                            canvas.drawRect(x, y, min(x + block, r), min(y + block, b), mosaicPaint)
+                            canvas.drawRect(x, y, xEnd, yEnd, mosaicPaint)
                             x += block
                             colIdx++
                         }
@@ -4328,7 +4379,275 @@ object ComicExporter {
         }
     }
 
-    /** PDF 1.4, one lossless RGB XObject per page. Stream rows to avoid holding the whole book in RAM. */
+    private fun readImageDimensions(file: File): Pair<Int, Int> {
+        checkRenderActive()
+        if (imageExtension(file) == null) throw IOException("图片缺失或格式错误：${file.name}")
+        try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            file.inputStream().use { BitmapFactory.decodeStream(it, null, opts) }
+            if (opts.outWidth > 0 && opts.outHeight > 0) {
+                val w = opts.outWidth
+                val h = opts.outHeight
+                if (w !in 1..MAX_BITMAP_SIDE || h !in 1..MAX_STRIP_SIDE ||
+                    w.toLong() * h > MAX_STRIP_PIXELS) {
+                    throw IOException("图片尺寸超限：${file.name}")
+                }
+                return w to h
+            }
+        } catch (error: IOException) {
+            throw error
+        } catch (error: Exception) {
+            error.rethrowComicStop()
+        }
+        try {
+            val imageIO = Class.forName("javax.imageio.ImageIO")
+            val stream = Class.forName("javax.imageio.stream.FileImageInputStream")
+                .getConstructor(File::class.java).newInstance(file) as java.io.Closeable
+            stream.use { input ->
+                val readers = imageIO.getMethod("getImageReaders", Any::class.java).invoke(null, input) as Iterator<*>
+                if (!readers.hasNext()) throw IOException("没有可用的图片解码器：${file.name}")
+                val reader = readers.next()
+                val type = Class.forName("javax.imageio.ImageReader")
+                val int = Integer.TYPE
+                try {
+                    type.getMethod("setInput", Any::class.java).invoke(reader, input)
+                    val width = type.getMethod("getWidth", int).invoke(reader, 0) as Int
+                    val height = type.getMethod("getHeight", int).invoke(reader, 0) as Int
+                    if (width !in 1..MAX_BITMAP_SIDE || height !in 1..MAX_STRIP_SIDE ||
+                        width.toLong() * height > MAX_STRIP_PIXELS) {
+                        throw IOException("图片尺寸超限：${file.name}")
+                    }
+                    return width to height
+                } finally { type.getMethod("dispose").invoke(reader) }
+            }
+        } catch (error: ReflectiveOperationException) {
+            throw IOException("图片解码失败：${file.name}", error)
+        }
+    }
+
+    /** Returns true only for baseline 8-bit 3-component YCbCr JPEGs safe to embed via /DCTDecode. */
+    private fun isSafeBaselineRgbJpeg(file: File, expectedW: Int, expectedH: Int): Boolean {
+        if (imageExtension(file) != "jpg") return false
+        return try {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val fileLen = raf.length()
+                if (fileLen < 4 || raf.readUnsignedByte() != 0xFF || raf.readUnsignedByte() != 0xD8) {
+                    return false
+                }
+                var foundSof0 = false
+                while (raf.filePointer < fileLen) {
+                    var prefix = raf.readUnsignedByte()
+                    while (prefix != 0xFF) {
+                        if (raf.filePointer >= fileLen) return false
+                        prefix = raf.readUnsignedByte()
+                    }
+                    var marker = raf.readUnsignedByte()
+                    while (marker == 0xFF) {
+                        if (raf.filePointer >= fileLen) return false
+                        marker = raf.readUnsignedByte()
+                    }
+                    if (marker == 0xD9 || marker == 0xDA) break
+                    if (marker in 0xD0..0xD7 || marker == 0x01) continue
+                    if (raf.filePointer + 2 > fileLen) return false
+                    val length = raf.readUnsignedShort()
+                    if (length < 2 || raf.filePointer + length - 2 > fileLen) return false
+                    val bodyStart = raf.filePointer
+                    when (marker) {
+                        // Skip DCTDecode pass-through if EXIF orientation or metadata could affect display.
+                        0xE1 -> return false
+                        0xEE -> {
+                            if (length >= 14) {
+                                val app14 = ByteArray(12)
+                                raf.readFully(app14)
+                                val isAdobe = app14[0] == 'A'.code.toByte() && app14[1] == 'd'.code.toByte() &&
+                                    app14[2] == 'o'.code.toByte() && app14[3] == 'b'.code.toByte() && app14[4] == 'e'.code.toByte()
+                                if (isAdobe && (app14[11].toInt() and 0xFF) != 1) return false
+                            }
+                        }
+                        0xC0 -> {
+                            if (length < 17) return false
+                            val sof = ByteArray(15)
+                            raf.readFully(sof)
+                            val precision = sof[0].toInt() and 0xFF
+                            val h = ((sof[1].toInt() and 0xFF) shl 8) or (sof[2].toInt() and 0xFF)
+                            val w = ((sof[3].toInt() and 0xFF) shl 8) or (sof[4].toInt() and 0xFF)
+                            val comps = sof[5].toInt() and 0xFF
+                            val id1 = sof[6].toInt() and 0xFF
+                            val id2 = sof[9].toInt() and 0xFF
+                            val id3 = sof[12].toInt() and 0xFF
+                            if (precision != 8 || comps != 3 || w != expectedW || h != expectedH ||
+                                id1 != 1 || id2 != 2 || id3 != 3) {
+                                return false
+                            }
+                            foundSof0 = true
+                        }
+                        0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF -> return false
+                    }
+                    raf.seek(bodyStart + length - 2)
+                }
+                foundSof0
+            }
+        } catch (_: IOException) {
+            false
+        }
+    }
+
+    private fun findTallStripCutRow(
+        totalHeight: Int,
+        width: Int,
+        sliceStart: Int,
+        maxSliceHeight: Int,
+        readRow: (Int, IntArray) -> Unit
+    ): Int {
+        val remaining = totalHeight - sliceStart
+        if (remaining <= maxSliceHeight) return totalHeight
+        val remainingPages = (remaining + maxSliceHeight - 1) / maxSliceHeight
+        val balancedStep = ((remaining + remainingPages - 1) / remainingPages).coerceIn(1, maxSliceHeight)
+        val searchWindow = min(180, max(16, maxSliceHeight / 8))
+        val targetRow = (sliceStart + balancedStep - 1).coerceIn(sliceStart, sliceStart + maxSliceHeight - 1)
+        val bandStart = max(sliceStart, targetRow - searchWindow)
+        val bandEnd = min(min(totalHeight - 1, sliceStart + maxSliceHeight - 1), targetRow + searchWindow)
+        val bandH = bandEnd - bandStart + 1
+        val means = FloatArray(bandH)
+        val ranges = FloatArray(bandH)
+        val stride = 4.coerceIn(1, max(1, width))
+        val pixels = IntArray(width)
+        for (idx in 0 until bandH) {
+            checkRenderActive()
+            readRow(bandStart + idx, pixels)
+            var sum = 0f
+            var count = 0
+            var minLuma = 255f
+            var maxLuma = 0f
+            var x = 0
+            while (x < width) {
+                val px = pixels[x]
+                val luma = 0.299f * ((px ushr 16) and 0xFF) +
+                    0.587f * ((px ushr 8) and 0xFF) +
+                    0.114f * (px and 0xFF)
+                sum += luma
+                if (luma < minLuma) minLuma = luma
+                if (luma > maxLuma) maxLuma = luma
+                count++
+                x += stride
+            }
+            means[idx] = if (count > 0) sum / count else 255f
+            ranges[idx] = if (count > 0) (maxLuma - minLuma) else 0f
+        }
+        val localBest = ComicLayoutEngine.findSmartWhitespaceCutY(
+            rowLumaMeans = means,
+            rowLumaRanges = ranges,
+            targetY = targetRow - bandStart,
+            minCutY = 0,
+            maxCutY = bandH - 1,
+            searchWindowPx = searchWindow
+        )
+        return (bandStart + localBest + 1).coerceIn(sliceStart + 1, min(totalHeight, sliceStart + maxSliceHeight))
+    }
+
+    /**
+     * Slices images taller than [maxSliceHeight] along whitespace gutters without downsampling.
+     * Uses BitmapRegionDecoder on Android (1024-row rolling buffer) and ImageIO on desktop JVM.
+     */
+    private fun forEachTallImageSlice(
+        file: File,
+        width: Int,
+        height: Int,
+        maxSliceHeight: Int,
+        onSlice: (Int, Int, (Int, IntArray) -> Unit) -> Unit
+    ) {
+        val decoder = try {
+            file.inputStream().use {
+                @Suppress("DEPRECATION")
+                android.graphics.BitmapRegionDecoder.newInstance(it, false)
+            }
+        } catch (error: Exception) {
+            error.rethrowComicStop()
+            null
+        }
+        if (decoder != null) {
+            val regionOpts = BitmapFactory.Options().apply {
+                inSampleSize = 1
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            var bandTop = -1
+            var bandBottom = -1
+            var bandBitmap: Bitmap? = null
+            try {
+                val readRow: (Int, IntArray) -> Unit = { absY, pixels ->
+                    if (absY < bandTop || absY >= bandBottom || bandBitmap == null) {
+                        bandBitmap?.takeIf { !it.isRecycled }?.recycle()
+                        bandBitmap = null
+                        bandTop = absY
+                        bandBottom = min(height, absY + 1024)
+                        val decoded = decoder.decodeRegion(
+                            android.graphics.Rect(0, bandTop, width, bandBottom),
+                            regionOpts
+                        ) ?: throw IOException("长图分片解码失败：${file.name}")
+                        if (decoded.width != width || decoded.height != bandBottom - bandTop) {
+                            decoded.recycle()
+                            throw IOException("长图分片尺寸异常：${file.name}")
+                        }
+                        bandBitmap = decoded
+                    }
+                    bandBitmap!!.getPixels(pixels, 0, width, 0, absY - bandTop, width, 1)
+                }
+                var sliceStart = 0
+                while (sliceStart < height) {
+                    checkRenderActive()
+                    val cutY = findTallStripCutRow(height, width, sliceStart, maxSliceHeight, readRow)
+                    val currentStart = sliceStart
+                    onSlice(width, cutY - currentStart) { localY, pixels ->
+                        readRow(currentStart + localY, pixels)
+                    }
+                    sliceStart = cutY
+                }
+                return
+            } finally {
+                bandBitmap?.takeIf { !it.isRecycled }?.recycle()
+                if (!decoder.isRecycled) decoder.recycle()
+            }
+        }
+        try {
+            val imageIO = Class.forName("javax.imageio.ImageIO")
+            val stream = Class.forName("javax.imageio.stream.FileImageInputStream")
+                .getConstructor(File::class.java).newInstance(file) as java.io.Closeable
+            stream.use { input ->
+                val readers = imageIO.getMethod("getImageReaders", Any::class.java).invoke(null, input) as Iterator<*>
+                if (!readers.hasNext()) throw IOException("没有可用的图片解码器：${file.name}")
+                val reader = readers.next()
+                val type = Class.forName("javax.imageio.ImageReader")
+                val int = Integer.TYPE
+                try {
+                    type.getMethod("setInput", Any::class.java).invoke(reader, input)
+                    val rw = type.getMethod("getWidth", int).invoke(reader, 0) as Int
+                    val rh = type.getMethod("getHeight", int).invoke(reader, 0) as Int
+                    if (rw !in 1..MAX_BITMAP_SIDE || rh !in 1..MAX_STRIP_SIDE ||
+                        rw.toLong() * rh > MAX_STRIP_PIXELS) {
+                        throw IOException("图片尺寸超限：${file.name}")
+                    }
+                    val image = type.getMethod("read", int).invoke(reader, 0) ?: throw IOException("图片解码失败")
+                    val rgb = image.javaClass.getMethod("getRGB", int, int, int, int, IntArray::class.java, int, int)
+                    var sliceStart = 0
+                    while (sliceStart < rh) {
+                        checkRenderActive()
+                        val cutY = findTallStripCutRow(rh, rw, sliceStart, maxSliceHeight) { absY, pixels ->
+                            rgb.invoke(image, 0, absY, rw, 1, pixels, 0, rw)
+                        }
+                        val currentStart = sliceStart
+                        onSlice(rw, cutY - currentStart) { localY, pixels ->
+                            rgb.invoke(image, 0, currentStart + localY, rw, 1, pixels, 0, rw)
+                        }
+                        sliceStart = cutY
+                    }
+                } finally { type.getMethod("dispose").invoke(reader) }
+            }
+        } catch (error: ReflectiveOperationException) {
+            throw IOException("图片解码失败：${file.name}", error)
+        }
+    }
+
+    /** PDF 1.4, one RGB XObject per page. Tall strips (>8192px) slice on whitespace without downsampling. */
     fun exportImagesToPdf(imageFiles: List<File>, outputPdf: File, rightToLeft: Boolean = false): File {
         require(imageFiles.isNotEmpty()) { "导出的漫画图片列表不能为空" }
         writeFallbackComicPdfAtomically(imageFiles, outputPdf, rightToLeft)
@@ -4351,47 +4670,78 @@ object ComicExporter {
             begin()
             ascii("$body\nendobj\n")
         }
+        fun writeFlateRgbStream(w: Int, h: Int, row: (Int, IntArray) -> Unit) {
+            val pixels = IntArray(w)
+            val rgb = ByteArray(w * 3)
+            DeflaterOutputStream(sink).use { compressed ->
+                for (y in 0 until h) {
+                    checkRenderActive()
+                    row(y, pixels)
+                    var offset = 0
+                    for (color in pixels) {
+                        val alpha = color ushr 24
+                        for (shift in 16 downTo 0 step 8) {
+                            val channel = (color ushr shift) and 255
+                            rgb[offset++] = (255 - (255 - channel) * alpha / 255).toByte()
+                        }
+                    }
+                    compressed.write(rgb)
+                }
+            }
+        }
         ascii("%PDF-1.4\n")
         val direction = if (rightToLeft) " /ViewerPreferences << /Direction /R2L >>" else ""
         obj("<< /Type /Catalog /Pages 2 0 R$direction >>")
-        val kids = images.indices.joinToString(" ") { "${3 + 4 * it} 0 R" }
-        obj("<< /Type /Pages /Kids [ $kids ] /Count ${images.size} >>")
-        images.forEachIndexed { index, image ->
+        // Reserve object 2 (/Pages) slot so tall strips can split into multiple crisp PDF pages.
+        offsets.add(0L)
+        var pageCount = 0
+        fun writePdfPage(w: Int, h: Int, filter: String, writeStream: () -> Unit) {
+            val id = 3 + pageCount * 4
+            pageCount++
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $w $h] " +
+                "/Resources << /XObject << /Im0 ${id + 2} 0 R >> >> /Contents ${id + 1} 0 R >>")
+            val commands = "q\n$w 0 0 $h 0 0 cm\n/Im0 Do\nQ\n"
+            obj("<< /Length ${commands.length} >>\nstream\n${commands}endstream")
+            begin()
+            ascii("<< /Type /XObject /Subtype /Image /Width $w /Height $h /ColorSpace /DeviceRGB " +
+                "/BitsPerComponent 8 /Filter /$filter /Length ${id + 3} 0 R >>\nstream\n")
+            val start = position
+            writeStream()
+            val length = position - start
+            if (length <= 0) throw IOException("PDF 图片流为空")
+            ascii("\nendstream\nendobj\n")
+            obj(length.toString())
+        }
+        for (image in images) {
             checkRenderActive()
-            withPixels(image, MAX_BITMAP_SIDE) { w, h, row ->
-                val id = 3 + index * 4
-                obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $w $h] " +
-                    "/Resources << /XObject << /Im0 ${id + 2} 0 R >> >> /Contents ${id + 1} 0 R >>")
-                val commands = "q\n$w 0 0 $h 0 0 cm\n/Im0 Do\nQ\n"
-                obj("<< /Length ${commands.length} >>\nstream\n${commands}endstream")
-                begin()
-                ascii("<< /Type /XObject /Subtype /Image /Width $w /Height $h /ColorSpace /DeviceRGB " +
-                    "/BitsPerComponent 8 /Filter /FlateDecode /Length ${id + 3} 0 R >>\nstream\n")
-                val start = position
-                val pixels = IntArray(w)
-                val rgb = ByteArray(w * 3)
-                DeflaterOutputStream(sink).use { compressed ->
-                    for (y in 0 until h) {
-                        checkRenderActive()
-                        row(y, pixels)
-                        var offset = 0
-                        for (color in pixels) {
-                            val alpha = color ushr 24
-                            for (shift in 16 downTo 0 step 8) {
-                                val channel = (color ushr shift) and 255
-                                rgb[offset++] = (255 - (255 - channel) * alpha / 255).toByte()
-                            }
+            val (imgW, imgH) = readImageDimensions(image)
+            val maxPdfSliceHeight = min(MAX_BITMAP_SIDE, (MAX_BITMAP_PIXELS / imgW).coerceAtLeast(1))
+            if (imgH > maxPdfSliceHeight) {
+                forEachTallImageSlice(image, imgW, imgH, maxPdfSliceHeight) { w, h, row ->
+                    writePdfPage(w, h, "FlateDecode") { writeFlateRgbStream(w, h, row) }
+                }
+            } else if (isSafeBaselineRgbJpeg(image, imgW, imgH)) {
+                writePdfPage(imgW, imgH, "DCTDecode") {
+                    val buffer = ByteArray(16_384)
+                    FileInputStream(image).use { input ->
+                        while (true) {
+                            checkRenderActive()
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            sink.write(buffer, 0, read)
                         }
-                        compressed.write(rgb)
                     }
                 }
-                val length = position - start
-                if (length <= 0) throw IOException("PDF 图片流为空")
-                ascii("\nendstream\nendobj\n")
-                obj(length.toString())
+            } else {
+                withPixels(image, MAX_BITMAP_SIDE) { w, h, row ->
+                    writePdfPage(w, h, "FlateDecode") { writeFlateRgbStream(w, h, row) }
+                }
             }
         }
-        check(offsets.size == 2 + images.size * 4 && position < 10_000_000_000L)
+        offsets[1] = position
+        val kids = (0 until pageCount).joinToString(" ") { "${3 + 4 * it} 0 R" }
+        ascii("2 0 obj\n<< /Type /Pages /Kids [ $kids ] /Count $pageCount >>\nendobj\n")
+        check(pageCount > 0 && offsets.size == 2 + pageCount * 4 && position < 10_000_000_000L)
         val xref = position
         ascii("xref\n0 ${offsets.size + 1}\n0000000000 65535 f \n")
         offsets.forEach { ascii(String.format(Locale.ROOT, "%010d 00000 n \n", it)) }
