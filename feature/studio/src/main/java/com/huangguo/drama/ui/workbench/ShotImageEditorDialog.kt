@@ -188,11 +188,24 @@ internal fun ShotImageEditorDialog(
             }
         }
     }
-    Dialog(onDismissRequest = ::dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            modifier = Modifier.imePadding().padding(12.dp).widthIn(max = 580.dp).fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp), color = HuangguoColors.SurfaceCard
+    Dialog(onDismissRequest = ::dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding(),
+            contentAlignment = Alignment.Center
         ) {
+            val maxDialogHeight = (maxHeight * 0.94f)
+                .coerceAtMost(maxHeight - 24.dp)
+                .coerceAtLeast(0.dp)
+            Surface(
+                modifier = Modifier
+                    .padding(12.dp)
+                    .widthIn(max = 580.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = maxDialogHeight),
+                shape = RoundedCornerShape(20.dp), color = HuangguoColors.SurfaceCard
+            ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("镜 #${shot.shotIndex} · ${activeMode.label}", Modifier.weight(1f), color = HuangguoColors.TextPrimary,
@@ -1282,7 +1295,11 @@ internal fun ShotImageEditorDialog(
                     else -> error
                 }
                 if (warning != null) Text(warning, color = HuangguoColors.WarningInk, fontSize = 12.sp, maxLines = 3)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(HuangguoColors.SurfaceElevated))
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                ) {
                     ChipButton(if (readOnly) "关闭" else "取消", false, !saving, ::dismiss)
                     if (!readOnly && onSave != null) {
                         ChipButton("仅保存", false, canSave) { save(false) }
@@ -1294,6 +1311,7 @@ internal fun ShotImageEditorDialog(
                         ChipButton(actionLabel, true, canSaveAndGenerate) { save(true) }
                     }
                 }
+            }
             }
         }
     }
