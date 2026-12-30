@@ -14,6 +14,7 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.SceneAsset
+import com.huangguo.drama.ui.comic.resolveInpaintMaskDimensions
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -774,6 +775,30 @@ class ComicSelectionRegionCandidateRegressionTest {
         assertTrue(passedCandidates.none {
             comicCandidateQualityLabel(it.qualityStatus, it.qualityScore).contains("AI评分")
         })
+
+        // Verify opt-in earlyStopScore stops right after candidate #1 when vision score meets target
+        addChapter("ch_early_stop")
+        val seedsBeforeEarlyStop = seenSeeds.size
+        val earlyStopped = pipeline.generatePanelCandidates(
+            projectId = projectId,
+            chapterId = "ch_early_stop",
+            panelId = "panel_ch_early_stop",
+            candidateCount = 3,
+            characterPortraitMap = ctx.characterPortraitMap,
+            sceneReferenceMap = ctx.sceneReferenceMap,
+            characterAppearanceAnchors = ctx.characterAppearanceAnchors,
+            qualityGate = ComicQualityGate(fakeBackend),
+            qualityLlmProfile = regressionVisionProfile(),
+            qualityApiKey = "test-key",
+            earlyStopScore = 90
+        )
+        assertEquals("早停阈值命中后应仅保存 1 张候选图", 1, earlyStopped.panels.single().candidates.size)
+        assertEquals("早停阈值命中后不应继续调用剩余 2 次生图", 1, seenSeeds.size - seedsBeforeEarlyStop)
+        assertEquals(Pair(1024, 1536), resolveInpaintMaskDimensions(sourceWidth = 1080, aspectRatio = 1024f / 1536f))
+        assertEquals(Pair(768, 1365), resolveInpaintMaskDimensions(sourceWidth = 0, aspectRatio = 9f / 16f))
+        assertEquals(Pair(512, 512), resolveInpaintMaskDimensions(sourceWidth = 320, aspectRatio = 1f))
+        val tallMask = resolveInpaintMaskDimensions(sourceWidth = 1024, aspectRatio = 9f / 21f)
+        assertTrue("超长图蒙版高不得超过 2048: $tallMask", tallMask.second <= 2048)
     }
 
     @Test

@@ -647,6 +647,48 @@ data class ComicBookPublishConfig(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val maxSliceBytes: Long = 0L
 )
 
+/**
+ * 轻量级发行中心偏好记忆（按项目落盘到 `filesDir/comic_publish_prefs/`，零 Room DB 迁移）。
+ * 仅保存可复用的导出规格与署名字段，不缓存 `customCoverPath`、`orderedChapterIds` 与 `allowOldImages`。
+ */
+object ComicPublishPreferencesStore {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private fun prefsFile(rootFilesDir: File, projectId: String): File {
+        val key = projectId.trim().ifBlank { "default" }
+        val safeName = key.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+            .take(12)
+        return File(File(rootFilesDir, "comic_publish_prefs"), "${safeName}_$digest.json")
+    }
+
+    fun load(rootFilesDir: File, projectId: String): ComicBookPublishConfig? {
+        if (projectId.isBlank()) return null
+        val file = prefsFile(rootFilesDir, projectId)
+        if (!file.isFile || file.length() !in 2L..65_536L) return null
+        return runCatching {
+            json.decodeFromString(ComicBookPublishConfig.serializer(), file.readText(StandardCharsets.UTF_8))
+        }.getOrNull()
+    }
+
+    fun save(rootFilesDir: File, projectId: String, config: ComicBookPublishConfig) {
+        if (projectId.isBlank()) return
+        val sanitized = config.copy(
+            seriesTitle = "",
+            customCoverPath = "",
+            allowOldImages = false,
+            orderedChapterIds = emptyList()
+        )
+        val target = prefsFile(rootFilesDir, projectId)
+        target.parentFile?.mkdirs()
+        val encoded = json.encodeToString(ComicBookPublishConfig.serializer(), sanitized)
+            .toByteArray(StandardCharsets.UTF_8)
+        ComicExporter.writeFileAtomically(target) { out -> out.write(encoded) }
+    }
+}
+
 object ComicPublishPreflightChecker {
 
     fun requireReady(

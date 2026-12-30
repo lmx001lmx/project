@@ -393,6 +393,44 @@ object ComicLayoutEngine {
     }
 
     /**
+     * 纯 JVM 智能留白切刀算法：在 [targetY] 上下 [searchWindowPx] 窗口内查找亮度最均匀的纯色留白带（白底/黑底过场优先），
+     * 避免切片硬切在人物脸部、身体或对白气泡上。
+     */
+    fun findSmartWhitespaceCutY(
+        rowLumaMeans: FloatArray,
+        rowLumaRanges: FloatArray,
+        targetY: Int,
+        minCutY: Int = 0,
+        maxCutY: Int = rowLumaMeans.lastIndex,
+        searchWindowPx: Int = 180
+    ): Int {
+        if (rowLumaMeans.isEmpty() || rowLumaRanges.isEmpty()) return targetY.coerceAtLeast(0)
+        val limit = min(rowLumaMeans.lastIndex, rowLumaRanges.lastIndex)
+        val low = max(0, minCutY).coerceAtMost(limit)
+        val high = max(low, maxCutY.coerceAtMost(limit))
+        val clampedTarget = targetY.coerceIn(low, high)
+        val window = searchWindowPx.coerceAtLeast(0)
+        val start = max(low, clampedTarget - window)
+        val end = min(high, clampedTarget + window)
+        var bestY = clampedTarget
+        var bestScore = Float.POSITIVE_INFINITY
+        val denom = max(1f, window.toFloat())
+        for (y in start..end) {
+            val range = rowLumaRanges[y].coerceAtLeast(0f)
+            val mean = rowLumaMeans[y]
+            // 优先选极平坦的亮白/暗黑留白带；若全窗口皆有画面纹理，则轻微偏重距 targetY 最近的低变化行。
+            val edgeNeutralPenalty = min(255f - mean, mean) * 0.22f
+            val distPenalty = (kotlin.math.abs(y - clampedTarget) / denom) * 14f
+            val score = range * 1.4f + edgeNeutralPenalty + distPenalty
+            if (score < bestScore) {
+                bestScore = score
+                bestY = y
+            }
+        }
+        return bestY
+    }
+
+    /**
      * 按最大安全高度（默认 8192px）将条漫分格列表自动切分为若干分段索引区间，防止单张 Bitmap OOM。
      */
     fun sliceStripChunks(
@@ -4116,6 +4154,59 @@ class ComicPageRenderer {
             Bitmap.CompressFormat.JPEG -> "jpg"
             else -> "webp"
         }
+    }
+
+    /**
+     * 对已渲染长条图执行快速采样留白切刀（仅读取目标窗口内横向抽样像素，零全图内存分配）。
+     */
+    fun findSmartWhitespaceCutY(
+        bitmap: Bitmap,
+        targetY: Int,
+        searchWindowPx: Int = 180,
+        horizontalSampleStride: Int = 4
+    ): Int {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 1) return targetY.coerceIn(0, max(0, h - 1))
+        val safeWindow = searchWindowPx.coerceAtLeast(0)
+        val clampedTarget = targetY.coerceIn(0, h - 1)
+        val startY = max(0, clampedTarget - safeWindow)
+        val endY = min(h - 1, clampedTarget + safeWindow)
+        val bandH = endY - startY + 1
+        val means = FloatArray(bandH)
+        val ranges = FloatArray(bandH)
+        val stride = horizontalSampleStride.coerceIn(1, max(1, w))
+        val row = IntArray(w)
+        for (idx in 0 until bandH) {
+            bitmap.getPixels(row, 0, w, 0, startY + idx, w, 1)
+            var sum = 0f
+            var count = 0
+            var minLuma = 255f
+            var maxLuma = 0f
+            var x = 0
+            while (x < w) {
+                val px = row[x]
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val luma = 0.299f * r + 0.587f * g + 0.114f * b
+                sum += luma
+                if (luma < minLuma) minLuma = luma
+                if (luma > maxLuma) maxLuma = luma
+                count++
+                x += stride
+            }
+            means[idx] = if (count > 0) sum / count else 255f
+            ranges[idx] = if (count > 0) (maxLuma - minLuma) else 0f
+        }
+        return startY + ComicLayoutEngine.findSmartWhitespaceCutY(
+            rowLumaMeans = means,
+            rowLumaRanges = ranges,
+            targetY = clampedTarget - startY,
+            minCutY = 0,
+            maxCutY = bandH - 1,
+            searchWindowPx = safeWindow
+        )
     }
 
     private fun writeBitmapAtomically(

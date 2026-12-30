@@ -785,6 +785,7 @@ internal fun ComicInpaintAndCandidatesDialog(
                                 val hPx = canvasHeightPx.coerceAtLeast(1f)
                                 val aspectRatio = imageAspectRatio
                                 val panelId = panel.id
+                                val sourceImagePath = panel.imagePath
                                 val cacheDir = context.cacheDir
                                 maskJob = scope.launch {
                                     var generatedMask: File? = null
@@ -798,7 +799,8 @@ internal fun ComicInpaintAndCandidatesDialog(
                                                     canvasHeightPx = hPx,
                                                     aspectRatio = aspectRatio,
                                                     panelId = panelId,
-                                                    cacheDir = cacheDir
+                                                    cacheDir = cacheDir,
+                                                    sourceImagePath = sourceImagePath
                                                 ).also { generatedMask = it }
                                             }
                                         }
@@ -863,17 +865,44 @@ internal fun ComicInpaintAndCandidatesDialog(
     }
 }
 
+fun resolveInpaintMaskDimensions(
+    sourceWidth: Int,
+    aspectRatio: Float,
+    minWidth: Int = 512,
+    maxWidth: Int = 1024,
+    maxHeight: Int = 2048
+): Pair<Int, Int> {
+    val safeAspect = if (aspectRatio.isFinite() && aspectRatio > 0f) aspectRatio else 1f
+    val targetW = (if (sourceWidth > 0) sourceWidth else 768).coerceIn(minWidth, maxWidth)
+    val rawH = (targetW / safeAspect).roundToInt().coerceAtLeast(128)
+    return if (rawH <= maxHeight) {
+        targetW to rawH
+    } else {
+        val scaledW = (maxHeight * safeAspect).roundToInt().coerceIn(256, maxWidth)
+        scaledW to maxHeight
+    }
+}
+
 private fun writeInpaintMask(
     strokes: List<InpaintStroke>,
     canvasWidthPx: Float,
     canvasHeightPx: Float,
     aspectRatio: Float,
     panelId: String,
-    cacheDir: File
+    cacheDir: File,
+    sourceImagePath: String = ""
 ): File {
-    val outW = 512
-    val safeAspect = if (aspectRatio.isFinite() && aspectRatio > 0f) aspectRatio else 1f
-    val outH = (outW / safeAspect).roundToInt().coerceIn(128, 2048)
+    val sourceW = sourceImagePath.trim().removePrefix("file://").takeIf { it.isNotEmpty() }?.let { clean ->
+        runCatching {
+            val file = File(clean)
+            if (file.isFile) {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, opts)
+                opts.outWidth.takeIf { it > 0 }
+            } else null
+        }.getOrNull()
+    } ?: 0
+    val (outW, outH) = resolveInpaintMaskDimensions(sourceW, aspectRatio)
     var bitmap: Bitmap? = null
     var maskFile: File? = null
     try {

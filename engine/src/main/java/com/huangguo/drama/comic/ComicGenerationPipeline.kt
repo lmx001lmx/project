@@ -910,7 +910,8 @@ class ComicGenerationPipeline(
         expectedChapter: ComicChapter? = null,
         sceneConsistencyAnchors: Map<String, String> = emptyMap(),
         referenceContext: ComicRenderReferenceContext = ComicRenderReferenceContext(),
-        maxConcurrency: Int = ImageModelConfig.DEFAULT_MAX_CONCURRENCY
+        maxConcurrency: Int = ImageModelConfig.DEFAULT_MAX_CONCURRENCY,
+        earlyStopScore: Int? = null
     ): ComicChapter = coroutineScope {
         checkProject(projectId)
         val count = candidateCount.coerceIn(2, 4)
@@ -956,12 +957,14 @@ class ComicGenerationPipeline(
             val referenceDigests = withContext(Dispatchers.IO) {
                 references.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
             }
+            val safeEarlyStopScore = earlyStopScore?.coerceIn(1, 100)
             val candRequestDigest = comicRequestDigest(
                 projectId, chapterId, panelId, chapter.createdAtMs.toString(), original.revision.toString(),
                 count.toString(), explicitRootSeed?.toString(), chapter.artStyle.name, template.aspect.name,
                 chapter.artStyle.compilePanelPrompt(template), referenceRequestKey(referenceDigests, bindings, effectiveCandConfigGlobal),
                 effectiveCandConfigGlobal?.providerType?.id, effectiveCandConfigGlobal?.modelName, effectiveCandConfigGlobal?.baseUrl, effectiveCandConfigGlobal?.size,
-                effectiveCandConfigGlobal?.quality.orEmpty(), effectiveCandConfigGlobal?.outputFormat.orEmpty(), effectiveCandConfigGlobal?.inputFidelity.orEmpty()
+                effectiveCandConfigGlobal?.quality.orEmpty(), effectiveCandConfigGlobal?.outputFormat.orEmpty(), effectiveCandConfigGlobal?.inputFidelity.orEmpty(),
+                safeEarlyStopScore?.let { "earlyStop=$it" }
             )
             val comparison = if (bible?.compareVisionReferences == true && qualityLlmProfile != null)
                 bindings.reviewReferences("") else emptyList()
@@ -1016,87 +1019,104 @@ class ComicGenerationPipeline(
             val failureLimit = config?.effectiveMaxConsecutiveFailures()
                 ?: ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
             val failureGate = ImageGenerationFailureGate(failureLimit)
-            val candidateByIndex = coroutineScope {
-                (0 until count).map { index ->
-                    async {
-                        currentCoroutineContext().ensureActive()
-                        comicStore.verifyPanel(task, original)
-                        val cached = cachedByIndex[index]
-                        if (cached != null) return@async index to cached
-                        generationSemaphore.withPermit {
-                            if (failureGate.isTripped()) return@withPermit index to null
-                            val candSeed = rootSeed + (index + 1) * 97L
-                            val draftPanel = template.copy(seed = candSeed)
-                            try {
-                                val id = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}_${index + 1}"
-                                val target = File(dir, "cand_${candRequestDigest}_$id.png")
-                                val effectiveCandConfig = effectiveCandConfigGlobal
-                                val amount = if (effectiveCandConfig == null) 0.15 else budgetRepository?.estimateImageCallCostCny(effectiveCandConfig)
-                                    ?: fallbackImageCallCostCny(effectiveCandConfig)
-                                val generated = remoteCall(
-                                    projectId, chapterId, "IMAGE", effectiveCandConfig?.modelName ?: "comic",
-                                    amount, panelId, index + 1, effectiveCandConfig, action = "COMIC_CANDIDATE",
-                                    verifyTarget = { comicStore.verifyPanel(task, original) }
-                                ) {
-                                    suspend fun invoke() = invokePanelGenerator(
-                                        draftPanel, chapter.artStyle, candidateReferences, bindings, target, candSeed
-                                    )
-                                    if (effectiveCandConfig == null) invoke() else withContext(ComicImageRoute(effectiveCandConfig)) { invoke() }
-                                }
-                                check(ComicExporter.isDecodableImage(generated)) {
-                                    "第 ${index + 1} 张候选图无法解码"
-                                }
-                                ComicPanelCandidate(
-                                    id, File(resumeDir, target.name).absolutePath, seed = candSeed,
-                                    drawnStyle = template.drawnStyle,
-                                    summary = if (qualityGate == null) "未评分（未启用质量检查）" else "待质检"
-                                ).also { candidate ->
-                                    checkpoint(index, candidate, generated)
-                                    failureGate.recordSuccess()
-                                }.let { index to it }
-                            } catch (stop: CancellationException) {
-                                throw stop
-                            } catch (stop: BudgetExceededException) {
-                                throw stop
-                            } catch (error: Exception) {
-                                error.rethrowComicStop()
-                                failureGate.recordFailure()
-                                index to null
-                            }
-                        }
-                    }
-                }.awaitAll().filter { it.second != null }.associate { (index, candidate) ->
-                    index to checkNotNull(candidate)
-                }
-            }
-            for (i in 0 until count) {
+            suspend fun generateOne(index: Int): ComicPanelCandidate? {
                 currentCoroutineContext().ensureActive()
                 comicStore.verifyPanel(task, original)
-                val candidate = candidateByIndex[i] ?: continue
-                val draftPanel = template.copy(seed = rootSeed + (i + 1) * 97L)
-                if (qualityGate == null) {
-                    results += candidate
-                    continue
+                val cached = cachedByIndex[index]
+                if (cached != null) return cached
+                return generationSemaphore.withPermit {
+                    if (failureGate.isTripped()) return@withPermit null
+                    val candSeed = rootSeed + (index + 1) * 97L
+                    val draftPanel = template.copy(seed = candSeed)
+                    try {
+                        val id = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}_${index + 1}"
+                        val target = File(dir, "cand_${candRequestDigest}_$id.png")
+                        val effectiveCandConfig = effectiveCandConfigGlobal
+                        val amount = if (effectiveCandConfig == null) 0.15 else budgetRepository?.estimateImageCallCostCny(effectiveCandConfig)
+                            ?: fallbackImageCallCostCny(effectiveCandConfig)
+                        val generated = remoteCall(
+                            projectId, chapterId, "IMAGE", effectiveCandConfig?.modelName ?: "comic",
+                            amount, panelId, index + 1, effectiveCandConfig, action = "COMIC_CANDIDATE",
+                            verifyTarget = { comicStore.verifyPanel(task, original) }
+                        ) {
+                            suspend fun invoke() = invokePanelGenerator(
+                                draftPanel, chapter.artStyle, candidateReferences, bindings, target, candSeed
+                            )
+                            if (effectiveCandConfig == null) invoke() else withContext(ComicImageRoute(effectiveCandConfig)) { invoke() }
+                        }
+                        check(ComicExporter.isDecodableImage(generated)) {
+                            "第 ${index + 1} 张候选图无法解码"
+                        }
+                        ComicPanelCandidate(
+                            id, File(resumeDir, target.name).absolutePath, seed = candSeed,
+                            drawnStyle = template.drawnStyle,
+                            summary = if (qualityGate == null) "未评分（未启用质量检查）" else "待质检"
+                        ).also { candidate ->
+                            checkpoint(index, candidate, generated)
+                            failureGate.recordSuccess()
+                        }
+                    } catch (stop: CancellationException) {
+                        throw stop
+                    } catch (stop: BudgetExceededException) {
+                        throw stop
+                    } catch (error: Exception) {
+                        error.rethrowComicStop()
+                        failureGate.recordFailure()
+                        null
+                    }
                 }
+            }
+            suspend fun inspectOne(index: Int, candidate: ComicPanelCandidate): ComicPanelCandidate {
+                val gate = qualityGate ?: return candidate
                 if (candidate.qualityStatus != ComicQualityStatus.VISION_ERROR &&
                     candidate.qualityStatus != ComicQualityStatus.NOT_CHECKED) {
-                    results += candidate
-                    continue
+                    return candidate
                 }
+                val draftPanel = template.copy(seed = rootSeed + (index + 1) * 97L)
                 val candidatePanel = draftPanel.copy(
                     imagePath = candidate.imagePath, status = ComicPanelStatus.READY,
                     usedRemote = true, isPlaceholder = false
                 )
-                val report = qualityGate.inspectPanel(
+                val report = gate.inspectPanel(
                     candidatePanel,
                     chapter.artStyle, qualityLlmProfile, qualityApiKey,
                     visionCall(projectId, chapterId) { comicStore.verifyPanel(task, original) }, comparison,
                     hardAnchors = resolveHardAnchorsForPanel(chapter, candidatePanel)
                 )
-                val reviewed = candidate.copy(qualityScore = report.score, qualityStatus = report.status,
-                    summary = report.summary.ifBlank { candidateStatusSummary(report.status) })
-                checkpoint(i, reviewed)
-                results += reviewed
+                return candidate.copy(
+                    qualityScore = report.score, qualityStatus = report.status,
+                    summary = report.summary.ifBlank { candidateStatusSummary(report.status) }
+                ).also { checkpoint(index, it) }
+            }
+            var earlyStopped = false
+            if (safeEarlyStopScore != null && qualityGate != null) {
+                for (i in 0 until count) {
+                    currentCoroutineContext().ensureActive()
+                    comicStore.verifyPanel(task, original)
+                    val generated = generateOne(i) ?: continue
+                    val reviewed = inspectOne(i, generated)
+                    results += reviewed
+                    val scorePassed = reviewed.qualityStatus == ComicQualityStatus.VISION_PASSED ||
+                        (qualityLlmProfile == null && reviewed.qualityStatus == ComicQualityStatus.LOCAL_ONLY)
+                    if (scorePassed && reviewed.qualityScore >= safeEarlyStopScore) {
+                        earlyStopped = true
+                        break
+                    }
+                }
+            } else {
+                val candidateByIndex = coroutineScope {
+                    (0 until count).map { index ->
+                        async { index to generateOne(index) }
+                    }.awaitAll().filter { it.second != null }.associate { (index, candidate) ->
+                        index to checkNotNull(candidate)
+                    }
+                }
+                for (i in 0 until count) {
+                    currentCoroutineContext().ensureActive()
+                    comicStore.verifyPanel(task, original)
+                    val candidate = candidateByIndex[i] ?: continue
+                    results += inspectOne(i, candidate)
+                }
             }
             checkProject(projectId)
             // Only an overflow can evict files. A failed reference scan must skip cleanup,
@@ -1106,7 +1126,7 @@ class ComicGenerationPipeline(
                 catch (error: Exception) { error.rethrowComicStop(); null }
             } else emptySet()
             comicStore.commitPanelCandidates(task, original, results, protected).also {
-                if (results.size == count) {
+                if (results.size == count || earlyStopped) {
                     withContext(NonCancellable + Dispatchers.IO) {
                         runCatching { comicStore.withCheckpointOwner(task) { resumeDir.deleteRecursively() } }
                     }

@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +60,7 @@ import com.huangguo.drama.comic.ComicImportConflictPolicy
 import com.huangguo.drama.comic.ComicPreflightSeverity
 import com.huangguo.drama.comic.ComicPreflightFinding
 import com.huangguo.drama.comic.ComicPublishPreflightChecker
+import com.huangguo.drama.comic.ComicPublishPreferencesStore
 import com.huangguo.drama.ui.components.StudioBottomSheet
 import com.huangguo.drama.ui.theme.HuangguoColors
 import androidx.compose.material3.Checkbox
@@ -103,6 +105,20 @@ private class ComicPublicationFormState(projectTitle: String, chapters: List<Com
         }
     }
 
+    fun applySavedPreferences(saved: ComicBookPublishConfig) {
+        if (saved.authorName.isNotBlank()) authorName = saved.authorName
+        if (saved.publisher.isNotBlank()) publisher = saved.publisher
+        if (saved.copyrightNotice.isNotBlank()) copyrightNotice = saved.copyrightNotice
+        exportWidthPx = saved.exportWidthPx.coerceIn(480, 4096)
+        maxStripHeightPx = saved.maxStripHeightPx.coerceIn(1280, 16384)
+        maxSliceBytes = saved.maxSliceBytes.coerceAtLeast(0L)
+        compressionQuality = saved.compressionQuality.coerceIn(50, 100)
+        exportFormat = saved.exportFormat
+        exportPdf = saved.exportPdf
+        exportCbz = saved.exportCbz
+        includeCoverAndToc = saved.includeCoverAndToc
+    }
+
     fun publishConfig(): ComicBookPublishConfig = ComicBookPublishConfig(
         seriesTitle = seriesTitle.trim(),
         authorName = authorName.trim(),
@@ -142,8 +158,16 @@ fun ComicPublishCenterDialog(
     onShareExport: (String) -> Unit = {},
     onExportBundle: (ComicPublishBundleAction, ComicBookPublishConfig) -> Unit
 ) {
+    val context = LocalContext.current
+    val projectKey = chapters.firstOrNull()?.projectId.orEmpty()
     val selectionKey = chapters.map { it.projectId to it.id }
-    val formState = remember(projectTitle, selectionKey) { ComicPublicationFormState(projectTitle, chapters) }
+    val formState = remember(projectTitle, selectionKey) {
+        ComicPublicationFormState(projectTitle, chapters).apply {
+            if (projectKey.isNotBlank()) {
+                ComicPublishPreferencesStore.load(context.filesDir, projectKey)?.let(::applySavedPreferences)
+            }
+        }
+    }
     var importPolicy by remember(projectTitle, selectionKey) { mutableStateOf(ComicImportConflictPolicy.SAVE_AS_NEW_VERSION) }
     var importInProgress by remember(projectTitle, selectionKey) { mutableStateOf(false) }
     var importMessage by remember(projectTitle, selectionKey) { mutableStateOf<String?>(null) }
@@ -189,7 +213,12 @@ fun ComicPublishCenterDialog(
             isBusy = isBusy,
             onDismiss = onDismiss,
             onPickCustomCover = onPickCustomCover,
-            onExportBundle = onExportBundle,
+            onExportBundle = { action, config ->
+                if (projectKey.isNotBlank()) {
+                    runCatching { ComicPublishPreferencesStore.save(context.filesDir, projectKey, config) }
+                }
+                onExportBundle(action, config)
+            },
             formState = formState,
             importPolicy = importPolicy,
             onImportPolicyChange = { importPolicy = it },

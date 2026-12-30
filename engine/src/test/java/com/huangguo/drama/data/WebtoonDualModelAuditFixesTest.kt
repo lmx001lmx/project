@@ -2,6 +2,8 @@ package com.huangguo.drama.data
 
 import com.huangguo.drama.comic.ComicBookPublishConfig
 import com.huangguo.drama.comic.ComicBookStore
+import com.huangguo.drama.comic.ComicExportFormat
+import com.huangguo.drama.comic.ComicPublishPreferencesStore
 import com.huangguo.drama.comic.fallbackImageCallCostCny
 import com.huangguo.drama.comic.ComicBubbleAnchor
 import com.huangguo.drama.comic.ComicBubblePlacementZone
@@ -446,5 +448,76 @@ class WebtoonDualModelAuditFixesTest {
         assertEquals(0.06, fallbackImageCallCostCny(flashKeyed), 0.001)
         assertEquals(0.15, fallbackImageCallCostCny(blankKeyOpenAi), 0.001)
         assertEquals(0.12, fallbackImageCallCostCny(wanxKeyed), 0.001)
+    }
+
+    @Test
+    fun smartWhitespaceCutAndPublishPreferencesStore_workAsExpected() {
+        val means = FloatArray(100) { 128f }
+        val ranges = FloatArray(100) { 160f }
+        // Place a pure white gutter at y=68..72 away from targetY=50
+        for (y in 68..72) {
+            means[y] = 255f
+            ranges[y] = 0f
+        }
+        val cutWhite = ComicLayoutEngine.findSmartWhitespaceCutY(
+            rowLumaMeans = means,
+            rowLumaRanges = ranges,
+            targetY = 50,
+            minCutY = 10,
+            maxCutY = 90,
+            searchWindowPx = 30
+        )
+        assertTrue("应优先切在纯白留白带 68..72: $cutWhite", cutWhite in 68..72)
+
+        // Place a pure black night gutter at y=35..38
+        val nightMeans = FloatArray(100) { 120f }
+        val nightRanges = FloatArray(100) { 150f }
+        for (y in 35..38) {
+            nightMeans[y] = 0f
+            nightRanges[y] = 0f
+        }
+        val cutBlack = ComicLayoutEngine.findSmartWhitespaceCutY(
+            rowLumaMeans = nightMeans,
+            rowLumaRanges = nightRanges,
+            targetY = 50,
+            searchWindowPx = 25
+        )
+        assertTrue("应优先切在纯黑过场带 35..38: $cutBlack", cutBlack in 35..38)
+
+        val dir = tempFolder.newFolder("publish_prefs_test")
+        assertEquals(null, ComicPublishPreferencesStore.load(dir, "proj_a"))
+        val savedCfg = ComicBookPublishConfig(
+            seriesTitle = "临时书名",
+            authorName = "画师A",
+            publisher = "顶通工作室",
+            copyrightNotice = "© 2026",
+            customCoverPath = "/tmp/cover.png",
+            exportWidthPx = 800,
+            maxStripHeightPx = 6144,
+            exportFormat = ComicExportFormat.JPEG,
+            compressionQuality = 80,
+            allowOldImages = true,
+            exportPdf = false,
+            exportCbz = true,
+            includeCoverAndToc = false,
+            orderedChapterIds = listOf("ch1", "ch2"),
+            maxSliceBytes = 2_000_000L
+        )
+        ComicPublishPreferencesStore.save(dir, "proj_a", savedCfg)
+        val loaded = ComicPublishPreferencesStore.load(dir, "proj_a")!!
+        assertEquals("", loaded.seriesTitle)
+        assertEquals("", loaded.customCoverPath)
+        assertFalse(loaded.allowOldImages)
+        assertTrue(loaded.orderedChapterIds.isEmpty())
+        assertEquals("画师A", loaded.authorName)
+        assertEquals("顶通工作室", loaded.publisher)
+        assertEquals(800, loaded.exportWidthPx)
+        assertEquals(6144, loaded.maxStripHeightPx)
+        assertEquals(ComicExportFormat.JPEG, loaded.exportFormat)
+        assertEquals(80, loaded.compressionQuality)
+        assertEquals(2_000_000L, loaded.maxSliceBytes)
+        assertFalse(loaded.exportPdf)
+        assertTrue(loaded.exportCbz)
+        assertFalse(loaded.includeCoverAndToc)
     }
 }
