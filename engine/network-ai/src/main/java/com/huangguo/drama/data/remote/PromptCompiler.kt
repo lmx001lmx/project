@@ -45,6 +45,13 @@ data class CompiledShotPrompt(
 private val replacementOutfit = Regex("换上|换成|改穿|换穿|换装为|身穿|改着|changed into|switched to", RegexOption.IGNORE_CASE)
 fun CharacterAsset.hasReplacementOutfit() = replacementOutfit.containsMatchIn(outfitState)
 object PromptCompiler {
+    private val EXPLICIT_EXPRESSION_CUE_REGEX = Regex(
+        "眉骨|紧蹙|皱眉|瞳孔|嘴唇|唇线|微抿|咬唇|落泪|流泪|哭|颤抖|微颤|冷笑|微笑|厌恶|惊悸|惊恐|冷漠|绝望|眼神",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun hasExplicitExpressionCue(text: String): Boolean =
+        text.isNotBlank() && EXPLICIT_EXPRESSION_CUE_REGEX.containsMatchIn(text)
 
     private const val MAX_MEMORY_EPISODES = 5
     private val NEGATIVE_PROMPT_SPLIT_REGEX = Regex("[,，;；\n]+")
@@ -637,12 +644,19 @@ object PromptCompiler {
             }
             if (twoShotStaging.promptDirective.isNotBlank()) add(twoShotStaging.promptDirective)
             if (heightContrast.promptDirective.isNotBlank() && primaryCharacters.size >= 2) add(heightContrast.promptDirective)
-            if (microExpression.promptDirective.isNotBlank()) add(microExpression.promptDirective)
+            if (microExpression.promptDirective.isNotBlank() && !hasExplicitExpressionCue(shot.visualPrompt)) {
+                add(microExpression.promptDirective)
+            }
             if (detailInsertFocus.promptDirective.isNotBlank()) add(detailInsertFocus.promptDirective)
             if (triadLayering.promptDirective.isNotBlank()) add(triadLayering.promptDirective)
             if (actionBeat.promptDirective.isNotBlank()) add(actionBeat.promptDirective)
             if (eyeLine.promptDirective.isNotBlank()) add(eyeLine.promptDirective)
-            if (!hasPerCharWardrobe && wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
+            val skipWardrobeForTightFraming = shot.scale == ShotScale.ECU ||
+                detailInsertFocus != DetailInsertFocus.NONE ||
+                cameraAngle == ShotCameraAngle.DETAIL_INSERT
+            if (!hasPerCharWardrobe && !skipWardrobeForTightFraming && wardrobeState.promptDirective.isNotBlank()) {
+                add(wardrobeState.promptDirective)
+            }
         }
         if (directionNotes.isNotEmpty()) {
             parts += "机位与条漫导演约束：${directionNotes.joinToString("；")}"
@@ -1063,12 +1077,19 @@ object PromptCompiler {
             }
             if (twoShotStaging.promptDirective.isNotBlank()) add(twoShotStaging.promptDirective)
             if (heightContrast.promptDirective.isNotBlank() && primaryCharacters.size >= 2) add(heightContrast.promptDirective)
-            if (microExpression.promptDirective.isNotBlank()) add(microExpression.promptDirective)
+            if (microExpression.promptDirective.isNotBlank() && !hasExplicitExpressionCue(shot.visualPrompt)) {
+                add(microExpression.promptDirective)
+            }
             if (detailInsertFocus.promptDirective.isNotBlank()) add(detailInsertFocus.promptDirective)
             if (triadLayering.promptDirective.isNotBlank()) add(triadLayering.promptDirective)
             if (actionBeat.promptDirective.isNotBlank()) add(actionBeat.promptDirective)
             if (eyeLine.promptDirective.isNotBlank()) add(eyeLine.promptDirective)
-            if (!hasPerCharWardrobe && wardrobeState.promptDirective.isNotBlank()) add(wardrobeState.promptDirective)
+            val skipWardrobeForTightFraming = shot.scale == ShotScale.ECU ||
+                detailInsertFocus != DetailInsertFocus.NONE ||
+                cameraAngle == ShotCameraAngle.DETAIL_INSERT
+            if (!hasPerCharWardrobe && !skipWardrobeForTightFraming && wardrobeState.promptDirective.isNotBlank()) {
+                add(wardrobeState.promptDirective)
+            }
         }
         if (directionDirectives.isNotEmpty()) {
             sections += "【机位角度与条漫节奏】${directionDirectives.joinToString("；")}"

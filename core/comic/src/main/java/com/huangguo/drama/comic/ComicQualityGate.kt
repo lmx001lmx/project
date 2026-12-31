@@ -117,7 +117,9 @@ data class ComicPanelQualityReport(
     val defectCategories: List<ComicDefectCategory> = emptyList(),
     val recommendedRepairAction: ComicRepairAction = ComicRepairAction.NONE,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val defectBoxes: List<VisionDefectBox> = emptyList(),
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val rubricScores: Map<String, Int> = emptyMap()
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val rubricScores: Map<String, Int> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val observedStates: List<com.huangguo.drama.domain.model.CharacterSceneState> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val stateMismatches: List<String> = emptyList()
 )
 
 fun ComicPanelQualityReport.primaryDefectCropHint(): String {

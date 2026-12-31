@@ -546,6 +546,8 @@ data class ComicPanel(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val occlusionRegions: List<ComicOcclusionRegion> = emptyList(),
     /** Optional per-panel cloud model override (e.g. "agnes-image-2.5-flash" or "gpt-image-2.6-sunburst"). */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val modelOverride: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val plannedStates: List<com.huangguo.drama.domain.model.CharacterSceneState> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val observedStates: List<com.huangguo.drama.domain.model.CharacterSceneState> = emptyList(),
     // Request-only: the project lock replaces the built-in style prefix, never the no-text constraint.
     @kotlinx.serialization.Transient val customStyleApplied: Boolean = false
 ) {
