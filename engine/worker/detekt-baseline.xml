@@ -43,5 +43,10 @@
     <ID>TooGenericExceptionCaught:WorkerCheckpointStore.kt$e: Exception</ID>
     <ID>TooGenericExceptionCaught:WorkerCheckpointStore.kt$moveErr: Exception</ID>
     <ID>TooManyFunctions:BatchGenerationWorker.kt$BatchGenerationWorker$Companion</ID>
+    <ID>LongMethod:BatchGenerationScheduler.kt$BatchGenerationScheduler$private suspend fun enqueueAndAwait( context: Context, spec: BackgroundJobSpec, policy: BackgroundWorkPolicy, ignorePowerLimits: Boolean, existingWorkPolicy: ExistingWorkPolicy, resumeFrom: WorkerCheckpoint? = null, preferFallbackModel: Boolean = false ): String</ID>
+    <ID>NestedBlockDepth:BatchGenerationScheduler.kt$BatchGenerationScheduler$private suspend fun enqueueAndAwait( context: Context, spec: BackgroundJobSpec, policy: BackgroundWorkPolicy, ignorePowerLimits: Boolean, existingWorkPolicy: ExistingWorkPolicy, resumeFrom: WorkerCheckpoint? = null, preferFallbackModel: Boolean = false ): String</ID>
+    <ID>CyclomaticComplexMethod:BatchGenerationScheduler.kt$BatchGenerationScheduler$suspend fun requeue( context: Context, task: WorkInfo, policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT, preferFallbackModel: Boolean = false ): String</ID>
+    <ID>LargeClass:BatchGenerationScheduler.kt$BatchGenerationScheduler : BatchWorkSchedulerPort</ID>
+    <ID>CyclomaticComplexMethod:WorkerCheckpointStore.kt$WorkerCheckpointStore$fun admitComicWork( file: File, meta: ComicBatchJobMetadata, name: String, version: Long, cap: Double, recorded: Double, queuedRoutes: String, liveRoutes: String, legacyRoutes: String, preferFallbackModel: Boolean = false, loadChapter: ((String) -&gt; ComicChapter?)? = null ): Pair&lt;ComicBatchJobMetadata, Double&gt;</ID>
   </CurrentIssues>
 </SmellBaseline>

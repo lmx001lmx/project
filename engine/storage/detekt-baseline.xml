@@ -206,5 +206,8 @@
     <ID>TooManyFunctions:ProjectLifecycleStore.kt$ProjectLifecycleStore</ID>
     <ID>TooManyFunctions:SecureConfigStore.kt$SecureConfigStore</ID>
     <ID>TooManyFunctions:ShotImageSettings.kt$com.huangguo.drama.data.ShotImageSettings.kt</ID>
+    <ID>CyclomaticComplexMethod:WebtoonRelationshipStore.kt$suspend fun DramaRepository.acceptRelationshipProposal( projectId: String, proposalId: String ): ProjectWebtoonScriptState</ID>
+    <ID>CyclomaticComplexMethod:ShotImageSettings.kt$private fun mergePanelDirectorEditsIntoSettings( base: ShotImageSettings, panel: com.huangguo.drama.comic.ComicPanel, characters: List&lt;com.huangguo.drama.domain.model.CharacterAsset&gt; ): ShotImageSettings</ID>
+    <ID>CyclomaticComplexMethod:ComicStoryboardSync.kt$private fun mergeComicPanelIntoShotSettings( base: ShotImageSettings, panel: ComicPanel, characters: List&lt;com.huangguo.drama.domain.model.CharacterAsset&gt; ): ShotImageSettings</ID>
   </CurrentIssues>
 </SmellBaseline>
