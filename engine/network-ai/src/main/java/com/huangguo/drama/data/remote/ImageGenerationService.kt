@@ -708,7 +708,7 @@ class ImageGenerationService(
                             safetyTier = cloudCtxSafe?.cloudSafetyTier,
                             modelFamily = effectiveFamily
                         )
-                    } else if (cloudCtxSafe?.cloudSafetyTier != null) {
+                    } else if (cloudCtxSafe?.cloudSafetyTier != null && !isAgnesImageModel(effectiveConfig.modelName, effectiveFamily)) {
                         cloudCtxSafe.cloudSafetyTier.sanitizeCloudVisualPrompt(prompt)
                     } else {
                         prompt

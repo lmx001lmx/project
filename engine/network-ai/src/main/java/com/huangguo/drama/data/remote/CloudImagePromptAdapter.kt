@@ -163,6 +163,23 @@ private val AGNES_BEDSHEET_CONFLICT_REGEX = Regex("""柔软被褥[、,，]?床�
 private val AGNES_LV_BADGE_REGEX = Regex("""Lv\.\d+\s*""", RegexOption.IGNORE_CASE)
 private val AGNES_INLINE_NEG_REGEX = Regex("""[，,]\s*避免元素[：:][^。\n]*""")
 private val AGNES_STORY_BIBLE_REGEX = Regex("""(?:^|[。，,\n])\s*(?:全书美术与时代设定(?:锚点|摘要)（Story Bible）[：:]|【全书美术与时代设定(?:锚点|摘要)（Story Bible）】|【Story Bible】)[^。\n]*[。]?""")
+private val CLOUD_NARRATION_ECHO_REGEX = Regex("""[，,]\s*(?:叙事旁白氛围|角色内心独白情绪)[：:][^。；\n]*""")
+private val CLOUD_DARK_LIGHTING_REGEX = Regex("""暗室|未开灯|昏暗|夜景|深夜|凌晨|冷暖逆光|dark room|dimly lit|unlit""", RegexOption.IGNORE_CASE)
+private val CLOUD_CONFLICT_WARM_STYLE_REGEX = Regex(""",?\s*(?:soft warm indoor lighting(?: with gentle bloom and rim light)?|vibrant yet harmonious colors)""", RegexOption.IGNORE_CASE)
+
+/**
+ * 面向所有云端自然语言生图模型（Sunburst 与 Agnes 共用）的提示词基础净化：
+ * 1) 剥离内部状态等级标记（如 Lv.2）与旁白/独白原文，防止渲染出字幕文字；
+ * 2) 消除“暗室/未开灯”分镜与默认“柔和暖光/高饱和日常色彩”画风模板的光影冲突。
+ */
+internal fun normalizeCloudWebtoonPrompt(prompt: String): String {
+    var out = AGNES_LV_BADGE_REGEX.replace(prompt, "")
+    out = CLOUD_NARRATION_ECHO_REGEX.replace(out, "")
+    if (CLOUD_DARK_LIGHTING_REGEX.containsMatchIn(out)) {
+        out = CLOUD_CONFLICT_WARM_STYLE_REGEX.replace(out, "")
+    }
+    return out
+}
 
 /**
  * 面向 Agnes Image 2.5 Flash 的韩漫提示词净化与去写实偏置：
@@ -171,9 +188,8 @@ private val AGNES_STORY_BIBLE_REGEX = Regex("""(?:^|[。，,\n])\s*(?:全书美�
  * 3) 将容易劫持 Agnes 走写实剧照的摄影光学词转译为明确 2D 韩漫绘画词。
  */
 internal fun adaptPromptForAgnesManhwa(prompt: String): String {
-    var out = AGNES_STORY_BIBLE_REGEX.replace(prompt, "")
+    var out = AGNES_STORY_BIBLE_REGEX.replace(normalizeCloudWebtoonPrompt(prompt), "")
     out = AGNES_INLINE_NEG_REGEX.replace(out, "")
-    out = AGNES_LV_BADGE_REGEX.replace(out, "")
     if (AGNES_BATHROOM_SCENE_REGEX.containsMatchIn(out)) {
         out = AGNES_BEDSHEET_CONFLICT_REGEX.replace(out, "氤氲水汽与雾气自然遮挡")
     }
@@ -263,8 +279,9 @@ fun compactPromptForNaturalLanguageCloud(
 ): String {
     if (!isNaturalLanguageCloudModel(modelName, modelFamily)) return prompt
     val isAgnes = isAgnesImageModel(modelName, modelFamily)
-    val safeBase = safetyTier?.sanitizeCloudVisualPrompt(prompt) ?: prompt
-    val modelAdapted = if (isAgnes) adaptPromptForAgnesManhwa(safeBase) else safeBase
+    // 无审核兜底模型 Agnes 直出原始顶通张力描述，不经 cloudSafetyTier 软化遮挡
+    val safeBase = if (isAgnes) prompt else (safetyTier?.sanitizeCloudVisualPrompt(prompt) ?: prompt)
+    val modelAdapted = if (isAgnes) adaptPromptForAgnesManhwa(safeBase) else normalizeCloudWebtoonPrompt(safeBase)
     val budget = maxChars.coerceAtLeast(1)
     val normalized = modelAdapted.replace(Regex("""[ \t]{2,}"""), " ").trim()
     if (normalized.length <= budget) {

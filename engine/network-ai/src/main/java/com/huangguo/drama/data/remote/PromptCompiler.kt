@@ -658,15 +658,17 @@ object PromptCompiler {
                 append("，情绪氛围：")
                 append(shot.emotionMood.trim())
             }
-            val narrationContext = shot.narration.trim()
-            if (narrationContext.isNotBlank()) {
-                append("，叙事旁白氛围：")
-                append(narrationContext.take(MAX_NARRATION_CONTEXT_CHARS))
-            }
-            val monologueContext = innerMonologue.trim()
-            if (monologueContext.isNotBlank()) {
-                append("，角色内心独白情绪：")
-                append(monologueContext.take(MAX_NARRATION_CONTEXT_CHARS))
+            if (!compactForCloudNl) {
+                val narrationContext = shot.narration.trim()
+                if (narrationContext.isNotBlank()) {
+                    append("，叙事旁白氛围：")
+                    append(narrationContext.take(MAX_NARRATION_CONTEXT_CHARS))
+                }
+                val monologueContext = innerMonologue.trim()
+                if (monologueContext.isNotBlank() && monologueContext != narrationContext) {
+                    append("，角色内心独白情绪：")
+                    append(monologueContext.take(MAX_NARRATION_CONTEXT_CHARS))
+                }
             }
         }
         parts += subject
@@ -722,7 +724,7 @@ object PromptCompiler {
                 parts += buildTwoCharacterCloseAxisHint()
             }
 
-            val turnaroundHint = buildTurnaroundConsistencyHint(
+            val turnaroundHint = if (shot.scale == ShotScale.ECU) "" else buildTurnaroundConsistencyHint(
                 characters = primaryCharacters,
                 turnaroundCharacterIds = turnaroundCharacterIds,
                 continuityDirectives = effectiveContinuityDirectives,
@@ -915,15 +917,17 @@ object PromptCompiler {
                 append("，情绪氛围：")
                 append(shot.emotionMood.trim())
             }
-            val narrationContext = shot.narration.trim()
-            if (narrationContext.isNotBlank()) {
-                append("，叙事旁白氛围：")
-                append(narrationContext.take(MAX_NARRATION_CONTEXT_CHARS))
-            }
-            val monologueContext = innerMonologue.trim()
-            if (monologueContext.isNotBlank()) {
-                append("，角色内心独白情绪：")
-                append(monologueContext.take(MAX_NARRATION_CONTEXT_CHARS))
+            if (!compactForCloudNl) {
+                val narrationContext = shot.narration.trim()
+                if (narrationContext.isNotBlank()) {
+                    append("，叙事旁白氛围：")
+                    append(narrationContext.take(MAX_NARRATION_CONTEXT_CHARS))
+                }
+                val monologueContext = innerMonologue.trim()
+                if (monologueContext.isNotBlank() && monologueContext != narrationContext) {
+                    append("，角色内心独白情绪：")
+                    append(monologueContext.take(MAX_NARRATION_CONTEXT_CHARS))
+                }
             }
         }
         sections += "【主体画面】$subjectContent"

@@ -1436,6 +1436,10 @@ class ComicGenerationPipeline(
             val outerSemaphore = Semaphore(safeConcurrency)
             val sunburstSemaphore = Semaphore(minOf(safeConcurrency, 2))
             val flashSemaphore = Semaphore(safeConcurrency)
+            val configuredFallbackCfg = config?.let { budgetRepository?.resolveFallbackImageConfig(it) }
+            val adultSceneNames = if (configuredFallbackCfg?.isAgnesImage() == true && config != null && !configuredFallbackCfg.sameBillingRoute(config)) {
+                resolveAdultSceneNames(chapter.panels)
+            } else emptySet()
             val progressLock = Mutex()
             var completed = 0
             // With a zero reference budget or all-broken smart triggers, panels can render in parallel
@@ -1451,7 +1455,14 @@ class ComicGenerationPipeline(
                     hasSameSceneToneDep
                 )
             suspend fun render(source: ComicPanel) {
-                val panelEffectiveCfg = config?.let {
+                val sceneKeyForRoute = source.sceneName.trim().lowercase(Locale.ROOT)
+                val routeSceneToAgnes = source.modelOverride.isBlank() &&
+                    sceneKeyForRoute.isNotEmpty() &&
+                    sceneKeyForRoute in adultSceneNames &&
+                    configuredFallbackCfg != null
+                val panelEffectiveCfg = if (routeSceneToAgnes) {
+                    configuredFallbackCfg
+                } else config?.let {
                     budgetRepository?.resolvePanelImageConfig(it, source.modelOverride) ?: applyPanelModelOverride(it, source.modelOverride)
                 }
                 val panelModelLower = (panelEffectiveCfg?.modelName ?: source.modelOverride).trim().lowercase(Locale.ROOT)
@@ -1568,9 +1579,16 @@ class ComicGenerationPipeline(
                             } finally {
                                 headCropTemps.forEach { runCatching { it.delete() } }
                             }
-                            val primaryCandidate = generateCandidate(task, dir, original, seededPending, config, refs, bindings, anchors, retries, gate,
-                                profile, key, heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
-                                referenceDigests = referenceDigests, paidCheckpoints = paidCheckpoints, uploads = uploads)
+                            val primaryCandidate = if (routeSceneToAgnes && configuredFallbackCfg != null) {
+                                generateCandidate(task, dir, original, seededPending.copy(modelOverride = ""), configuredFallbackCfg, refs, bindings, anchors, retries, gate,
+                                    profile, key, heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
+                                    referenceDigests = referenceDigests, paidCheckpoints = paidCheckpoints, uploads = uploads,
+                                    allowFallbackRoute = true)
+                            } else {
+                                generateCandidate(task, dir, original, seededPending, config, refs, bindings, anchors, retries, gate,
+                                    profile, key, heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
+                                    referenceDigests = referenceDigests, paidCheckpoints = paidCheckpoints, uploads = uploads)
+                            }
                             val primaryRefused = primaryCandidate.status == ComicPanelStatus.FAILED &&
                                 com.huangguo.drama.data.remote.isModerationRefusalMessage(
                                     primaryCandidate.failureReason.ifBlank { primaryCandidate.errorMessage }
@@ -1890,7 +1908,7 @@ class ComicGenerationPipeline(
                             return invokePanelGenerator(input, chapter.artStyle, invokeRefs, bindings, target, panel.seed,
                                 activeRegionEdit, onGenerated = { preserve(it) })
                         }
-                        val safetyTier = visual.bible?.cloudSafetyTier
+                        val safetyTier = if (effectiveConfig?.isAgnesImage() == true) null else visual.bible?.cloudSafetyTier
                         val routeCtx: kotlin.coroutines.CoroutineContext = listOfNotNull(
                             effectiveConfig?.let { ComicImageRoute(it) },
                             extraDirectorNegative.takeIf { it.isNotBlank() }?.let { ComicDirectorNegativeElement(it) },
@@ -2004,7 +2022,7 @@ class ComicGenerationPipeline(
                 val secAmount = if (effectiveSecConfig == null) 0.15
                 else budgetRepository?.estimateImageCallCostCny(effectiveSecConfig)
                     ?: fallbackImageCallCostCny(effectiveSecConfig)
-                val safetyTierSec = visual.bible?.cloudSafetyTier
+                val safetyTierSec = if (effectiveSecConfig?.isAgnesImage() == true) null else visual.bible?.cloudSafetyTier
                 val secDirectorOverlay = budgetRepository?.let { repo ->
                     runCatching {
                         repo.readDirectorOverlayForComicPanel(
@@ -2056,7 +2074,7 @@ class ComicGenerationPipeline(
                         val fbSecCtx: kotlin.coroutines.CoroutineContext = listOfNotNull(
                             ComicImageRoute(secFallbackCfg),
                             secDirectorNeg.takeIf { it.isNotBlank() }?.let { ComicDirectorNegativeElement(it) },
-                            safetyTierSec?.let { ComicCloudSafetyElement(it) }
+                            safetyTierSec?.takeUnless { secFallbackCfg.isAgnesImage() }?.let { ComicCloudSafetyElement(it) }
                         ).fold(kotlin.coroutines.EmptyCoroutineContext as kotlin.coroutines.CoroutineContext) { acc, el -> acc + el }
                         remoteCall(
                             projectId, chapter.id, "IMAGE", secFallbackCfg.modelName,
@@ -2657,6 +2675,20 @@ class ComicGenerationPipeline(
             chapterNumber: Int,
             subEpisodeIndex: Int? = null
         ): ComicChapter? = ComicDependencyChainPlanner.resolvePreviousChapter(store = store, projectId = projectId, chapterNumber = chapterNumber, subEpisodeIndex = subEpisodeIndex)
+
+        private val ADULT_SCENE_CUES_REGEX = Regex(
+            """已褪去衣物|半褪|全褪|裸露|赤裸|床褥凌乱|缠绵|亲密接触|undressed|topless|nude|naked|nsfw""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun resolveAdultSceneNames(panels: List<ComicPanel>): Set<String> =
+            panels.mapNotNull { panel ->
+                val sceneKey = panel.sceneName.trim().lowercase(Locale.ROOT)
+                if (sceneKey.isEmpty()) return@mapNotNull null
+                val hasAdultWardrobe = panel.director?.anyWardrobeSuppressesBase() == true
+                val hasAdultCue = ADULT_SCENE_CUES_REGEX.containsMatchIn(panel.visualPrompt)
+                if (hasAdultWardrobe || hasAdultCue) sceneKey else null
+            }.toSet()
 
         fun buildDependencyChains(
             panels: List<ComicPanel>,
