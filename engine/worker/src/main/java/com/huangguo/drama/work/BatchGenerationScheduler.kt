@@ -581,7 +581,7 @@ object BatchGenerationScheduler : BatchWorkSchedulerPort {
             check(!strict) { "无法读取漫画批次账本，请核实费用后续跑" }
             return checkpoint.accumulatedCostCny
         }
-        val repository = (((context.applicationContext ?: context) as? EngineStorageHost) ?: EngineRuntimeBridge.storageHost)?.getRepositoryOrNull()
+        val repository = ((context.applicationContext ?: context) as? EngineStorageHost)?.getRepositoryOrNull()
             ?: return fallback()
         val ledgerId = when (checkpoint.mode) {
             BatchGenerationWorker.MODE_BATCH_COMIC -> {

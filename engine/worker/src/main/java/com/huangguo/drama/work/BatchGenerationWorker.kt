@@ -287,7 +287,7 @@ class BatchGenerationWorker(
                 )
             )
 
-        val repository = ((applicationContext as? EngineStorageHost) ?: EngineRuntimeBridge.storageHost)?.getRepositoryOrNull()
+        val repository = (applicationContext as? EngineStorageHost)?.getRepositoryOrNull()
             ?: return Result.failure(
                 workDataOf(
                     KEY_EPISODE_ID to inputData.getString(KEY_EPISODE_ID)?.trim().orEmpty(),
@@ -429,7 +429,7 @@ class BatchGenerationWorker(
                 return Result.failure(workDataOf(KEY_PROJECT_ID to cleanProjectId, KEY_ERROR_MESSAGE to "缺少漫画批次清单"))
             }
             val manifestFile = File(manifestPath)
-            val app = (applicationContext as? EngineWorkerHost) ?: EngineWorkerBridge.host
+            val app = applicationContext as? EngineWorkerHost
                 ?: return Result.failure(workDataOf(KEY_PROJECT_ID to cleanProjectId, KEY_ERROR_MESSAGE to "app_not_initialized"))
             tryPromoteForeground("后台批量生成漫画中", 0, mode)
             return try {

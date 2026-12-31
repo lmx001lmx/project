@@ -19,9 +19,6 @@ output-reports:
 comments:
   active: false
 
-formatting:
-  active: false
-
 naming:
   active: false
 
