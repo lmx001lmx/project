@@ -642,7 +642,9 @@ internal object ComicPipelineMediaHelpers {
                             "FACE_TO_FACE_CLOSE" -> add("close faces, intense eye contact")
                         }
                     }
-                    dirSnap?.wardrobeState?.takeIf { it.isNotBlank() && it != "NEAT" }?.let { ws ->
+                    val isDetailInsert = dirSnap?.shotAngle?.equals("DETAIL_INSERT", ignoreCase = true) == true ||
+                        (dirSnap?.detailInsertFocus?.isNotBlank() == true && dirSnap.detailInsertFocus != "NONE")
+                    if (!isDetailInsert) dirSnap?.wardrobeState?.takeIf { it.isNotBlank() && it != "NEAT" }?.let { ws ->
                         when (ws) {
                             "SLIGHTLY_LOOSE" -> add("open collar, slightly disheveled clothes")
                             "DISHEVELED_FLUSHED" -> add("disheveled clothes, blush, messy hair")
@@ -652,7 +654,7 @@ internal object ComicPipelineMediaHelpers {
                             "FULLY_UNDRESSED_DRAPED" -> add("undressed, covered by blanket, bare shoulders")
                         }
                     }
-                    dirSnap?.microExpression?.takeIf { it.isNotBlank() && it != "NONE" }?.let { me ->
+                    if (!com.huangguo.drama.data.remote.PromptCompiler.hasExplicitExpressionCue(panel.visualPrompt)) dirSnap?.microExpression?.takeIf { it.isNotBlank() && it != "NONE" }?.let { me ->
                         when (me) {
                             "RESTRAINED_BLUSH" -> add("blush, parted lips")
                             "WATERY_UNFOCUSED" -> add("watery eyes, half-closed eyes")
@@ -663,7 +665,9 @@ internal object ComicPipelineMediaHelpers {
                     }
                 }
                 val structuredNeg = buildList {
-                    if (dirSnap?.wardrobeState in setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")) {
+                    val isDetailInsertNeg = dirSnap?.shotAngle?.equals("DETAIL_INSERT", ignoreCase = true) == true ||
+                        (dirSnap?.detailInsertFocus?.isNotBlank() == true && dirSnap.detailInsertFocus != "NONE")
+                    if (!isDetailInsertNeg && dirSnap?.wardrobeState in setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")) {
                         add("fully clothed")
                         add("suit jacket")
                         add("buttoned shirt")

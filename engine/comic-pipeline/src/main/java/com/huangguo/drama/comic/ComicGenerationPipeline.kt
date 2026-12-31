@@ -1440,6 +1440,8 @@ class ComicGenerationPipeline(
             val adultSceneNames = if (configuredFallbackCfg?.isAgnesImage() == true && config != null && !configuredFallbackCfg.sameBillingRoute(config)) {
                 resolveAdultSceneNames(chapter.panels)
             } else emptySet()
+            val initialPropagatedStatesById = SceneStateTracker.propagateChapterStates(chapter.panels)
+                .associate { it.id to it.plannedStates }
             val progressLock = Mutex()
             var completed = 0
             // With a zero reference budget or all-broken smart triggers, panels can render in parallel
@@ -1539,26 +1541,43 @@ class ComicGenerationPipeline(
                             qualityStatus = ComicQualityStatus.NOT_CHECKED, isPlaceholder = false, usedRemote = null)
                         val effectiveSeed = resolveEffectiveSeed(seed, original, chapter, bible, fallbackToNow = false,
                             referenceContext = referenceContext)
-                        val seededPending = pending.copy(seed = effectiveSeed)
+                        val liveSeedStates = initialPropagatedStatesById[pending.id].orEmpty()
+                        val seededPending = pending.copy(
+                            seed = effectiveSeed,
+                            plannedStates = if (pending.plannedStates.isNotEmpty()) pending.plannedStates else liveSeedStates
+                        )
                         val paidCheckpoints = mutableListOf<File>()
                         val candidate = try {
                             if (config != null) checkRemoteProvider(config)
                             checkProject(projectId)
                             val liveChapter = if (sequential) comicStore.current(task) else chapter
-                            val visual = bible.referencesFor(liveChapter, seededPending, previousChapter)
-                            val rawBindings = visual.bindings + resolveReferenceBindings(seededPending, portraits, scenes,
+                            val livePropagatedStates = if (sequential) {
+                                SceneStateTracker.propagateChapterStates(liveChapter.panels)
+                                    .firstOrNull { it.id == seededPending.id }?.plannedStates.orEmpty()
+                            } else seededPending.plannedStates
+                            val trackedPending = if (livePropagatedStates.isNotEmpty()) {
+                                seededPending.copy(plannedStates = livePropagatedStates)
+                            } else seededPending
+                            val headOnlyChars = SceneStateTracker.resolveHeadOnlyCharacters(trackedPending)
+                            val visual = bible.referencesFor(liveChapter, trackedPending, previousChapter)
+                            val rawBindings = visual.bindings + resolveReferenceBindings(trackedPending, portraits, scenes,
                                 visual.bible, chapter.selectedCharacterNames, referenceContext)
-                            val effectivePanelConfig = config?.let { budgetRepository?.resolvePanelImageConfig(it, seededPending.modelOverride) ?: applyPanelModelOverride(it, seededPending.modelOverride) }
+                            val effectivePanelConfig = if (routeSceneToAgnes && configuredFallbackCfg != null) {
+                                configuredFallbackCfg
+                            } else {
+                                config?.let { budgetRepository?.resolvePanelImageConfig(it, trackedPending.modelOverride) ?: applyPanelModelOverride(it, trackedPending.modelOverride) }
+                            }
                             val bindings = applyPipelineReferenceBudget(rawBindings, bible, effectivePanelConfig)
                             val references = bindings.map { it.path }
-                            // 非直传路径（图床 URL）同样在半褪/全褪镜头预先裁切角色纯头部肖像再上传，防止全身穿衣照压过提示词。
+                            // 非直传路径（图床 URL）同样在半褪/全褪或同场继承褪衣镜头预先裁切角色纯头部肖像再上传，防止全身穿衣照压过提示词。
                             val headCropTemps = mutableListOf<File>()
                             val uploadPaths = if (useLocalAssets) references else withContext(Dispatchers.IO) {
                                 bindings.map { b ->
+                                    val needsHeadByState = b.subject.trim() in headOnlyChars ||
+                                        trackedPending.director?.effectiveWardrobeStateFor(b.subject) in
+                                        setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")
                                     val needsCrop = b.kind == ComicReferenceKind.CHARACTER &&
-                                        (original.recheckResult?.recommendedRepairAction == ComicRepairAction.REDRAW_HEAD_ONLY_REF ||
-                                            seededPending.director?.effectiveWardrobeStateFor(b.subject) in
-                                            setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")) &&
+                                        (original.recheckResult?.recommendedRepairAction == ComicRepairAction.REDRAW_HEAD_ONLY_REF || needsHeadByState) &&
                                         !isRemoteHttpUrl(b.path)
                                     if (needsCrop) {
                                         val srcFile = File(b.path.removePrefix("file://"))
@@ -1580,12 +1599,13 @@ class ComicGenerationPipeline(
                                 headCropTemps.forEach { runCatching { it.delete() } }
                             }
                             val primaryCandidate = if (routeSceneToAgnes && configuredFallbackCfg != null) {
-                                generateCandidate(task, dir, original, seededPending.copy(modelOverride = ""), configuredFallbackCfg, refs, bindings, anchors, retries, gate,
+                                generateCandidate(task, dir, original, trackedPending.copy(modelOverride = "", routeReason = "SCENE_ADULT_DIRECT"), configuredFallbackCfg, refs, bindings, anchors, retries, gate,
                                     profile, key, heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
                                     referenceDigests = referenceDigests, paidCheckpoints = paidCheckpoints, uploads = uploads,
                                     allowFallbackRoute = true)
                             } else {
-                                generateCandidate(task, dir, original, seededPending, config, refs, bindings, anchors, retries, gate,
+                                val reason = if (trackedPending.modelOverride.isNotBlank()) "MANUAL_OVERRIDE" else "PRIMARY"
+                                generateCandidate(task, dir, original, trackedPending.copy(routeReason = reason), config, refs, bindings, anchors, retries, gate,
                                     profile, key, heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
                                     referenceDigests = referenceDigests, paidCheckpoints = paidCheckpoints, uploads = uploads)
                             }
@@ -1612,8 +1632,10 @@ class ComicGenerationPipeline(
                                         }
                                     sameSceneReady
                                         .filterNot {
-                                            val ov = it.modelOverride.trim().lowercase(Locale.ROOT)
-                                            ov == fallbackModelLower || ov.contains("agnes-image") || ov.contains("flash")
+                                            val used = it.actualModelName.ifBlank { it.modelOverride }.trim().lowercase(Locale.ROOT)
+                                            it.routeReason == "SCENE_ADULT_DIRECT" ||
+                                                it.routeReason == "MODERATION_FALLBACK" ||
+                                                used == fallbackModelLower || used.contains("agnes-image") || used.contains("flash")
                                         }
                                         .maxByOrNull { it.panelIndex }
                                         ?: sameSceneReady.maxByOrNull { it.panelIndex }
@@ -1635,10 +1657,11 @@ class ComicGenerationPipeline(
                                 val fallbackCropTemps = mutableListOf<File>()
                                 val fallbackUploadPaths = if (fallbackCfg.usesLocalAssetUpload()) fallbackRawPaths else withContext(Dispatchers.IO) {
                                     fallbackBindings.map { b ->
+                                        val needsHeadByState = b.subject.trim() in headOnlyChars ||
+                                            trackedPending.director?.effectiveWardrobeStateFor(b.subject) in
+                                            setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")
                                         val needsCrop = b.kind == ComicReferenceKind.CHARACTER &&
-                                            (original.recheckResult?.recommendedRepairAction == ComicRepairAction.REDRAW_HEAD_ONLY_REF ||
-                                                seededPending.director?.effectiveWardrobeStateFor(b.subject) in
-                                                setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")) &&
+                                            (original.recheckResult?.recommendedRepairAction == ComicRepairAction.REDRAW_HEAD_ONLY_REF || needsHeadByState) &&
                                             !isRemoteHttpUrl(b.path)
                                         if (needsCrop) {
                                             val srcFile = File(b.path.removePrefix("file://"))
@@ -1661,7 +1684,7 @@ class ComicGenerationPipeline(
                                     fallbackCropTemps.forEach { runCatching { it.delete() } }
                                 }
                                 generateCandidate(
-                                    task, dir, original, seededPending.copy(modelOverride = ""), fallbackCfg,
+                                    task, dir, original, trackedPending.copy(modelOverride = "", routeReason = "MODERATION_FALLBACK"), fallbackCfg,
                                     fallbackRefs, fallbackBindings, anchors, retries, gate, profile, key,
                                     heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
                                     referenceDigests = fallbackDigests, paidCheckpoints = paidCheckpoints,
@@ -1928,7 +1951,13 @@ class ComicGenerationPipeline(
                     }
                     if (activeRegionEdit != null) finishPipelineRegionComposite(target, activeRegionEdit)
                     reviewFiles[target.absolutePath] = File(manifest.parentFile, "review.json")
-                    return panel.copy(status = ComicPanelStatus.READY, imagePath = target.absolutePath, usedRemote = true, drawnStyle = input.drawnStyle)
+                    return panel.copy(
+                        status = ComicPanelStatus.READY,
+                        imagePath = target.absolutePath,
+                        usedRemote = true,
+                        drawnStyle = input.drawnStyle,
+                        actualModelName = effectiveConfig?.modelName.orEmpty()
+                    )
                 } catch (error: Exception) {
                     error.rethrowComicStop()
                     if (paidImageSaved) throw error

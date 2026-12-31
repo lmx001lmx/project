@@ -50,7 +50,7 @@ object PromptCompiler {
         RegexOption.IGNORE_CASE
     )
 
-    internal fun hasExplicitExpressionCue(text: String): Boolean =
+    fun hasExplicitExpressionCue(text: String): Boolean =
         text.isNotBlank() && EXPLICIT_EXPRESSION_CUE_REGEX.containsMatchIn(text)
 
     private const val MAX_MEMORY_EPISODES = 5
