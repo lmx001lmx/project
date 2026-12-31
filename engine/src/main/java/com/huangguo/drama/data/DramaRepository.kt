@@ -234,7 +234,7 @@ class DramaRepository(
     internal val imageHostUploader: ImageHostUploader? = null,
     val keyframesDir: File = File(exportsDir.parentFile ?: exportsDir, "keyframes"),
     val audioDir: File = File(exportsDir.parentFile ?: exportsDir, "audio"),
-    private val httpSupport: HttpAdapterSupport = HttpAdapterSupport(
+    internal val httpSupport: HttpAdapterSupport = HttpAdapterSupport(
         OkHttpClient.Builder()
             .dispatcher(createHighConcurrencyOkHttpDispatcher())
             .connectionPool(createHighConcurrencyConnectionPool())
@@ -244,25 +244,25 @@ class DramaRepository(
             .build()
     ),
     val appContext: Context? = null,
-    private val roomDatabase: RoomDatabase? = null,
+    internal val roomDatabase: RoomDatabase? = null,
     val comicBookStore: com.huangguo.drama.comic.ComicBookStore =
         com.huangguo.drama.comic.ComicBookStore(appContext?.filesDir ?: exportsDir.parentFile ?: exportsDir)
 ) {
     val shotsDir: File = File(exportsDir.parentFile ?: exportsDir, "shots")
-    private val episodeShotMutationLocks = ConcurrentHashMap<String, Mutex>()
+    internal val episodeShotMutationLocks = ConcurrentHashMap<String, Mutex>()
     val undoRedoManager = StoryboardUndoRedoManager()
     private val seedMutex = Mutex()
     internal val lockedShotsFile: File = File(exportsDir.parentFile ?: exportsDir, "locked_shots.json")
     internal val activeShotImageActions = ConcurrentHashMap.newKeySet<String>()
     internal val lockedShotsMutex = Mutex()
     @Volatile
-    private var cachedLockedShotIds: Set<String>? = null
-    private val lockedShotsReadLock = Any()
+    internal var cachedLockedShotIds: Set<String>? = null
+    internal val lockedShotsReadLock = Any()
     internal val shotTakesRootDir: File = File(exportsDir.parentFile ?: exportsDir, "shot_takes")
     internal val glossaryMutex = Mutex()
     internal val costLedgerMutex: Mutex = BudgetLedgerCoordinator.ledgerMutex
-    private val lastActiveEpisodesFile: File = File(exportsDir.parentFile ?: exportsDir, "last_active_episodes.json")
-    private val lastActiveEpisodesLock = Any()
+    internal val lastActiveEpisodesFile: File = File(exportsDir.parentFile ?: exportsDir, "last_active_episodes.json")
+    internal val lastActiveEpisodesLock = Any()
     val sidecarRootDir: File = exportsDir.parentFile ?: exportsDir
     val projectModelRoutingStore = ProjectModelRoutingStore(sidecarRootDir)
     val episodeBgmDir: File = File(sidecarRootDir, "episode_bgm")
@@ -564,631 +564,96 @@ class DramaRepository(
         dao.getProject(projectId)?.toDomain()
     }
 
-    @Serializable
-    private data class DeletionCleanup(
-        val projectId: String,
-        val episodes: List<String>,
-        val shots: List<String>,
-        val paths: Set<String>,
-        val wholeProject: Boolean = false,
-        val characters: List<String> = emptyList(),
-        val priorArcs: com.huangguo.drama.data.local.ProjectArcConfig? = null,
-        val priorContinuity: String? = null,
-        val deletedNumbers: Set<Int> = emptySet()
-    )
 
-    private val deletionQueue get() = File(sidecarRootDir, "pending_deletions")
-    private val cleanupMutex = Mutex()
-    private val cleanupPending = MutableStateFlow(false)
+    internal val deletionQueue get() = File(sidecarRootDir, "pending_deletions")
+    internal val cleanupMutex = Mutex()
+    internal val cleanupPending = MutableStateFlow(false)
     val pendingDeletionCleanup: StateFlow<Boolean> = cleanupPending
+    internal val assetPreviews = ConcurrentHashMap<String, UnusedProjectAssets>()
 
-    // Write ahead of the Room commit. Recovery checks that the deletion actually committed
-    // before touching any files (including after process death during the transaction).
-    private suspend fun journalDeletion(task: DeletionCleanup): File = withContext(Dispatchers.IO) {
-        atomicWriteText(File(deletionQueue, "${UUID.randomUUID()}.json"), repoJson.encodeToString(task))
-    }
+    suspend fun retryDeletionCleanup() = retryDeletionCleanupCoreImpl()
 
-    // Chapter sidecars live outside Room. If Room rolls back after the sidecars were
-    // shifted, replay their before-images only when the expected shift is still visible.
-    private suspend fun prepareChapterDeletion(task: DeletionCleanup) {
-        val id = task.projectId
-        val numbers = dao.getEpisodeSummaries(id).filter { it.id in task.episodes }.mapTo(hashSetOf()) { it.episodeNumber }
-        val entries = continuityStateStore.entriesForArchive(id)
-        journalDeletion(task.copy(priorArcs = projectArcStore().getArcConfig(id),
-            priorContinuity = ContinuityStateStore.encodePayloadJson(id, entries), deletedNumbers = numbers))
-        syncArcsAfterDeletion(id, task.episodes)
-    }
+    suspend fun deleteProject(projectId: String) = deleteProjectCoreImpl(projectId = projectId)
 
-    private suspend fun rollbackChapterDeletion(task: DeletionCleanup) {
-        val arcs = task.priorArcs ?: return
-        if (task.episodes.any { dao.getEpisode(it)?.projectId != task.projectId }) return
-        val shifted = arcs.arcs.map { arc -> arc.copy(episodeIds = arc.episodeIds - task.episodes.toSet()) }
-        val store = projectArcStore()
-        if (shifted != arcs.arcs && store.getArcConfig(task.projectId).arcs == shifted) store.saveArcConfig(arcs)
-        val previous = ContinuityStateStore.parseArchiveEntries(requireNotNull(task.priorContinuity), task.projectId)
-        val current = continuityStateStore.entriesForArchive(task.projectId).associateBy { it.id }
-        val restore = previous.filter {
-            val after = remapContinuity(it, deleted = task.deletedNumbers)
-            after != it && current[it.id] == after
-        }
-        if (restore.isNotEmpty()) continuityStateStore.upsertEntriesBatch(restore)
-    }
+    internal suspend fun deleteProjectUnderTrashLock(projectId: String) = deleteProjectUnderTrashLockCoreImpl(projectId = projectId)
 
-    private suspend fun deleteChaptersAtomically(block: suspend () -> Unit) {
-        try {
-            runInRoomTransaction(block)
-        } catch (failure: Throwable) {
-            retryDeletionCleanup()
-            throw failure
-        }
-    }
+    suspend fun deleteEpisode(episodeId: String) = deleteEpisodeCoreImpl(episodeId = episodeId)
 
-    suspend fun retryDeletionCleanup() = withContext(NonCancellable + Dispatchers.IO) {
-        cleanupMutex.withLock {
-            val files = deletionQueue.listFiles { file -> file.extension == "json" && !file.name.startsWith(".") }
-            var pending = files == null && deletionQueue.exists()
-            for (file in files.orEmpty()) {
-                try {
-                    val task = repoJson.decodeFromString<DeletionCleanup>(file.readText())
-                    val committed = runInRoomTransaction {
-                        (!task.wholeProject || dao.getProject(task.projectId) == null) &&
-                            task.episodes.none { dao.getEpisode(it) != null } && task.shots.none { dao.getShot(it) != null }
-                    }
-                    if (committed) finishDeletion(task) else rollbackChapterDeletion(task)
-                    check(file.delete() || !file.exists())
-                } catch (e: Exception) {
-                    pending = true
-                }
-            }
-            cleanupPending.value = pending
-        }
-    }
+    suspend fun saveCharacter(character: CharacterAsset) = saveCharacterCoreImpl(character = character)
 
-    private suspend fun finishDeletion(task: DeletionCleanup) {
-        val projectId = task.projectId
-        val comicStores = if (task.wholeProject) {
-            listOf(sidecarRootDir, primarySidecarStoreDir()).distinctBy { it.canonicalPath }.map(::ComicBookStore)
-        } else emptyList()
-        comicStores.forEach { it.detachDeletedProject(projectId) }
-        // A damaged surviving comic keeps this journal pending until its references can be verified.
-        // Exclude the permanently deleted project's own bible/self-references so its exclusive media can be reclaimed.
-        val retained = collectAllReferencedCanonicalPathsWave7(
-            excludedProjectId = if (task.wholeProject) projectId else null
-        )
-        comicStores.forEach { it.purgeDeletedMedia(projectId, retained) }
-        if (task.wholeProject) {
-            listOf(sidecarRootDir, primarySidecarStoreDir()).distinctBy { it.canonicalPath }.forEach { root ->
-                com.huangguo.drama.comic.ComicBibleStore(root).deleteBible(projectId)
-            }
-        }
-        fun remove(file: File) {
-            if (file.canonicalPath in retained) return
-            check(!file.exists() || file.delete()) { "清理失败：${file.name}" }
-        }
-        task.paths.filter { File(it).isAbsolute }.forEach { remove(File(it)) }
-        if (task.wholeProject) {
-            sidecarRootDir.portableAssetDirectories().forEach { dir ->
-                val owner = File(dir, PORTABLE_OWNER_FILE)
-                if (!owner.isFile || owner.readText() != projectId) return@forEach
-                // Includes extracted staging copies, replaced assets and snapshot-only media.
-                val prefix = dir.canonicalPath + File.separator
-                dir.walkBottomUp().onFail { _, error -> throw error }.forEach { file ->
-                    if (file != dir && file != owner && file.canonicalPath.startsWith(prefix)) {
-                        if (file.isFile) remove(file) else if (file.isDirectory) file.delete()
-                    }
-                }
-                remove(owner)
-                if (retained.none { it.startsWith(prefix) }) check(dir.delete() || !dir.exists())
-            }
-        }
-        deleteShotImageInputs(projectId, task.shots, task.wholeProject)
-        removeShotMixes(task.shots)
-        removeLockedShotIds(task.shots.toSet())
-        cleanupEpisodeBgmAssets(task.episodes, retained)
-        task.episodes.forEach { id ->
-            shotReviewNoteStore.deleteNotesForEpisode(id)
-            episodeSnapshotStore.deleteSnapshotsForEpisode(id)
-            removeLastActiveEpisodeIfMatches(projectId, id)
-            episodeShotMutationLocks.remove(id)
-        }
-        if (!task.wholeProject) {
-            shotReviewNoteStore.deleteNotesForShots(task.shots.toSet())
-            removeDeletedShotVariantBindings(projectId, task.shots.toSet())
-            return
-        }
-        purgeDeletedCharacterVariants(projectId)
-        shotReviewNoteStore.deleteNotesForProject(projectId)
-        episodeSnapshotStore.deleteSnapshotsForProject(projectId)
-        deleteProjectStyleControls(projectId)
-        // A storage failure must keep the deletion journal pending, not orphan paid drafts.
-        listOfNotNull(primarySidecarStoreDir(), sidecarRootDir, appContext?.cacheDir)
-            .distinctBy { it.canonicalPath }.forEach { root ->
-                scriptGenerator.clearCheckpointsForProject(root, projectId)
-            }
-        task.characters.forEach { id ->
-            remove(turnaroundFileFor(id))
-            deleteCharacterVoiceSpeed(id)
-        }
-        removeLastActiveEpisodeForProject(projectId)
-        glossaryMutex.withLock {
-            remove(glossaryFile(projectId))
-            remove(File(sidecarRootDir, "glossary_${sanitizeToken(projectId, "proj")}.json"))
-        }
-        listOfNotNull(sidecarRootDir, appContext?.filesDir).distinctBy { it.canonicalPath }.forEach { root ->
-            val report = ProjectSidecarRegistry.purgeProjectSidecars(root, projectId, task.shots)
-            check(!report.hasErrors) { report.errors.joinToString() }
-        }
-        continuityCandidateDirs().forEach { dir ->
-            listOf(ContinuityStateStore.toSafeProjectId(projectId), sanitizeToken(projectId, "proj")).distinct().forEach {
-                remove(File(dir, "continuity_$it.json"))
-            }
-        }
-        continuityV2Store.deleteSnapshot(projectId)
-        exportsDir.listFiles()?.filter { it.isFile && it.name.startsWith("longfilm_${projectId}_") }?.forEach(::remove)
-    }
+    suspend fun deleteCharacter(characterId: String) = deleteCharacterCoreImpl(characterId = characterId)
 
-    suspend fun deleteProject(projectId: String) = trashLock(projectId).withLock {
-        deleteProjectUnderTrashLock(projectId)
-    }
-
-    internal suspend fun deleteProjectUnderTrashLock(projectId: String) {
-        if (projectId.isBlank()) return
-        val projectEpisodes = dao.getProjectEpisodes(projectId)
-        val projectShots = dao.getProjectShots(projectId)
-        val projectScenes = dao.getScenes(projectId)
-        val projectCharacters = dao.getCharacters(projectId)
-
-        val pathsToDelete = buildSet {
-            projectShots.forEach { addAll(it.toDomain().localMediaPaths()) }
-            projectScenes.forEach { addAll(it.toDomain().localMediaPaths()) }
-            projectCharacters.forEach { addAll(it.toDomain().localMediaPaths()) }
-            projectEpisodes.forEach { ep ->
-                if (ep.exportedComicPath.isNotBlank()) add(ep.exportedComicPath)
-            }
-        }
-
-        // Physical removal is journalled. Verify surviving references after commit, excluding self-references.
-        runInRoomTransaction {
-            check(dao.getProjectEpisodes(projectId) == projectEpisodes && dao.getProjectShots(projectId) == projectShots &&
-                dao.getCharacters(projectId) == projectCharacters &&
-                dao.getScenes(projectId) == projectScenes) { "删除期间项目内容已变更，请重试" }
-            journalDeletion(DeletionCleanup(projectId, projectEpisodes.map { it.id }, projectShots.map { it.id },
-                pathsToDelete, true, projectCharacters.map { it.id }))
-            dao.deleteProjectCascade(projectId)
-        }
-        projectEpisodes.forEach { undoRedoManager.clearEpisode(it.id) }
-        assetPreviews.remove(projectId)
-        retryDeletionCleanup()
-    }
-
-    private suspend fun renumberAfterDeletion(projectId: String) {
-        dao.getEpisodeSummaries(projectId).forEachIndexed { index, item ->
-            if (item.episodeNumber != index + 1) check(dao.renumberEpisode(projectId, item.id, index + 1) == 1)
-        }
-    }
-
-    suspend fun deleteEpisode(episodeId: String) {
-        if (episodeId.isBlank()) return
-        val initialEpisode = dao.getEpisode(episodeId) ?: return
-        trashLock(initialEpisode.projectId).withLock {
-            episodeShotMutationLock(episodeId).withLock {
-                val episode = dao.getEpisode(episodeId) ?: return@withLock
-                val episodeShots = dao.getEpisodeShots(episodeId)
-                deleteEpisodeWithPrefetched(
-                    episodeId = episodeId,
-                    projectId = episode.projectId,
-                    exportedComicPath = episode.exportedComicPath,
-                    episodeShots = episodeShots
-                )
-            }
-        }
-    }
-
-    private suspend fun deleteEpisodeWithPrefetched(
-        episodeId: String,
-        projectId: String,
-        exportedComicPath: String,
-        episodeShots: List<StoryboardShotEntity>
-    ) {
-        val pathsToDelete = buildSet {
-            if (exportedComicPath.isNotBlank()) add(exportedComicPath)
-            episodeShots.forEach { addAll(it.toDomain().localMediaPaths()) }
-        }
-
-        deleteChaptersAtomically {
-            check(dao.getEpisode(episodeId)?.projectId == projectId &&
-                dao.getEpisode(episodeId)?.exportedComicPath == exportedComicPath &&
-                dao.getEpisodeShots(episodeId).sortedBy { it.shotIndex } == episodeShots.sortedBy { it.shotIndex }) { "删除期间章节已变更，请重试" }
-            episodeShots.forEach { requireShotEditable(it.toDomain()) }
-            prepareChapterDeletion(DeletionCleanup(projectId, listOf(episodeId), episodeShots.map { it.id }, pathsToDelete))
-            dao.deleteEpisodeCascade(episodeId)
-            renumberAfterDeletion(projectId)
-        }
-        undoRedoManager.clearEpisode(episodeId)
-        retryDeletionCleanup()
-    }
-
-    suspend fun saveCharacter(character: CharacterAsset) {
-        runInRoomTransaction {
-            val previous = dao.getCharacter(character.id)
-            require(previous == null || previous.projectId == character.projectId) { "角色不属于当前项目" }
-            dao.upsertCharacter(character.toEntity())
-            if (previous != null && (previous.name != character.name || previous.accentColor != character.accentColor)) {
-                dao.invalidateProjectExports(character.projectId)
-            }
-        }
-    }
-
-    suspend fun deleteCharacter(characterId: String) {
-        if (characterId.isBlank()) return
-        val projectId = dao.getCharacter(characterId)?.projectId ?: return
-        val character = withCharacterRemoval(projectId, characterId, null) {
-            val current = dao.getCharacter(characterId) ?: return@withCharacterRemoval null
-            check(current.projectId == projectId) { "角色归属已变更" }
-            rewriteCharacterBindings(current.projectId, characterId, null)
-            dao.deleteCharacter(characterId)
-            current.toDomain()
-        } ?: return
-        cleanupDeletedCharacter(character, collectAllReferencedCanonicalPathsWave7())
-    }
-
-    internal suspend fun cleanupDeletedCharacter(character: CharacterAsset, retained: Set<String>) {
-        deleteCharacterVoiceSpeed(character.id)
-        withContext(Dispatchers.IO) {
-            val paths = setOf(character.referenceImageUrl, turnaroundFileFor(character.id).absolutePath)
-            paths.filter { it.startsWith("/") && canonicalOrAbsolute(it) !in retained }.forEach { path ->
-                runCatching { File(path).delete() }
-            }
-        }
-    }
+    internal suspend fun cleanupDeletedCharacter(character: CharacterAsset, retained: Set<String>) = cleanupDeletedCharacterCoreImpl(character = character, retained = retained)
 
     suspend fun updateCharacterOutfitState(
         projectId: String,
         characterId: String,
         outfitState: String
-    ): CharacterAsset? = runInRoomTransaction {
-        val character = dao.getCharacters(projectId)
-            .firstOrNull { it.id == characterId }
-            ?.toDomain()
-            ?: return@runInRoomTransaction null
-        val updated = character.copy(outfitState = outfitState.trim())
-        dao.upsertCharacter(updated.toEntity())
-        updated
-    }
+    ): CharacterAsset? = updateCharacterOutfitStateCoreImpl(projectId = projectId, characterId = characterId, outfitState = outfitState)
 
     suspend fun bindCharacterVoiceReference(
         projectId: String,
         characterId: String,
         localAudioFile: File
-    ): Result<CharacterAsset> =
-        bindCharacterVoiceReferenceImpl(projectId, characterId, localAudioFile)
+    ): Result<CharacterAsset> = bindCharacterVoiceReferenceCoreImpl(projectId = projectId, characterId = characterId, localAudioFile = localAudioFile)
 
     suspend fun bindCharacterReferenceImage(
         projectId: String,
         characterId: String,
         localImageFile: File
-    ): Result<CharacterAsset> =
-        bindCharacterReferenceImageImpl(projectId, characterId, localImageFile)
+    ): Result<CharacterAsset> = bindCharacterReferenceImageCoreImpl(projectId = projectId, characterId = characterId, localImageFile = localImageFile)
 
     suspend fun bindSceneReferenceImage(
         projectId: String,
         sceneId: String,
         localImageFile: File
-    ): Result<SceneAsset> =
-        bindSceneReferenceImageImpl(projectId, sceneId, localImageFile)
+    ): Result<SceneAsset> = bindSceneReferenceImageCoreImpl(projectId = projectId, sceneId = sceneId, localImageFile = localImageFile)
 
-    suspend fun saveScene(scene: SceneAsset) {
-        runInRoomTransaction {
-            val previous = dao.getScene(scene.id)
-            require(previous == null || previous.projectId == scene.projectId) { "场景不属于当前项目" }
-            dao.upsertScene(scene.toEntity())
-        }
-    }
+    suspend fun saveScene(scene: SceneAsset) = saveSceneCoreImpl(scene = scene)
 
-    suspend fun deleteScene(sceneId: String) {
-        if (sceneId.isBlank()) return
-        val projectId = dao.getScene(sceneId)?.projectId ?: return
-        trashLock(projectId).withLock {
-            val scene = runInRoomTransaction {
-                val current = dao.getScene(sceneId) ?: return@runInRoomTransaction null
-                check(current.projectId == projectId) { "场景归属已变更" }
-                val affected = dao.getProjectShots(current.projectId).filter { it.sceneId == sceneId }
-                val now = System.currentTimeMillis()
-                if (affected.isNotEmpty()) dao.upsertShots(affected.map { entity ->
-                    val shot = entity.toDomain()
-                    requireShotEditable(shot)
-                    shot.copy(sceneId = "", updatedAt = now).invalidateChangedMedia(shot).toEntity()
-                })
-                affected.map { it.episodeId }.distinct().forEach { dao.invalidateEpisodeExport(it) }
-                dao.deleteScene(sceneId)
-                current
-            } ?: return@withLock
-            val localPath = scene.localImagePath
-            if (localPath.isNotBlank() && canonicalOrAbsolute(localPath) !in collectAllReferencedCanonicalPathsWave7()) {
-                withContext(Dispatchers.IO) {
-                    runCatching { File(localPath).delete() }
-                }
-            }
-        }
-    }
+    suspend fun deleteScene(sceneId: String) = deleteSceneCoreImpl(sceneId = sceneId)
 
-    suspend fun saveShot(shot: StoryboardShot): Unit = runInRoomTransaction {
-        requireProductionAllowed(shot.projectId)
-        val current = dao.getShot(shot.id)?.toDomain()
-        if (current != null) {
-            require(current.projectId == shot.projectId && current.episodeId == shot.episodeId) { "分镜归属冲突" }
-            requireShotEditable(current)
-        } else {
-            check(!isShotLocked(shot.id)) { "分镜已锁定" }
-        }
-        val updated = shot.copy(updatedAt = System.currentTimeMillis())
-        val saved = if (current == null) updated else updated.invalidateChangedMedia(current)
-        dao.upsertShot(saved.toEntity())
-        if (saved != updated) dao.invalidateEpisodeExport(shot.episodeId)
-    }
+    suspend fun saveShot(shot: StoryboardShot): Unit = saveShotCoreImpl(shot = shot)
 
-    /** Append a draft without ever turning an edit of a deleted row into a create. */
-    suspend fun createStoryboardShot(draft: StoryboardShot): Result<StoryboardShot> = runSuspendCatching {
-        requireProductionAllowed(draft.projectId)
-        runInRoomTransaction {
-            require(draft.id.isNotBlank() && draft.episodeId.isNotBlank() && draft.projectId.isNotBlank()) { "分镜归属不能为空" }
-            val episode = dao.getEpisode(draft.episodeId) ?: error("章节已删除")
-            require(episode.projectId == draft.projectId && dao.getProject(draft.projectId) != null) { "章节不属于当前项目" }
-            check(dao.getShot(draft.id) == null) { "分镜已创建，请刷新后重试" }
-            requireShotEditable(draft)
-            val lastIndex = dao.getEpisodeShots(episode.id).maxOfOrNull { it.shotIndex } ?: 0
-            val created = draft.copy(
-                shotIndex = Math.addExact(lastIndex.coerceAtLeast(0), 1),
-                status = ShotStatus.DRAFT, progressPercent = 0, errorMessage = "",
-                remoteTaskId = "", remotePollEndpoint = "", keyframeLocalPath = "",
-                updatedAt = System.currentTimeMillis()
-            )
-            dao.insertImportedShots(listOf(created.toEntity()))
-            dao.invalidateEpisodeExport(episode.id)
-            created
-        }
-    }
+    suspend fun createStoryboardShot(draft: StoryboardShot): Result<StoryboardShot> = createStoryboardShotCoreImpl(draft = draft)
 
-    suspend fun <T> captureShotEdit(
-        episodeId: String, edit: suspend () -> T
-    ): Triple<List<StoryboardShot>, T, List<StoryboardShot>> = runInRoomTransaction {
-        val before = dao.getEpisodeShots(episodeId).map { it.toDomain() }
-        val result = edit()
-        Triple(before, result, dao.getEpisodeShots(episodeId).map { it.toDomain() })
-    }
+    suspend fun saveDialogEdit(base: StoryboardShot, edited: StoryboardShot): StoryboardShot = saveDialogEditCoreImpl(base = base, edited = edited)
 
-    suspend fun saveDialogEdit(base: StoryboardShot, edited: StoryboardShot): StoryboardShot = runInRoomTransaction {
-        requireProductionAllowed(base.projectId)
-        val current = dao.getShot(base.id)?.toDomain() ?: error("分镜已删除，未保存更改")
-        val merged = current.mergeDialogChanges(base, edited)
-        checkNotNull(saveShotEditableFields(merged)) { "分镜归属已变化，请重新打开" }
-    }
+    suspend fun saveShotEditableFields(shot: StoryboardShot): StoryboardShot? = saveShotEditableFieldsCoreImpl(shot = shot)
 
-    /**
-     * 编辑类提交（编辑弹窗、预设套用、Agent 改写）专用：按字段合并，不再整行覆盖。
-     *
-     * 提交对象通常是打开界面时的旧快照；整行 `upsert` 会把期间后台任务写入的
-     * 媒体路径、任务状态与分镜顺序全部回退。仅当版本一致时接受关键帧修改，
-     * 画面内容变化时清除过期关键帧并重置生成状态。分镜已删除或归属变化时跳过写入。
-     *
-     * @return 合并后的分镜；分镜不存在时返回 `null`。
-     */
-    suspend fun saveShotEditableFields(shot: StoryboardShot): StoryboardShot? = runInRoomTransaction {
-        requireProductionAllowed(shot.projectId)
-        val current = dao.getShot(shot.id)?.toDomain() ?: return@runInRoomTransaction null
-        if (current.episodeId != shot.episodeId || current.projectId != shot.projectId) return@runInRoomTransaction null
-        val sameVersion = current.updatedAt == shot.updatedAt
-        val canChangeProvider = sameVersion && current.status in setOf(ShotStatus.DRAFT, ShotStatus.COMPLETED, ShotStatus.FAILED)
-        val merged = current.copy(
-            scale = shot.scale,
-            characterIds = shot.characterIds,
-            visualPrompt = shot.visualPrompt,
-            dialogue = shot.dialogue,
-            narration = shot.narration,
-            emotionMood = shot.emotionMood,
-            sceneId = shot.sceneId,
-            providerId = if (canChangeProvider) shot.providerId else current.providerId,
-            keyframeLocalPath = if (sameVersion) shot.keyframeLocalPath else current.keyframeLocalPath,
-            updatedAt = System.currentTimeMillis()
-        )
-        if (merged.copy(updatedAt = current.updatedAt) == current) return@runInRoomTransaction current
-        requireShotEditable(current)
-        val saved = merged.invalidateChangedMedia(current)
-        dao.upsertShot(saved.toEntity())
-        if (saved.copy(updatedAt = current.updatedAt) != current) dao.invalidateEpisodeExport(current.episodeId)
-        saved
-    }
+    suspend fun updateEpisodeBgmPath(episodeId: String, bgmPath: String): Episode? = updateEpisodeBgmPathCoreImpl(episodeId = episodeId, bgmPath = bgmPath)
 
-    suspend fun updateEpisodeBgmPath(episodeId: String, bgmPath: String): Episode? {
-        if (episodeId.isBlank()) return null
-        return runInRoomTransaction {
-            val episode = dao.getEpisode(episodeId) ?: return@runInRoomTransaction null
-            withContext(Dispatchers.IO) {
-                val safeId = sanitizeEpisodeBgmId(episodeId)
-                atomicWriteText(File(episodeBgmDir, "$safeId.path"), bgmPath.trim())
-            }
-            dao.invalidateEpisodeExport(episode.id)
-            dao.getEpisode(episode.id)?.toDomain()
-        }
-    }
+    suspend fun getEpisodeBgmPath(episodeId: String): String = getEpisodeBgmPathCoreImpl(episodeId = episodeId)
 
-    suspend fun getEpisodeBgmPath(episodeId: String): String = withContext(Dispatchers.IO) {
-        if (episodeId.isBlank()) return@withContext ""
-        try {
-            val safeId = sanitizeEpisodeBgmId(episodeId)
-            val path = File(episodeBgmDir, "$safeId.path").takeIf { it.isFile }?.readText()?.trim().orEmpty()
-            path.takeIf { candidate ->
-                val file = File(candidate)
-                file.isFile && file.length() > 0L
-            }.orEmpty()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            ""
-        }
-    }
+    internal suspend fun cleanupEpisodeBgmAssets(episodeIds: Collection<String>, retained: Set<String> = emptySet()) = cleanupEpisodeBgmAssetsCoreImpl(episodeIds = episodeIds, retained = retained)
 
-    /**
-     * 级联清理章节级 BGM 资产：删除 `episode_bgm` sidecar、本地导入的 `bgm_<episodeId>_*`
-     * 以及 `exports/bgm_<episodeId>_*` 内置情绪 BGM，避免删除章节后残留孤儿音频。
-     */
-    private suspend fun removeShotMixes(ids: Collection<String>) = withContext(Dispatchers.IO) {
-    }
-
-    internal suspend fun cleanupEpisodeBgmAssets(episodeIds: Collection<String>, retained: Set<String> = emptySet()) {
-        if (episodeIds.isEmpty()) return
-        withContext(Dispatchers.IO) {
-            val candidateDirs = listOf(episodeBgmDir, exportsDir)
-            episodeIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { episodeId ->
-                val safeId = sanitizeEpisodeBgmId(episodeId)
-                val sidecar = File(episodeBgmDir, "$safeId.path")
-                runCatching {
-                    if (sidecar.isFile) {
-                        val referenced = sidecar.readText().trim()
-                        if (referenced.isNotBlank()) {
-                            val file = File(referenced)
-                            val insideManagedDir = candidateDirs.any { it.canonicalFile == file.canonicalFile.parentFile }
-                            if (insideManagedDir && file.isFile && file.canonicalPath !in retained && isEpisodeOwnedBgmFile(file.name, episodeId, safeId)) {
-                                file.delete()
-                            }
-                        }
-                    }
-                }
-                runCatching { if (sidecar.exists()) sidecar.delete() }
-
-                candidateDirs.forEach { dir ->
-                    runCatching {
-                        dir.listFiles()?.forEach { file ->
-                            if (file.isFile && file.canonicalPath !in retained && isEpisodeOwnedBgmFile(file.name, episodeId, safeId)) {
-                                file.delete()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun isEpisodeOwnedBgmFile(fileName: String, episodeId: String, safeId: String): Boolean {
-        if (!fileName.startsWith("bgm_")) return false
-        val prefixes = listOf("bgm_${episodeId}_", "bgm_${safeId}_").distinct()
-        return prefixes.any { prefix ->
-            if (!fileName.startsWith(prefix)) return@any false
-            val remainder = fileName.removePrefix(prefix)
-            val stem = remainder.substringBeforeLast('.', remainder)
-            // 仅删除归属明确的文件：章节 ID 后的后缀（时间戳 / 情绪预设 ID）不得再含下划线，
-            // 避免 "ep_1" 误删 "ep_1_2" 的资产。
-            stem.isNotEmpty() && !stem.contains('_')
-        }
-    }
-
-    internal fun sanitizeEpisodeBgmId(episodeId: String): String =
-        episodeId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
+    internal fun sanitizeEpisodeBgmId(episodeId: String): String = sanitizeEpisodeBgmIdCoreImpl(episodeId = episodeId)
 
     suspend fun updateEpisodeNovelSource(
         episodeId: String,
         title: String,
         sourceNovelText: String
-    ): Episode? {
-        if (episodeId.isBlank()) return null
-        val cleanTitle = title.trim()
-        if (cleanTitle.isEmpty() || sourceNovelText.isBlank()) return null
-        val expected = dao.getEpisode(episodeId) ?: return null
-        return runInRoomTransaction {
-            val current = dao.getEpisode(episodeId) ?: return@runInRoomTransaction null
-            check(current.title == expected.title && current.sourceNovelText == expected.sourceNovelText &&
-                current.projectId == expected.projectId) { "原著已被修改，请刷新后重新校对" }
-            val updated = current.copy(title = cleanTitle, sourceNovelText = sourceNovelText)
-            if (updated != current) {
-                dao.upsertEpisode(updated)
-                dao.invalidateEpisodeExport(episodeId)
-            }
-            dao.getEpisode(episodeId)?.toDomain()
-        }
-    }
+    ): Episode? = updateEpisodeNovelSourceCoreImpl(episodeId = episodeId, title = title, sourceNovelText = sourceNovelText)
 
-    suspend fun splitEpisodeInHalf(episodeId: String): Result<Pair<Episode, Episode>> =
-        splitEpisodeInHalfImpl(episodeId)
+    suspend fun splitEpisodeInHalf(episodeId: String): Result<Pair<Episode, Episode>> = splitEpisodeInHalfCoreImpl(episodeId = episodeId)
 
-    suspend fun mergeEpisodeWithNext(episodeId: String): Result<Episode> =
-        mergeEpisodeWithNextImpl(episodeId)
+    suspend fun mergeEpisodeWithNext(episodeId: String): Result<Episode> = mergeEpisodeWithNextCoreImpl(episodeId = episodeId)
 
     suspend fun mergeCharacters(
         projectId: String,
         sourceCharacterId: String,
         targetCharacterId: String
-    ): Result<CharacterAsset> =
-        mergeCharactersImpl(projectId, sourceCharacterId, targetCharacterId)
+    ): Result<CharacterAsset> = mergeCharactersCoreImpl(projectId = projectId, sourceCharacterId = sourceCharacterId, targetCharacterId = targetCharacterId)
 
-    suspend fun autoAssignCharacterVoices(projectId: String): Result<Int> =
-        Result.success(0)
+    suspend fun autoAssignCharacterVoices(projectId: String): Result<Int> = autoAssignCharacterVoicesCoreImpl(projectId = projectId)
 
-    private fun readLockedShotIdsFromDisk(): Result<Set<String>> {
-        if (!lockedShotsFile.exists() || !lockedShotsFile.isFile) return Result.success(emptySet())
-        return runCatching {
-            val raw = lockedShotsFile.readText(Charsets.UTF_8).trim()
-            if (raw.isEmpty()) {
-                emptySet()
-            } else {
-                repoJson.decodeFromString<List<String>>(raw)
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .toSet()
-            }
-        }
-    }
+    fun getLockedShotIds(): Set<String> = getLockedShotIdsCoreImpl()
 
-    fun getLockedShotIds(): Set<String> {
-        cachedLockedShotIds?.let { return it }
-        return synchronized(lockedShotsReadLock) {
-            cachedLockedShotIds ?: readLockedShotIdsFromDisk().getOrElse {
-                return@synchronized emptySet()
-            }.also { loaded ->
-                cachedLockedShotIds = loaded
-            }
-        }
-    }
+    fun isShotLocked(shotId: String): Boolean = isShotLockedCoreImpl(shotId = shotId)
 
-    fun isShotLocked(shotId: String): Boolean {
-        val cleanId = shotId.trim()
-        if (cleanId.isEmpty()) return false
-        return cleanId in getLockedShotIds()
-    }
+    internal fun persistLockedShotIds(ids: Set<String>) = persistLockedShotIdsCoreImpl(ids = ids)
 
-    internal fun persistLockedShotIds(ids: Set<String>) {
-        val snapshot = ids.toSet()
-        atomicWriteText(lockedShotsFile, repoJson.encodeToString(snapshot.sorted()))
-        synchronized(lockedShotsReadLock) { cachedLockedShotIds = snapshot }
-    }
-
-    suspend fun toggleShotLocked(shotId: String): Boolean {
-        val cleanId = shotId.trim()
-        require(cleanId.isNotEmpty()) { "分镜 ID 不能为空" }
-        return changeShotLocks { current ->
-            if (current.remove(cleanId)) return@changeShotLocks false
-            dao.getShot(cleanId)?.let { requireNoActiveShotWork(it.toDomain()) }
-            current.add(cleanId)
-        }
-    }
-
-    // Serialize lock changes with Room writers, including nested edits which already hold
-    // lockedShotsMutex. Writers only read the lock snapshot; they never re-enter the mutex.
-    internal suspend fun <T> changeShotLocks(change: suspend (MutableSet<String>) -> T): T = lockedShotsMutex.withLock {
-        var toPersist: Set<String>? = null
-        val result = runInRoomTransaction {
-            val original = cachedLockedShotIds ?: readLockedShotIdsFromDisk().getOrThrow().also { loaded ->
-                synchronized(lockedShotsReadLock) { cachedLockedShotIds = loaded }
-            }
-            val current = original.toMutableSet()
-            val changed = change(current)
-            if (current != original) {
-                toPersist = current.toSet()
-            }
-            changed
-        }
-        toPersist?.let { updated -> withContext(Dispatchers.IO) { persistLockedShotIds(updated) } }
-        result
-    }
+    suspend fun toggleShotLocked(shotId: String): Boolean = toggleShotLockedCoreImpl(shotId = shotId)
 
     suspend fun insertStoryboardShot(
         episodeId: String,
@@ -1196,193 +661,54 @@ class DramaRepository(
         narration: String = "",
         dialogue: String = "",
         visualPrompt: String = ""
-    ): Result<StoryboardShot> = runSuspendCatching {
-        val cleanEpisodeId = episodeId.trim()
-        require(cleanEpisodeId.isNotEmpty()) { "章节 ID 不能为空" }
-        var insertedShot: StoryboardShot? = null
-        episodeShotMutationLock(cleanEpisodeId).withLock {
-            runInRoomTransaction {
-                val episode = dao.getEpisode(cleanEpisodeId)?.toDomain() ?: error("章节不存在")
-                val project = dao.getProject(episode.projectId)?.toDomain()
-                val existingShots = dao.getEpisodeShots(cleanEpisodeId)
-                    .map { it.toDomain() }
-                    .sortedBy { it.shotIndex }
-
-                val insertPos = when {
-                    afterShotNumber == null -> existingShots.size
-                    afterShotNumber <= 0 -> 0
-                    else -> {
-                        val lastIdx = existingShots.indexOfLast { it.shotIndex <= afterShotNumber }
-                        if (lastIdx >= 0) (lastIdx + 1).coerceAtMost(existingShots.size) else existingShots.size
-                    }
-                }
-
-                val now = System.currentTimeMillis()
-                val newShotId = "shot_${UUID.randomUUID().toString().replace("-", "").take(10)}"
-                val newShot = StoryboardShot(
-                    id = newShotId,
-                    episodeId = episode.id,
-                    projectId = episode.projectId,
-                    shotIndex = insertPos + 1,
-                    visualPrompt = visualPrompt.trim(),
-                    dialogue = dialogue.trim(),
-                    narration = narration.trim(),
-                    status = ShotStatus.DRAFT,
-                    updatedAt = now
-                )
-
-                val merged = existingShots.toMutableList().apply {
-                    add(insertPos, newShot)
-                }
-                val changed = merged.mapIndexedNotNull { idx, shot ->
-                    val targetIndex = idx + 1
-                    if (shot.shotIndex == targetIndex && shot.id != newShotId) {
-                        null
-                    } else {
-                        shot.copy(shotIndex = targetIndex, updatedAt = now)
-                    }
-                }
-                changed.forEach { requireShotEditable(it) }
-                check(dao.getShot(newShotId) == null) { "分镜 ID 已存在，请重试" }
-                dao.upsertShots(changed.map { it.toEntity() })
-                dao.invalidateEpisodeExport(cleanEpisodeId)
-                insertedShot = newShot
-            }
-        }
-        checkNotNull(insertedShot) { "分镜插入失败" }
-    }
+    ): Result<StoryboardShot> = insertStoryboardShotCoreImpl(episodeId = episodeId, afterShotNumber = afterShotNumber, narration = narration, dialogue = dialogue, visualPrompt = visualPrompt)
 
     suspend fun updateShotAssetBindings(
         shotId: String,
         characterIds: List<String>,
         sceneId: String
-    ): StoryboardShot? = runInRoomTransaction {
-        if (shotId.isBlank()) return@runInRoomTransaction null
-        val shot = dao.getShot(shotId)?.toDomain() ?: return@runInRoomTransaction null
-        val cleanCharIds = characterIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val updated = shot.copy(
-            characterIds = cleanCharIds,
-            sceneId = sceneId.trim(),
-            updatedAt = System.currentTimeMillis()
-        )
-        saveShotEditableFields(updated)
-    }
+    ): StoryboardShot? = updateShotAssetBindingsCoreImpl(shotId = shotId, characterIds = characterIds, sceneId = sceneId)
 
     suspend fun reorderShot(episodeId: String, shotId: String, moveUp: Boolean,
-        onCommitted: (StoryboardEditStep) -> Unit = {}): Boolean {
-        val cleanEpisodeId = episodeId.trim()
-        if (cleanEpisodeId.isEmpty() || shotId.isBlank()) return false
-        val edit = episodeShotMutationLock(cleanEpisodeId).withLock {
-            runInRoomTransaction {
-                val shots = dao.getEpisodeShots(cleanEpisodeId).sortedBy { it.shotIndex }
-                val idx = shots.indexOfFirst { it.id == shotId }
-                if (idx < 0) return@runInRoomTransaction null
-                val targetIdx = if (moveUp) idx - 1 else idx + 1
-                if (targetIdx !in shots.indices) return@runInRoomTransaction null
-                val current = shots[idx]
-                val target = shots[targetIdx]
-                requireShotEditable(current.toDomain())
-                requireShotEditable(target.toDomain())
-                val now = System.currentTimeMillis()
-                val updatedCurrent = current.copy(shotIndex = target.shotIndex, updatedAt = now)
-                val updatedTarget = target.copy(shotIndex = current.shotIndex, updatedAt = now)
-                dao.upsertShots(listOf(updatedCurrent, updatedTarget))
-                dao.invalidateEpisodeExport(cleanEpisodeId)
-                StoryboardEditStep(if (moveUp) "上移分镜" else "下移分镜", shots.map { it.toDomain() },
-                    dao.getEpisodeShots(cleanEpisodeId).map { it.toDomain() })
-            }
-        } ?: return false
-        onCommitted(edit)
-        return true
-    }
+        onCommitted: (StoryboardEditStep) -> Unit = {}): Boolean = reorderShotCoreImpl(episodeId = episodeId, shotId = shotId, moveUp = moveUp, onCommitted = onCommitted)
 
-    suspend fun deleteShot(shotId: String) {
-        if (shotId.isBlank()) return
-        val episodeId = dao.getShot(shotId)?.episodeId ?: return
-        deleteEpisodeShotsAndMedia(episodeId, setOf(shotId), renumber = false)
-    }
+    suspend fun deleteShot(shotId: String) = deleteShotCoreImpl(shotId = shotId)
 
-    internal suspend fun deleteEpisodeShotsAndMedia(episodeId: String, ids: Set<String>, renumber: Boolean): Int =
-        episodeShotMutationLock(episodeId).withLock {
-            val deleted = runInRoomTransaction {
-                val rows = dao.getEpisodeShots(episodeId)
-                val locked = getLockedShotIds()
-                val removed = rows.filter { row ->
-                    if (row.id !in ids) return@filter false
-                    if (!renumber) requireShotEditable(row.toDomain())
-                    row.id !in locked && !row.toDomain().hasActiveShotWork()
-                }
-                val deleted = removed.mapTo(hashSetOf()) { it.id }
-                if (deleted.isEmpty()) return@runInRoomTransaction deleted
-                val candidates = removed.map { it.keyframeLocalPath }
-                journalDeletion(DeletionCleanup(removed.first().projectId, emptyList(), deleted.toList(),
-                    candidates.filter { it.isNotBlank() }.toSet()))
-                deleted.forEach { dao.deleteShotCascade(it) }
-                if (renumber) {
-                    val now = System.currentTimeMillis()
-                    var nextIndex = 1
-                    val changed = rows.filterNot { it.id in deleted }.mapNotNull { row ->
-                        // Leave gaps before a running task rather than changing its persisted input.
-                        if (row.toDomain().hasActiveShotWork()) nextIndex = maxOf(nextIndex, row.shotIndex)
-                        val index = nextIndex++
-                        if (row.shotIndex == index) null else row.copy(shotIndex = index, updatedAt = now)
-                    }
-                    if (changed.isNotEmpty()) dao.upsertShots(changed)
-                }
-                dao.invalidateEpisodeExport(episodeId)
-                deleted
-            }
-            if (deleted.isNotEmpty()) retryDeletionCleanup()
-            deleted.size
-    }
+    internal suspend fun deleteEpisodeShotsAndMedia(episodeId: String, ids: Set<String>, renumber: Boolean): Int = deleteEpisodeShotsAndMediaCoreImpl(episodeId = episodeId, ids = ids, renumber = renumber)
 
+    suspend fun resolveLlmConfigForProject(projectId: String): LlmModelConfig = resolveLlmConfigForProjectCoreImpl(projectId = projectId)
 
+    suspend fun resolveImageConfigForProject(projectId: String): ImageModelConfig = resolveImageConfigForProjectCoreImpl(projectId = projectId)
 
-    suspend fun resolveLlmConfigForProject(projectId: String): LlmModelConfig {
-        return configStore.getLlmConfig()
-    }
+    suspend fun resolveImageConfigForPanelOverride(modelOverride: String, fallback: ImageModelConfig): ImageModelConfig = resolveImageConfigForPanelOverrideCoreImpl(modelOverride = modelOverride, fallback = fallback)
 
-    suspend fun resolveImageConfigForProject(projectId: String): ImageModelConfig {
-        return configStore.getImageConfig()
-    }
-
-    suspend fun resolveImageConfigForPanelOverride(modelOverride: String, fallback: ImageModelConfig): ImageModelConfig {
-        return configStore.resolveImageConfigForOverride(modelOverride, fallback)
-    }
-
-    suspend fun resolveFallbackImageConfig(fallback: ImageModelConfig): ImageModelConfig? {
-        return configStore.resolveFallbackImageConfig(fallback)
-    }
+    suspend fun resolveFallbackImageConfig(fallback: ImageModelConfig): ImageModelConfig? = resolveFallbackImageConfigCoreImpl(fallback = fallback)
 
     suspend fun generateScriptAndStoryboard(
         projectId: String,
         premise: String,
         episodeCount: Int,
         shotsPerEpisode: Int
-    ): ScriptGenerationOutput =
-        generateScriptAndStoryboardImpl(projectId, premise, episodeCount, shotsPerEpisode)
+    ): ScriptGenerationOutput = generateScriptAndStoryboardCoreImpl(projectId = projectId, premise = premise, episodeCount = episodeCount, shotsPerEpisode = shotsPerEpisode)
 
-    suspend fun generateNextEpisode(projectId: String): Result<Episode> = generateNextEpisodeImpl(projectId)
+    suspend fun generateNextEpisode(projectId: String): Result<Episode> = generateNextEpisodeCoreImpl(projectId = projectId)
 
     suspend fun importNovelAndSplitEpisodes(
         projectId: String,
         novelText: String,
         targetEpisodeCount: Int = 3,
         targetShotCount: Int = 0
-    ): Result<List<Episode>> =
-        importNovelAndSplitEpisodesImpl(projectId, novelText, targetEpisodeCount, targetShotCount)
+    ): Result<List<Episode>> = importNovelAndSplitEpisodesCoreImpl(projectId = projectId, novelText = novelText, targetEpisodeCount = targetEpisodeCount, targetShotCount = targetShotCount)
 
     suspend fun importNovelBook(
         projectId: String,
         book: ParsedNovelBook
-    ): Result<List<Episode>> =
-        importNovelBookImpl(projectId, book)
+    ): Result<List<Episode>> = importNovelBookCoreImpl(projectId = projectId, book = book)
 
     suspend fun importNovelFile(
         projectId: String,
         file: File
-    ): Result<ParsedNovelBook> =
-        importNovelFileImpl(projectId, file)
+    ): Result<ParsedNovelBook> = importNovelFileCoreImpl(projectId = projectId, file = file)
 
     suspend fun adaptImportedChapterFaithfully(
         episodeId: String,
@@ -1391,15 +717,7 @@ class DramaRepository(
         onlyIfEmpty: Boolean = false,
         expectedProjectId: String? = null,
         expectedInput: ChapterAdaptationInput? = null
-    ): Result<List<StoryboardShot>> =
-        adaptImportedChapterFaithfullyImpl(
-            episodeId = episodeId,
-            targetShotCount = targetShotCount,
-            revisionFeedback = revisionFeedback,
-            onlyIfEmpty = onlyIfEmpty,
-            expectedProjectId = expectedProjectId,
-            expectedInput = expectedInput
-        )
+    ): Result<List<StoryboardShot>> = adaptImportedChapterFaithfullyCoreImpl(episodeId = episodeId, targetShotCount = targetShotCount, revisionFeedback = revisionFeedback, onlyIfEmpty = onlyIfEmpty, expectedProjectId = expectedProjectId, expectedInput = expectedInput)
 
     suspend fun batchAdaptChaptersFaithfully(
         projectId: String,
@@ -1407,243 +725,101 @@ class DramaRepository(
         targetShotCount: Int = 0,
         maxConcurrency: Int = 1,
         onProgress: (Int, Int, String) -> Unit = { _, _, _ -> }
-    ): Result<Int> =
-        batchAdaptChaptersFaithfullyImpl(projectId, episodeIds, targetShotCount, maxConcurrency, onProgress)
+    ): Result<Int> = batchAdaptChaptersFaithfullyCoreImpl(projectId = projectId, episodeIds = episodeIds, targetShotCount = targetShotCount, maxConcurrency = maxConcurrency, onProgress = onProgress)
 
-    suspend fun extractStoryBibleFromNovel(projectId: String): Result<Pair<Int, Int>> =
-        extractStoryBibleFromNovelImpl(projectId)
+    suspend fun extractStoryBibleFromNovel(projectId: String): Result<Pair<Int, Int>> = extractStoryBibleFromNovelCoreImpl(projectId = projectId)
 
     fun buildStratifiedNovelSample(
         episodes: List<Episode>,
         fallbackLogline: String,
         maxChars: Int = 12_000
-    ): String =
-        buildStratifiedNovelSampleImpl(episodes, fallbackLogline, maxChars)
+    ): String = buildStratifiedNovelSampleCoreImpl(episodes = episodes, fallbackLogline = fallbackLogline, maxChars = maxChars)
 
-    suspend fun generateCharacterPortrait(characterId: String): Result<CharacterAsset> =
-        generateCharacterPortraitImpl(characterId)
+    suspend fun generateCharacterPortrait(characterId: String): Result<CharacterAsset> = generateCharacterPortraitCoreImpl(characterId = characterId)
 
-    suspend fun generateSceneConceptArt(sceneId: String): Result<SceneAsset> =
-        generateSceneConceptArtImpl(sceneId)
+    suspend fun generateSceneConceptArt(sceneId: String): Result<SceneAsset> = generateSceneConceptArtCoreImpl(sceneId = sceneId)
 
     suspend fun generateAllProjectCharacterPortraitsAndScenes(
         projectId: String,
         onProgress: (String) -> Unit = {}
-    ): Result<Pair<Int, Int>> =
-        generateAllProjectCharacterPortraitsAndScenesImpl(projectId, onProgress)
+    ): Result<Pair<Int, Int>> = generateAllProjectCharacterPortraitsAndScenesCoreImpl(projectId = projectId, onProgress = onProgress)
 
     suspend fun batchGenerateProjectVisualAssets(
         projectId: String,
         onProgress: (Int, Int, String) -> Unit = { _, _, _ -> }
-    ): Result<Pair<Int, Int>> =
-        batchGenerateProjectVisualAssetsImpl(projectId, onProgress)
+    ): Result<Pair<Int, Int>> = batchGenerateProjectVisualAssetsCoreImpl(projectId = projectId, onProgress = onProgress)
 
-    suspend fun resolveImageGenerationConcurrency(): Int =
-        configStore.resolveImageGenerationConcurrency()
+    suspend fun resolveImageGenerationConcurrency(): Int = resolveImageGenerationConcurrencyCoreImpl()
 
-    suspend fun resolveImageGenerationFailureThreshold(): Int =
-        configStore.resolveImageGenerationFailureThreshold()
+    suspend fun resolveImageGenerationFailureThreshold(): Int = resolveImageGenerationFailureThresholdCoreImpl()
 
     suspend fun batchGenerateShotKeyframes(
         shotIds: List<String>,
         useFallbackModel: Boolean = false
-    ): BatchShotGenerationResult =
-        batchGenerateShotKeyframesImpl(shotIds, useFallbackModel = useFallbackModel)
+    ): BatchShotGenerationResult = batchGenerateShotKeyframesCoreImpl(shotIds = shotIds, useFallbackModel = useFallbackModel)
 
-    suspend fun generateShotKeyframe(shotId: String): Result<StoryboardShot> =
-        generateShotKeyframeImpl(shotId)
+    suspend fun generateShotKeyframe(shotId: String): Result<StoryboardShot> = generateShotKeyframeCoreImpl(shotId = shotId)
 
     suspend fun repairShotRegion(
         shotId: String,
         instruction: String,
         denoiseStrength: Float? = null,
         maskLocalPath: String? = null
-    ): Result<StoryboardShot> = repairShotRegionImpl(shotId, instruction, denoiseStrength, maskLocalPath)
+    ): Result<StoryboardShot> = repairShotRegionCoreImpl(shotId = shotId, instruction = instruction, denoiseStrength = denoiseStrength, maskLocalPath = maskLocalPath)
 
     suspend fun generateShotKeyframeCandidates(
         shotId: String,
         count: Int
-    ): Result<Int> = generateShotKeyframeCandidatesImpl(shotId, count)
+    ): Result<Int> = generateShotKeyframeCandidatesCoreImpl(shotId = shotId, count = count)
 
-    /**
-     * 成图后一键人脸/眼神精修（ADetailer 风格低重绘幅度精修，自动留存原图历史支持回退）。
-     */
     suspend fun refineShotFaceDetail(
         shotId: String,
         denoiseStrength: Float = 0.32f
-    ): Result<StoryboardShot> = repairShotRegionImpl(
-        shotId = shotId,
-        instruction = "ADetailer face and eyes high-detail refinement: crisp expressive glossy webtoon eyes, delicate eyelashes, clean facial symmetry, refined lips and luminous soft skin shading; strictly preserve original composition, pose, camera angle, clothing, lighting and background",
-        denoiseStrength = denoiseStrength.coerceIn(0.15f, 0.50f),
-        maskLocalPath = null
-    )
+    ): Result<StoryboardShot> = refineShotFaceDetailCoreImpl(shotId = shotId, denoiseStrength = denoiseStrength)
 
-    /**
-     * 按语义框选预设一键局部精修（修脸/修眼神/修手/修领口锁骨/修衣褶/绯红微汗）。
-     */
     suspend fun refineShotBySemanticPreset(
         shotId: String,
         preset: com.huangguo.drama.domain.model.WebtoonRepairSemanticPreset,
         maskLocalPath: String? = null
-    ): Result<StoryboardShot> {
-        var tempAutoMask: File? = null
-        return try {
-            val effectiveMask = maskLocalPath?.takeIf { it.isNotBlank() } ?: withContext(Dispatchers.IO) {
-                val shot = dao.getShot(shotId)?.toDomain() ?: return@withContext null
-                val srcFile = File(shot.keyframeLocalPath.trim()).takeIf { it.isFile && it.length() > 0L }
-                    ?: return@withContext null
-                val faceBox = com.huangguo.drama.comic.ComicBubblePlacement.detectPrimaryFaceBox(srcFile)
-                val targetBox = preset.resolveBoxAroundFace(faceBox)
-                val outMask = File.createTempFile("auto_semantic_mask_", ".png", srcFile.parentFile)
-                if (com.huangguo.drama.comic.ComicBubblePlacement.renderSemanticMaskPng(srcFile, targetBox, outMask)) {
-                    tempAutoMask = outMask
-                    outMask.absolutePath
-                } else {
-                    outMask.delete()
-                    null
-                }
-            }
-            repairShotRegionImpl(
-                shotId = shotId,
-                instruction = preset.instruction,
-                denoiseStrength = preset.recommendedDenoise.coerceIn(0.15f, 0.50f),
-                maskLocalPath = effectiveMask
-            )
-        } finally {
-            tempAutoMask?.let { runCatching { it.delete() } }
-        }
-    }
+    ): Result<StoryboardShot> = refineShotBySemanticPresetCoreImpl(shotId = shotId, preset = preset, maskLocalPath = maskLocalPath)
 
-    /**
-     * 批量一键人脸/眼神精修（自动跳过未出图或已锁定分镜，每镜独立留存旧图历史）。
-     */
     suspend fun batchRefineShotFaceDetails(
         shotIds: Collection<String>,
         denoiseStrength: Float = 0.32f
-    ): Result<Pair<Int, Int>> = runSuspendCatching {
-        val locked = getLockedShotIds()
-        val eligibleIds = withContext(Dispatchers.IO) {
-            shotIds.map { it.trim() }
-                .filter { it.isNotEmpty() && it !in locked }
-                .distinct()
-                .filter { id ->
-                    val shot = dao.getShot(id)?.toDomain()
-                    shot != null && shot.keyframeLocalPath.isNotBlank() && File(shot.keyframeLocalPath).exists()
-                }
-        }
-        require(eligibleIds.isNotEmpty()) { "选中的分镜均未出图或已锁定，无法批量修脸" }
-        var succeeded = 0
-        var failed = 0
-        for (id in eligibleIds) {
-            val res = refineShotFaceDetail(id, denoiseStrength)
-            if (res.isSuccess) succeeded++ else failed++
-        }
-        succeeded to failed
-    }
+    ): Result<Pair<Int, Int>> = batchRefineShotFaceDetailsCoreImpl(shotIds = shotIds, denoiseStrength = denoiseStrength)
 
-    /**
-     * 在指定分镜之后快速插入一格「情绪特写 / 呼吸留白格」，自动继承当前场次、角色、光影与仪态状态。
-     */
     suspend fun insertWebtoonEmotionInsertAfter(
         afterShotId: String
-    ): Result<StoryboardShot> = runSuspendCatching {
-        val anchorShot = withContext(Dispatchers.IO) {
-            dao.getShot(afterShotId)?.toDomain()
-        } ?: error("未找到基准分镜")
-        val anchorSettings = withContext(Dispatchers.IO) { readShotImageSettings(anchorShot) }
-        val inserted = insertStoryboardShot(
-            episodeId = anchorShot.episodeId,
-            afterShotNumber = anchorShot.shotIndex,
-            visualPrompt = "情绪呼吸留白特写：放大人物微表情、眼神光与指尖/衣领细节，延续上一镜光影与情绪张力"
-        ).getOrThrow()
+    ): Result<StoryboardShot> = insertWebtoonEmotionInsertAfterCoreImpl(afterShotId = afterShotId)
 
-        val enriched = inserted.copy(
-            scale = ShotScale.ECU,
-            sceneId = anchorShot.sceneId,
-            characterIds = anchorShot.characterIds,
-            emotionMood = anchorShot.emotionMood.ifBlank { "情绪留白" },
-            providerId = anchorShot.providerId,
-            updatedAt = System.currentTimeMillis()
-        )
-        withContext(Dispatchers.IO) {
-            dao.upsertShot(enriched.toEntity())
-            writeShotImageSettings(
-                enriched,
-                ShotImageSettings(
-                    cameraAngle = ShotCameraAngle.DETAIL_INSERT,
-                    panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
-                    lightingPreset = anchorSettings.lightingPreset,
-                    wardrobeState = anchorSettings.wardrobeState,
-                    bubbleStyle = WebtoonBubbleStyle.MONOLOGUE_GRADIENT,
-                    chainPreviousKeyframe = true,
-                    denoiseStrength = 0.55f,
-                    loraOverrides = anchorSettings.loraOverrides,
-                    aspectRatioOverride = ShotImageSettings.ASPECT_RATIO_AUTO_BY_RHYTHM
-                )
-            )
-        }
-        enriched
-    }
-
-    suspend fun uploadLocalImageToHost(imageFile: File): Result<String> = runSuspendCatching {
-        val uploader = imageHostUploader ?: error("图床上传服务未初始化")
-        val fileValid = withContext(Dispatchers.IO) {
-            imageFile.exists() && imageFile.isFile && imageFile.length() > 0L
-        }
-        require(fileValid) { "本地图片文件不存在或为空" }
-        val hostCfg = configStore.getImageHostConfig()
-        require(isImageHostReady(hostCfg)) { "请先在「模型与我」中配置图床上传 URL 或切换至免配置免费图床" }
-        uploader.uploadImage(hostCfg, imageFile)
-    }
+    suspend fun uploadLocalImageToHost(imageFile: File): Result<String> = uploadLocalImageToHostCoreImpl(imageFile = imageFile)
 
     suspend fun exportProjectBackupJson(
         projectId: String,
         outputDir: File? = null
-    ): Result<ProjectBackupSummary> =
-        exportProjectBackupJsonImpl(projectId, outputDir)
+    ): Result<ProjectBackupSummary> = exportProjectBackupJsonCoreImpl(projectId = projectId, outputDir = outputDir)
 
-    suspend fun importProjectBackupJson(backupFile: File): Result<DramaProject> =
-        importProjectBackupJsonImpl(backupFile)
+    suspend fun importProjectBackupJson(backupFile: File): Result<DramaProject> = importProjectBackupJsonCoreImpl(backupFile = backupFile)
 
-    suspend fun checkProjectLongFormReadiness(projectId: String): List<PreflightCheckItem> {
-        require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-        val project = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
-        val llmConfig = resolveLlmConfigForProject(projectId)
-        return ProductionPreflightChecker().checkLongFormReadiness(
-            project = project,
-            llmConfig = llmConfig
-        )
-    }
+    suspend fun checkProjectLongFormReadiness(projectId: String): List<PreflightCheckItem> = checkProjectLongFormReadinessCoreImpl(projectId = projectId)
 
-    suspend fun duplicateProject(projectId: String): Result<DramaProject> = duplicateProjectImpl(projectId)
+    suspend fun duplicateProject(projectId: String): Result<DramaProject> = duplicateProjectCoreImpl(projectId = projectId)
 
-    suspend fun exportPortableProjectZip(projectId: String): Result<File> = runSuspendCatching {
-        require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-        val safeId = projectId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "proj" }
-        val outputZipFile = withContext(Dispatchers.IO) {
-            val backupDir = File(exportsDir, "backups").apply { if (!exists()) mkdirs() }
-            File(backupDir, "huangguo_portable_${safeId}_${System.currentTimeMillis()}.zip")
-        }
-        exportPortableProjectArchive(projectId, outputZipFile).getOrThrow()
-    }
+    suspend fun exportPortableProjectZip(projectId: String): Result<File> = exportPortableProjectZipCoreImpl(projectId = projectId)
 
     suspend fun exportPortableProjectArchive(
         projectId: String,
         outputZipFile: File
-    ): Result<File> =
-        exportPortableProjectArchiveImpl(projectId, outputZipFile)
+    ): Result<File> = exportPortableProjectArchiveCoreImpl(projectId = projectId, outputZipFile = outputZipFile)
 
-    suspend fun importPortableProjectZip(zipFile: File): Result<DramaProject> =
-        importPortableProjectArchive(zipFile)
+    suspend fun importPortableProjectZip(zipFile: File): Result<DramaProject> = importPortableProjectZipCoreImpl(zipFile = zipFile)
 
-    suspend fun importPortableProjectArchive(zipFile: File): Result<DramaProject> =
-        importPortableProjectArchiveImpl(zipFile)
+    suspend fun importPortableProjectArchive(zipFile: File): Result<DramaProject> = importPortableProjectArchiveCoreImpl(zipFile = zipFile)
 
     suspend fun exportStoryboardScriptMarkdown(
         projectId: String,
         episodeId: String? = null
-    ): Result<File> =
-        exportStoryboardScriptMarkdownImpl(projectId, episodeId)
+    ): Result<File> = exportStoryboardScriptMarkdownCoreImpl(projectId = projectId, episodeId = episodeId)
 
     suspend fun enqueueBatchAdaptChaptersWork(
         projectId: String,
@@ -1651,233 +827,50 @@ class DramaRepository(
         targetShotCount: Int = 8,
         maxConcurrency: Int = 1,
         policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT
-    ): String {
-        val cleanProjectId = projectId.trim()
-        require(cleanProjectId.isNotEmpty()) { "项目 ID 不能为空" }
-        val resolvedContext = appContext
-            ?: runCatching { HuangguoApp.instance.applicationContext }.getOrNull()
-            ?: error("Application Context 未初始化，无法派发后台批量拆解任务")
-        return BatchGenerationScheduler.enqueueBatchAdaptChapters(
-            context = resolvedContext,
-            projectId = cleanProjectId,
-            episodeIds = episodeIds,
-            targetShotCount = targetShotCount,
-            maxConcurrency = maxConcurrency,
-            policy = policy
-        )
-    }
+    ): String = enqueueBatchAdaptChaptersWorkCoreImpl(projectId = projectId, episodeIds = episodeIds, targetShotCount = targetShotCount, maxConcurrency = maxConcurrency, policy = policy)
 
-    suspend fun cleanupCompletedEpisodeTempCache(projectId: String): Result<Long> =
-        cleanupCompletedEpisodeTempCacheImpl(projectId)
+    suspend fun cleanupCompletedEpisodeTempCache(projectId: String): Result<Long> = cleanupCompletedEpisodeTempCacheCoreImpl(projectId = projectId)
 
-    suspend fun inspectStorageUsage(): StorageUsageReport = inspectStorageUsageImpl()
+    suspend fun inspectStorageUsage(): StorageUsageReport = inspectStorageUsageCoreImpl()
 
-    suspend fun cleanupOrphanedTempFiles(): Result<Long> = cleanupOrphanedTempFilesImpl()
+    suspend fun cleanupOrphanedTempFiles(): Result<Long> = cleanupOrphanedTempFilesCoreImpl()
 
-    suspend fun setActiveDefaultProvider(providerId: String) {
-        configStore.setActiveDefaultProvider(providerId)
-    }
+    suspend fun setActiveDefaultProvider(providerId: String) = setActiveDefaultProviderCoreImpl(providerId = providerId)
 
-    suspend fun saveLlmConfig(config: LlmModelConfig) {
-        configStore.saveLlmConfig(config)
-    }
+    suspend fun saveLlmConfig(config: LlmModelConfig) = saveLlmConfigCoreImpl(config = config)
 
-    suspend fun saveImageConfig(config: ImageModelConfig) {
-        configStore.saveImageConfig(config)
-    }
+    suspend fun saveImageConfig(config: ImageModelConfig) = saveImageConfigCoreImpl(config = config)
 
+    suspend fun saveImageHostConfig(config: ImageHostConfig) = saveImageHostConfigCoreImpl(config = config)
 
+    suspend fun clearTaskLogs() = clearTaskLogsCoreImpl()
 
-    suspend fun saveImageHostConfig(config: ImageHostConfig) {
-        configStore.saveImageHostConfig(config)
-    }
+    suspend fun clearModelCallLogs(): Int = clearModelCallLogsCoreImpl()
 
-    suspend fun clearTaskLogs() {
-        dao.clearTaskLogs()
-    }
+    suspend fun probeLlmConnectivity(draft: LlmModelConfig? = null): Result<String> = probeLlmConnectivityCoreImpl(draft = draft)
 
-    suspend fun clearModelCallLogs(): Int {
-        val currentCount = dao.observeTaskLogs().first().size
-        dao.clearTaskLogs()
-        return currentCount
-    }
+    suspend fun probeImageConnectivity(draft: ImageModelConfig? = null): Result<String> = probeImageConnectivityCoreImpl(draft = draft)
 
-    suspend fun probeLlmConnectivity(draft: LlmModelConfig? = null): Result<String> = runSuspendCatching {
-        val cfg = draft ?: configStore.getLlmConfig()
-        val rawBase = cfg.baseUrl.trim()
-        val rawKey = cfg.apiKey.trim()
-        if (rawBase.startsWith("local://", ignoreCase = true) || (rawKey.isBlank() && rawBase.isNotBlank())) {
-            return@runSuspendCatching "当前处于本地编剧兜底模式（未配置远端 API Key），离线拆解可用"
-        }
-        require(rawBase.isNotBlank()) { "LLM Base URL 未配置，请填写远端接口地址" }
-        require(rawKey.isNotBlank()) { "LLM API Key 未配置，请填写有效密钥" }
-        require(
-            rawBase.startsWith("http://", ignoreCase = true) ||
-                rawBase.startsWith("https://", ignoreCase = true)
-        ) { "LLM Base URL 格式无效，必须以 http:// 或 https:// 开头" }
-
-        val normalizedBase = httpSupport.normalizeBaseUrl(rawBase)
-        val probeUrl = if (normalizedBase.endsWith("/models", ignoreCase = true)) {
-            normalizedBase
-        } else {
-            "$normalizedBase/models"
-        }
-        val res = httpSupport.probeEndpoint(
-            url = probeUrl,
-            headers = mapOf("Authorization" to "Bearer $rawKey")
-        )
-        if (!res.success) {
-            error("LLM 连通探测失败：${res.message}")
-        }
-        val modelLabel = cfg.modelName.trim().ifBlank { "默认模型" }
-        "LLM 连通正常（$modelLabel）：${res.message}"
-    }
-
-    suspend fun probeImageConnectivity(draft: ImageModelConfig? = null): Result<String> = runSuspendCatching {
-        val cfg = draft ?: configStore.getImageConfig()
-        val rawBase = cfg.baseUrl.trim()
-        val rawKey = cfg.apiKey.trim()
-        if (cfg.providerType == ImageProviderType.LOCAL_KEYFRAME ||
-            rawBase.startsWith("local://", ignoreCase = true)
-        ) {
-            return@runSuspendCatching "已选择本地演练画稿，无需 API Key 或云端连接"
-        }
-        if (cfg.providerType == ImageProviderType.COMFYUI) {
-            require(
-                rawBase.startsWith("http://", ignoreCase = true) ||
-                    rawBase.startsWith("https://", ignoreCase = true)
-            ) { "ComfyUI Base URL 格式无效，必须以 http:// 或 https:// 开头" }
-            val workflowNote = if (cfg.comfyUi.workflowJson.isNotBlank()) {
-                val summary = ComfyUiWorkflowBuilder.inspectWorkflow(cfg.comfyUi.workflowJson).getOrThrow()
-                "；模板校验通过（${summary.describe()}）"
-            } else {
-                "；使用内置默认工作流"
-            }
-            val res = ComfyUiImageClient(httpSupport, ProviderCircuitBreaker.shared).probe(cfg)
-            if (!res.success) {
-                error("ComfyUI 连通探测失败：${res.message}")
-            }
-            return@runSuspendCatching "${res.message}$workflowNote"
-        }
-        require(rawBase.isNotBlank()) { "漫画绘图 Base URL 未配置，请填写远端接口地址" }
-        require(rawKey.isNotBlank()) { "漫画绘图 API Key 未配置，请填写有效密钥" }
-        require(
-            rawBase.startsWith("http://", ignoreCase = true) ||
-                rawBase.startsWith("https://", ignoreCase = true)
-        ) { "漫画绘图 Base URL 格式无效，必须以 http:// 或 https:// 开头" }
-
-        val normalizedBase = httpSupport.normalizeBaseUrl(rawBase)
-        val probeUrl = when (cfg.providerType) {
-            ImageProviderType.OPENAI_COMPAT -> {
-                if (normalizedBase.endsWith("/models", ignoreCase = true)) {
-                    normalizedBase
-                } else {
-                    "$normalizedBase/models"
-                }
-            }
-            ImageProviderType.DASHSCOPE_WANX_IMG -> normalizedBase
-            ImageProviderType.COMFYUI -> "$normalizedBase/system_stats"
-            ImageProviderType.LOCAL_KEYFRAME -> normalizedBase
-        }
-        val res = httpSupport.probeEndpoint(
-            url = probeUrl,
-            headers = mapOf("Authorization" to "Bearer $rawKey")
-        )
-        if (!res.success) {
-            error("漫画绘图连通探测失败（${cfg.providerType.displayName}）：${res.message}")
-        }
-        "漫画绘图连通正常（${cfg.providerType.displayName}）：${res.message}"
-    }
-
-
-    suspend fun probeImageHostConnectivity(draft: ImageHostConfig? = null): Result<String> = runSuspendCatching {
-        val cfg = draft ?: configStore.getImageHostConfig()
-        if (cfg.mode == ImageHostMode.LITTERBOX_FREE) {
-            return@runSuspendCatching "免费图床无需配置，未执行上传测试。上传的图片可通过公网链接访问 24 小时，请勿上传敏感图片。"
-        }
-        val rawUrl = cfg.uploadUrl.trim()
-        require(rawUrl.isNotBlank()) { "图床上传地址未配置，请填写有效的 Upload URL" }
-        require(
-            rawUrl.startsWith("http://", ignoreCase = true) ||
-                rawUrl.startsWith("https://", ignoreCase = true)
-        ) { "图床上传地址格式无效，必须以 http:// 或 https:// 开头" }
-
-        val headers = if (
-            cfg.mode == ImageHostMode.CUSTOM_MULTIPART &&
-            cfg.apiKey.isNotBlank() &&
-            cfg.authHeaderName.isNotBlank()
-        ) {
-            mapOf(cfg.authHeaderName.trim() to "${cfg.authValuePrefix}${cfg.apiKey.trim()}")
-        } else {
-            emptyMap()
-        }
-        val res = httpSupport.probeEndpoint(
-            url = rawUrl,
-            headers = headers
-        )
-        if (!res.success) {
-            error("图床连通探测失败（${cfg.mode.displayName}）：${res.message}")
-        }
-        "图床连通正常（${cfg.mode.displayName}）：${res.message}"
-    }
+    suspend fun probeImageHostConnectivity(draft: ImageHostConfig? = null): Result<String> = probeImageHostConnectivityCoreImpl(draft = draft)
 
     suspend fun importNovelDocxAsProject(
         inputStream: InputStream,
         defaultTitle: String,
         genre: DramaGenre = DramaGenre.NOVEL_GENERAL,
         aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio
-    ): Result<DramaProject> =
-        importNovelDocxAsProjectImpl(inputStream, defaultTitle, genre, aspectRatio)
+    ): Result<DramaProject> = importNovelDocxAsProjectCoreImpl(inputStream = inputStream, defaultTitle = defaultTitle, genre = genre, aspectRatio = aspectRatio)
 
     suspend fun importNovelMarkdownAsProject(
         rawText: String,
         defaultTitle: String,
         genre: DramaGenre = DramaGenre.NOVEL_GENERAL,
         aspectRatio: String = ComicAspectRatio.PORTRAIT_3_4.ratio
-    ): Result<DramaProject> =
-        importNovelMarkdownAsProjectImpl(rawText, defaultTitle, genre, aspectRatio)
+    ): Result<DramaProject> = importNovelMarkdownAsProjectCoreImpl(rawText = rawText, defaultTitle = defaultTitle, genre = genre, aspectRatio = aspectRatio)
 
-    suspend fun exportStoryboardHtml(episodeId: String): Result<File> = exportStoryboardHtmlImpl(episodeId)
+    suspend fun exportStoryboardHtml(episodeId: String): Result<File> = exportStoryboardHtmlCoreImpl(episodeId = episodeId)
 
     suspend fun duplicateStoryboardShot(shotId: String,
-        onCommitted: (StoryboardEditStep) -> Unit = {}): Result<StoryboardShot> = runSuspendCatching {
-        require(shotId.isNotBlank()) { "分镜 ID 不能为空" }
-        val source = dao.getShot(shotId)?.toDomain() ?: error("未找到源分镜")
-        requireShotEditable(source)
-        val episodeShots = dao.getEpisodeShots(source.episodeId)
-            .map { it.toDomain() }
-            .sortedBy { it.shotIndex }
-        val sourcePos = episodeShots.indexOfFirst { it.id == source.id }
-        val insertPos = if (sourcePos >= 0) sourcePos + 1 else episodeShots.size
-        val now = System.currentTimeMillis()
-        val newShotId = "shot_${UUID.randomUUID().toString().replace("-", "").take(10)}"
-        val cloned = source.copy(
-            id = newShotId,
-            shotIndex = insertPos + 1,
-            status = ShotStatus.DRAFT,
-            progressPercent = 0,
-            remoteTaskId = "",
-            keyframeLocalPath = "",
-            errorMessage = "",
-            remotePollEndpoint = "",
-            updatedAt = now
-        )
-        val merged = episodeShots.toMutableList().apply {
-            add(insertPos, cloned)
-        }
-        val renumbered = merged.mapIndexed { idx, shot ->
-            val targetIdx = idx + 1
-            if (shot.shotIndex == targetIdx && shot.id != newShotId) {
-                shot
-            } else {
-                shot.copy(shotIndex = targetIdx, updatedAt = now)
-            }
-        }
-        check(episodeShots.getOrNull(sourcePos) == source) { "源分镜已修改，请重试" }
-        replaceEpisodeShotsAtomically(source.episodeId, renumbered, episodeShots)
-        onCommitted(StoryboardEditStep("克隆分镜 #${source.shotIndex}", episodeShots, renumbered))
-        renumbered.first { it.id == newShotId }
-    }
+        onCommitted: (StoryboardEditStep) -> Unit = {}): Result<StoryboardShot> = duplicateStoryboardShotCoreImpl(shotId = shotId, onCommitted = onCommitted)
 
     suspend fun updateProjectMetadata(
         projectId: String,
@@ -1885,530 +878,122 @@ class DramaRepository(
         genre: DramaGenre,
         aspectRatio: String,
         visualStyle: String? = null
-    ): Result<DramaProject> = runSuspendCatching {
-        require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-        val cleanTitle = title.trim()
-        require(cleanTitle.isNotEmpty()) { "项目标题不能为空" }
-        runInRoomTransaction {
-            val existing = dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
-            val resolvedRatio = if (aspectRatio.isNotBlank()) ComicAspectRatio.fromRatio(aspectRatio).ratio else existing.aspectRatio
-            val resolvedStyle = visualStyle?.trim()?.takeIf { it.isNotEmpty() } ?: existing.visualStyle
-            val updated = existing.copy(
-                title = cleanTitle,
-                genre = genre,
-                aspectRatio = resolvedRatio,
-                visualStyle = resolvedStyle,
-                updatedAt = System.currentTimeMillis()
-            )
-            dao.upsertProject(updated.toEntity())
-            if (existing.title != cleanTitle || existing.aspectRatio != resolvedRatio) dao.invalidateProjectExports(projectId)
-            updated
-        }
-    }
-
-    private suspend fun <T> withSortedEpisodeShotMutationLocks(
-        episodeIds: List<String>,
-        index: Int = 0,
-        block: suspend () -> T
-    ): T {
-        if (index >= episodeIds.size) return block()
-        return episodeShotMutationLock(episodeIds[index]).withLock {
-            withSortedEpisodeShotMutationLocks(episodeIds, index + 1, block)
-        }
-    }
+    ): Result<DramaProject> = updateProjectMetadataCoreImpl(projectId = projectId, title = title, genre = genre, aspectRatio = aspectRatio, visualStyle = visualStyle)
 
     suspend fun batchDeleteEpisodes(
         projectId: String,
         episodeIds: List<String>
-    ): Result<Int> = runSuspendCatching {
-        require(projectId.isNotBlank()) { "项目 ID 不能为空" }
-        val targetSet = episodeIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        if (targetSet.isEmpty()) return@runSuspendCatching 0
-        trashLock(projectId).withLock {
-            withSortedEpisodeShotMutationLocks(targetSet.sorted()) {
-                dao.getProject(projectId)?.toDomain() ?: error("项目不存在")
-                val initialEpisodeRows = dao.getProjectEpisodes(projectId)
-                val allEpisodes = initialEpisodeRows
-                    .map { it.toDomain() }
-                    .sortedBy { it.episodeNumber }
-                val toDelete = allEpisodes.filter { it.id in targetSet }
-                if (toDelete.isEmpty()) return@withSortedEpisodeShotMutationLocks 0
-
-                val initialShots = dao.getProjectShots(projectId)
-                val deletedShots = initialShots.filter { it.episodeId in targetSet }
-                val deletedIds = deletedShots.mapTo(hashSetOf()) { it.id }
-                val candidates = buildSet<String> {
-                    toDelete.forEach { ep -> ep.exportedComicPath.takeIf(String::isNotBlank)?.let(::add) }
-                    deletedShots.forEach { addAll(it.toDomain().localMediaPaths()) }
-                }
-                deleteChaptersAtomically {
-                    check(dao.getProjectEpisodes(projectId) == initialEpisodeRows && dao.getProjectShots(projectId) == initialShots) {
-                        "批量删除期间项目内容已变更，请重试"
-                    }
-                    deletedShots.forEach { requireShotEditable(it.toDomain()) }
-                    val ids = toDelete.map { it.id }
-                    prepareChapterDeletion(DeletionCleanup(projectId, ids, deletedIds.toList(), candidates))
-                    toDelete.forEach { ep -> dao.deleteEpisodeCascade(ep.id) }
-                    renumberAfterDeletion(projectId)
-                }
-                toDelete.forEach { undoRedoManager.clearEpisode(it.id) }
-                retryDeletionCleanup()
-                toDelete.size
-            }
-        }
-    }
+    ): Result<Int> = batchDeleteEpisodesCoreImpl(projectId = projectId, episodeIds = episodeIds)
 
     suspend fun updateEpisodeStoryMemory(
         episodeId: String,
         storyMemorySummary: String
-    ): Result<Episode> = runSuspendCatching {
-        require(episodeId.isNotBlank()) { "章节 ID 不能为空" }
-        runInRoomTransaction {
-            check(dao.updateEpisodeMemory(episodeId, storyMemorySummary.trim()) == 1) { "章节不存在" }
-            dao.getEpisode(episodeId)?.toDomain() ?: error("章节不存在")
-        }
-    }
+    ): Result<Episode> = updateEpisodeStoryMemoryCoreImpl(episodeId = episodeId, storyMemorySummary = storyMemorySummary)
 
     suspend fun deriveSceneVariant(
         projectId: String,
         sceneId: String,
         variantLabel: String
-    ): Result<SceneAsset> =
-        deriveSceneVariantImpl(projectId, sceneId, variantLabel)
+    ): Result<SceneAsset> = deriveSceneVariantCoreImpl(projectId = projectId, sceneId = sceneId, variantLabel = variantLabel)
 
-    suspend fun buildCharacterAppearanceIndex(projectId: String): Map<String, Pair<List<Int>, Int>> =
-        buildCharacterAppearanceIndexImpl(projectId)
+    suspend fun buildCharacterAppearanceIndex(projectId: String): Map<String, Pair<List<Int>, Int>> = buildCharacterAppearanceIndexCoreImpl(projectId = projectId)
 
-    private val assetPreviews = ConcurrentHashMap<String, UnusedProjectAssets>()
+    suspend fun findUnusedProjectAssets(projectId: String): UnusedProjectAssets = findUnusedProjectAssetsCoreImpl(projectId = projectId)
 
-    suspend fun findUnusedProjectAssets(projectId: String): UnusedProjectAssets =
-        findUnusedProjectAssetsImpl(projectId).also { assetPreviews[projectId] = it }
+    suspend fun cleanupUnusedProjectAssets(projectId: String, preview: UnusedProjectAssets): Result<Int> = cleanupUnusedProjectAssetsCoreImpl(projectId = projectId, preview = preview)
 
-    suspend fun cleanupUnusedProjectAssets(projectId: String, preview: UnusedProjectAssets): Result<Int> {
-        assetPreviews.remove(projectId, preview)
-        return cleanupUnusedProjectAssetsImpl(projectId, preview)
-    }
+    suspend fun cleanupUnusedProjectAssets(projectId: String): Result<Int> = cleanupUnusedProjectAssetsCoreImpl(projectId = projectId)
 
-    /** Compatibility for callers which already obtained a preview on this repository. */
-    suspend fun cleanupUnusedProjectAssets(projectId: String): Result<Int> =
-        assetPreviews.remove(projectId)?.let { cleanupUnusedProjectAssetsImpl(projectId, it) } ?: Result.success(0)
+    fun getProjectGlossary(projectId: String): ProjectGlossaryConfig = getProjectGlossaryCoreImpl(projectId = projectId)
 
+    suspend fun saveProjectGlossary(projectId: String, config: ProjectGlossaryConfig) = saveProjectGlossaryCoreImpl(projectId = projectId, config = config)
 
-
-    fun getProjectGlossary(projectId: String): ProjectGlossaryConfig = getProjectGlossaryImpl(projectId)
-
-    suspend fun saveProjectGlossary(projectId: String, config: ProjectGlossaryConfig) {
-        runInRoomTransaction {
-            val previous = withContext(Dispatchers.IO) { getProjectGlossary(projectId) }
-            saveProjectGlossaryImpl(projectId, config)
-            if (previous.introVideoPath != config.introVideoPath.trim() || previous.outroVideoPath != config.outroVideoPath.trim()) {
-                dao.invalidateProjectExports(projectId.trim())
-            }
-        }
-    }
-
-    suspend fun analyzeEpisodeNovelFidelity(episodeId: String): Result<NovelFidelityReport> =
-        runSuspendCatching {
-            require(episodeId.isNotBlank()) { "章节 ID 不能为空" }
-            val episode = dao.getEpisode(episodeId)?.toDomain() ?: error("章节不存在")
-            val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
-            val characters = dao.getCharacters(episode.projectId).map { it.toDomain() }
-            NovelFidelityChecker.analyze(episode, shots, characters)
-        }
+    suspend fun analyzeEpisodeNovelFidelity(episodeId: String): Result<NovelFidelityReport> = analyzeEpisodeNovelFidelityCoreImpl(episodeId = episodeId)
 
     suspend fun previewCompiledShotPrompt(
         projectId: String,
         shotId: String
-    ): Result<CompiledPromptPreview> =
-        previewCompiledShotPromptImpl(projectId, shotId)
+    ): Result<CompiledPromptPreview> = previewCompiledShotPromptCoreImpl(projectId = projectId, shotId = shotId)
 
     suspend fun resolveContinuityDirectivesForShot(
         projectId: String,
         shot: StoryboardShot,
         characters: List<CharacterAsset>,
         scene: SceneAsset? = null
-    ): String =
-        resolveContinuityDirectivesForShotImpl(projectId, shot, characters, scene)
+    ): String = resolveContinuityDirectivesForShotCoreImpl(projectId = projectId, shot = shot, characters = characters, scene = scene)
 
-    fun primarySidecarStoreDir(): File = appContext?.filesDir ?: sidecarRootDir
+    fun primarySidecarStoreDir(): File = primarySidecarStoreDirCoreImpl()
 
-    internal suspend fun removeLockedShotIds(shotIds: Set<String>) {
-        val cleanIds = shotIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        if (cleanIds.isEmpty()) return
-        lockedShotsMutex.withLock {
-            withContext(Dispatchers.IO) {
-                val current = synchronized(lockedShotsReadLock) {
-                    (cachedLockedShotIds ?: readLockedShotIdsFromDisk().getOrDefault(emptySet())).toMutableSet()
-                }
-                if (current.removeAll(cleanIds)) {
-                    persistLockedShotIds(current)
-                }
-            }
-        }
-    }
+    internal suspend fun removeLockedShotIds(shotIds: Set<String>) = removeLockedShotIdsCoreImpl(shotIds = shotIds)
 
-    internal fun removeLastActiveEpisodeForProject(projectId: String) {
-        val cleanId = projectId.trim()
-        if (cleanId.isEmpty()) return
-        synchronized(lastActiveEpisodesLock) {
-            val current = readLastActiveEpisodesMap().toMutableMap()
-            if (current.remove(cleanId) != null) {
-                runCatching {
-                    atomicWriteText(lastActiveEpisodesFile, repoJson.encodeToString(current))
-                }
-            }
-        }
-    }
+    internal fun removeLastActiveEpisodeForProject(projectId: String) = removeLastActiveEpisodeForProjectCoreImpl(projectId = projectId)
 
-    private fun removeLastActiveEpisodeIfMatches(projectId: String, episodeId: String) {
-        val cleanProj = projectId.trim()
-        val cleanEp = episodeId.trim()
-        if (cleanProj.isEmpty() || cleanEp.isEmpty()) return
-        synchronized(lastActiveEpisodesLock) {
-            val current = readLastActiveEpisodesMap().toMutableMap()
-            if (current[cleanProj] == cleanEp) {
-                current.remove(cleanProj)
-                runCatching {
-                    atomicWriteText(lastActiveEpisodesFile, repoJson.encodeToString(current))
-                }
-            }
-        }
-    }
+    fun getLastActiveEpisodeId(projectId: String): String? = getLastActiveEpisodeIdCoreImpl(projectId = projectId)
 
-    fun getLastActiveEpisodeId(projectId: String): String? {
-        val cleanId = projectId.trim()
-        if (cleanId.isEmpty()) return null
-        return synchronized(lastActiveEpisodesLock) {
-            readLastActiveEpisodesMap()[cleanId]?.takeIf { it.isNotBlank() }
-        }
-    }
-
-    fun saveLastActiveEpisodeId(projectId: String, episodeId: String) {
-        val cleanProj = projectId.trim()
-        val cleanEp = episodeId.trim()
-        if (cleanProj.isEmpty() || cleanEp.isEmpty()) return
-        synchronized(lastActiveEpisodesLock) {
-            val current = readLastActiveEpisodesMap().toMutableMap()
-            current[cleanProj] = cleanEp
-            runCatching {
-                atomicWriteText(lastActiveEpisodesFile, repoJson.encodeToString(current))
-            }
-        }
-    }
+    fun saveLastActiveEpisodeId(projectId: String, episodeId: String) = saveLastActiveEpisodeIdCoreImpl(projectId = projectId, episodeId = episodeId)
 
     suspend fun buildPublishMetadataKit(
         projectId: String,
         episodeIds: List<String> = emptyList()
-    ): Result<String> =
-        Result.failure(UnsupportedOperationException("当前版本专注 AI 漫画导出，请使用 PDF/CBZ 发布前检查"))
+    ): Result<String> = buildPublishMetadataKitCoreImpl(projectId = projectId, episodeIds = episodeIds)
 
-    fun checkAvailableDiskSpaceBytes(): Long {
-        val parentDir = exportsDir.parentFile
-        val targetDir = when {
-            exportsDir.exists() -> exportsDir
-            parentDir != null && parentDir.exists() -> parentDir
-            appContext?.filesDir?.exists() == true -> appContext.filesDir
-            else -> exportsDir.apply { runCatching { mkdirs() } }
-        }
-        return runCatching {
-            StatFs(targetDir.absolutePath).availableBytes.coerceAtLeast(0L)
-        }.getOrElse {
-            runCatching {
-                (appContext?.filesDir ?: targetDir).usableSpace.coerceAtLeast(0L)
-            }.getOrDefault(0L)
-        }
-    }
+    fun checkAvailableDiskSpaceBytes(): Long = checkAvailableDiskSpaceBytesCoreImpl()
 
-    suspend fun summarizeModelCallLogs(): ModelCallStats {
-        val logs = dao.observeTaskLogs().first().map { it.toDomain() }
-        val total = logs.size
-        val successCount = logs.count { it.success }
-        val failureCount = total - successCount
-        val rate = if (total > 0) ((successCount * 100.0) / total).toInt().coerceIn(0, 100) else 0
-        val durations = logs.mapNotNull { extractDurationMsFromMessage(it.message) }
-        val avgDurationMs = if (durations.isNotEmpty()) durations.sum() / durations.size else 0L
-        val byCategory = linkedMapOf<String, Int>()
-        logs.forEach { entry ->
-            val cat = entry.action.trim().uppercase(Locale.US).ifBlank { "OTHER" }
-            byCategory[cat] = (byCategory[cat] ?: 0) + 1
-        }
-        return ModelCallStats(
-            totalCalls = total,
-            successCount = successCount,
-            failureCount = failureCount,
-            successRatePercent = rate,
-            avgDurationMs = avgDurationMs,
-            byCategory = byCategory
-        )
-    }
+    suspend fun summarizeModelCallLogs(): ModelCallStats = summarizeModelCallLogsCoreImpl()
 
-    // region 旧后台策略（仅为配置兼容保留，不参与调度）
+    suspend fun getBackgroundWorkPolicy(): BackgroundWorkPolicy = getBackgroundWorkPolicyCoreImpl()
 
-    suspend fun getBackgroundWorkPolicy(): BackgroundWorkPolicy =
-        runSuspendCatching { configStore.getBackgroundWorkPolicy() }
-            .getOrDefault(BackgroundWorkPolicy.SAFE_DEFAULT)
+    suspend fun saveBackgroundWorkPolicy(policy: BackgroundWorkPolicy) = saveBackgroundWorkPolicyCoreImpl(policy = policy)
 
-    suspend fun saveBackgroundWorkPolicy(policy: BackgroundWorkPolicy) {
-        configStore.saveBackgroundWorkPolicy(policy)
-    }
+    suspend fun readActualCostLedgerEntries(): List<ActualCostLedgerEntry> = readActualCostLedgerEntriesCoreImpl()
 
-    // endregion
+    suspend fun summarizeActualCostLedger(recentLimit: Int = 20): ActualCostLedgerSummary = summarizeActualCostLedgerCoreImpl(recentLimit = recentLimit)
 
-    // region 实际花费账本
+    suspend fun getProjectActualCostCny(projectId: String, strict: Boolean = false): Double = getProjectActualCostCnyCoreImpl(projectId = projectId, strict = strict)
 
-    /** 读取账本原始条目；文件缺失或损坏行安全跳过。 */
-    suspend fun readActualCostLedgerEntries(): List<ActualCostLedgerEntry> =
-        readActualCostLedgerEntriesImpl()
-
-    /** 聚合账本：总量 + 项目 / 章节 / 引擎维度 + 最近条目。 */
-    suspend fun summarizeActualCostLedger(recentLimit: Int = 20): ActualCostLedgerSummary =
-        summarizeActualCostLedgerImpl(recentLimit)
-
-    /** 指定项目的实际累计花费（CNY），用于项目预算展示。 */
-    suspend fun getProjectActualCostCny(projectId: String, strict: Boolean = false): Double =
-        getProjectActualCostCnyImpl(projectId, strict)
-
-    /** 核实项目状态和记账参数，不按累计费用中断生产。 */
     suspend fun assertWithinBudget(
         projectId: String,
         estimatedNextCostCny: Double,
         stageLabel: String
-    ) =
-        assertWithinBudgetImpl(projectId, estimatedNextCostCny, stageLabel)
+    ) = assertWithinBudgetCoreImpl(projectId = projectId, estimatedNextCostCny = estimatedNextCostCny, stageLabel = stageLabel)
 
-    /** 导出账本 CSV 到 exports 目录。 */
-    suspend fun exportActualCostLedgerCsv(): Result<File> = exportActualCostLedgerCsvImpl()
+    suspend fun exportActualCostLedgerCsv(): Result<File> = exportActualCostLedgerCsvCoreImpl()
 
-    /** 清空账本，返回被清除的条目数。 */
-    suspend fun clearActualCostLedger(): Int = clearActualCostLedgerImpl()
+    suspend fun clearActualCostLedger(): Int = clearActualCostLedgerCoreImpl()
 
-    // endregion
+    suspend fun exportSanitizedEngineConfigJson(includeSecrets: Boolean = false): String = exportSanitizedEngineConfigJsonCoreImpl(includeSecrets = includeSecrets)
 
-    suspend fun exportSanitizedEngineConfigJson(includeSecrets: Boolean = false): String =
-        configStore.exportSanitizedConfigJson(includeSecrets)
+    suspend fun importEngineConfigJson(jsonText: String): Result<Int> = importEngineConfigJsonCoreImpl(jsonText = jsonText)
 
-    suspend fun importEngineConfigJson(jsonText: String): Result<Int> =
-        configStore.importConfigJson(jsonText)
+    suspend fun pruneCompletedGenerationWork() = pruneCompletedGenerationWorkCoreImpl()
 
-    suspend fun pruneCompletedGenerationWork() {
-        val ctx = appContext
-            ?: runCatching { HuangguoApp.instance.applicationContext }.getOrNull()
-            ?: error("后台调度服务不可用")
-        BatchGenerationScheduler.pruneCompletedWork(ctx)
-    }
+    suspend fun cancelAllGenerationWork(): Int = cancelAllGenerationWorkCoreImpl()
 
-    suspend fun cancelAllGenerationWork(): Int {
-        val ctx = appContext
-            ?: runCatching { HuangguoApp.instance.applicationContext }.getOrNull()
-            ?: error("后台调度服务不可用")
-        return BatchGenerationScheduler.cancelAllGenerationWork(ctx)
-    }
+    internal fun stripNarrationPrefix(line: String): String? = stripNarrationPrefixCoreImpl(line = line)
 
-    private fun readLastActiveEpisodesMap(): Map<String, String> {
-        if (!lastActiveEpisodesFile.exists() || !lastActiveEpisodesFile.isFile) return emptyMap()
-        return runCatching {
-            val raw = lastActiveEpisodesFile.readText(Charsets.UTF_8).trim()
-            if (raw.isEmpty()) emptyMap() else repoJson.decodeFromString<Map<String, String>>(raw)
-        }.getOrDefault(emptyMap())
-    }
+    internal fun formatMediaTimestamp(ms: Long): String = formatMediaTimestampCoreImpl(ms = ms)
 
-    internal fun stripNarrationPrefix(line: String): String? {
-        val prefixes = listOf("【旁白】", "[旁白]", "（旁白）", "(旁白)", "旁白：", "旁白:")
-        for (prefix in prefixes) {
-            if (line.startsWith(prefix)) {
-                return line.removePrefix(prefix).trim()
-            }
-        }
-        return null
-    }
+    internal fun sanitizeToken(raw: String, fallback: String): String = sanitizeTokenCoreImpl(raw = raw, fallback = fallback)
 
-    internal fun formatMediaTimestamp(ms: Long): String {
-        val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
-        val hours = totalSec / 3600
-        val minutes = (totalSec % 3600) / 60
-        val seconds = totalSec % 60
-        return if (hours > 0) {
-            String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
-        } else {
-            String.format(Locale.US, "%02d:%02d", minutes, seconds)
-        }
-    }
+    internal fun isImageHostReady(hostCfg: ImageHostConfig): Boolean = isImageHostReadyCoreImpl(hostCfg = hostCfg)
 
-    private fun extractDurationMsFromMessage(message: String): Long? {
-        val msMatch = Regex("(\\d+)\\s*ms", RegexOption.IGNORE_CASE).find(message)
-        if (msMatch != null) {
-            return msMatch.groupValues[1].toLongOrNull()
-        }
-        val secMatch = Regex("(\\d+(?:\\.\\d+)?)\\s*s\\b", RegexOption.IGNORE_CASE).find(message)
-        if (secMatch != null) {
-            return secMatch.groupValues[1].toDoubleOrNull()?.let { (it * 1000.0).toLong() }
-        }
-        return null
-    }
+    internal fun resolveExistingLocalFile(path: String): File? = resolveExistingLocalFileCoreImpl(path = path)
 
-    internal fun sanitizeToken(raw: String, fallback: String): String =
-        raw.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { fallback }
+    internal fun resolveShotVideoFile(shot: StoryboardShot): File? = resolveShotVideoFileCoreImpl(shot = shot)
 
-    internal fun isImageHostReady(hostCfg: ImageHostConfig): Boolean =
-        hostCfg.mode == ImageHostMode.LITTERBOX_FREE || hostCfg.uploadUrl.isNotBlank()
+    internal fun isFileInsideDirectory(file: File, directory: File): Boolean = isFileInsideDirectoryCoreImpl(file = file, directory = directory)
 
-    internal fun resolveExistingLocalFile(path: String): File? {
-        val trimmed = path.trim()
-        if (trimmed.isBlank()) return null
-        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-            return null
-        }
-        val normalized = trimmed.removePrefix("file://")
-        return File(normalized).takeIf { it.exists() && it.isFile && it.length() > 0L }
-    }
+    fun atomicCopyFile(source: File, target: File): File = atomicCopyFileCoreImpl(source = source, target = target)
 
-    internal fun resolveShotVideoFile(shot: StoryboardShot): File? =
-        shot.keyframeLocalPath.takeIf { it.isNotBlank() }
-            ?.let(::File)
-            ?.takeIf { it.exists() && it.length() > 0L }
+    fun atomicWriteText(target: File, content: String): File = atomicWriteTextCoreImpl(target = target, content = content)
 
-    internal fun isFileInsideDirectory(file: File, directory: File): Boolean {
-        val canonicalFile = runCatching { file.canonicalFile }.getOrElse { file.absoluteFile }
-        val canonicalDir = runCatching { directory.canonicalFile }.getOrElse { directory.absoluteFile }
-        val dirPath = canonicalDir.path
-        val prefix = if (dirPath.endsWith(File.separator)) dirPath else dirPath + File.separator
-        return canonicalFile.path.startsWith(prefix)
-    }
+    fun replaceFileAtomically(tmpFile: File, target: File) = replaceFileAtomicallyCoreImpl(tmpFile = tmpFile, target = target)
 
-    fun atomicCopyFile(source: File, target: File): File {
-        target.parentFile?.let { parent ->
-            if (!parent.exists()) parent.mkdirs()
-        }
-        val sameFile = runCatching { source.canonicalFile == target.canonicalFile }.getOrDefault(false)
-        if (sameFile) return target
-        val tmpFile = File(target.parentFile ?: exportsDir, ".tmp_${System.nanoTime()}_${target.name}")
-        try {
-            source.inputStream().use { input ->
-                FileOutputStream(tmpFile).use { output ->
-                    input.copyTo(output)
-                    output.flush()
-                    runCatching { output.fd.sync() }
-                }
-            }
-            replaceFileAtomically(tmpFile, target)
-            return target
-        } catch (t: Throwable) {
-            runCatching { if (tmpFile.exists()) tmpFile.delete() }
-            throw t
-        }
-    }
+    internal fun reorderPreferred(pool: List<String>, preferred: String): List<String> = reorderPreferredCoreImpl(pool = pool, preferred = preferred)
 
-    fun atomicWriteText(target: File, content: String): File {
-        target.parentFile?.let { parent ->
-            if (!parent.exists()) parent.mkdirs()
-        }
-        val tmpFile = File(target.parentFile ?: exportsDir, ".tmp_${System.nanoTime()}_${target.name}")
-        try {
-            FileOutputStream(tmpFile).use { fos ->
-                fos.write(content.toByteArray(Charsets.UTF_8))
-                fos.flush()
-                runCatching { fos.fd.sync() }
-            }
-            replaceFileAtomically(tmpFile, target)
-            if (target.absolutePath == lockedShotsFile.absolutePath) {
-                synchronized(lockedShotsReadLock) {
-                    cachedLockedShotIds = null
-                }
-            }
-            return target
-        } catch (t: Throwable) {
-            runCatching { if (tmpFile.exists()) tmpFile.delete() }
-            throw t
-        }
-    }
+    suspend fun getShotReviewNotesForEpisode(episodeId: String): List<ShotReviewNote> = getShotReviewNotesForEpisodeCoreImpl(episodeId = episodeId)
 
-    fun replaceFileAtomically(tmpFile: File, target: File) {
-        try {
-            Files.move(
-                tmpFile.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.ATOMIC_MOVE
-            )
-            return
-        } catch (_: AtomicMoveNotSupportedException) {
-            // Fall through to backup-rename with rollback
-        } catch (_: UnsupportedOperationException) {
-            // Fall through to backup-rename with rollback
-        }
-
-        val backupFile = File(target.parentFile ?: exportsDir, ".bak_${System.nanoTime()}_${target.name}")
-        var movedTargetToBackup = false
-        if (target.exists()) {
-            try {
-                Files.move(
-                    target.toPath(),
-                    backupFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            } catch (_: UnsupportedOperationException) {
-                if (!target.renameTo(backupFile)) {
-                    throw IOException("Failed to back up existing target file: ${target.absolutePath}")
-                }
-            }
-            movedTargetToBackup = true
-        }
-
-        try {
-            try {
-                Files.move(
-                    tmpFile.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            } catch (_: UnsupportedOperationException) {
-                if (!tmpFile.renameTo(target)) {
-                    throw IOException("Failed to move temp file into target: ${target.absolutePath}")
-                }
-            }
-        } catch (t: Throwable) {
-            if (movedTargetToBackup && backupFile.exists()) {
-                runCatching {
-                    Files.move(
-                        backupFile.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING
-                    )
-                }.onFailure {
-                    runCatching { backupFile.renameTo(target) }
-                }
-            }
-            throw t
-        }
-
-        if (movedTargetToBackup && backupFile.exists()) {
-            runCatching { backupFile.delete() }
-        }
-    }
-
-    inline fun <T> runSuspendCatching(block: () -> T): Result<T> {
-        return try {
-            Result.success(block())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Result.failure(e)
-        }
-    }
-
-    internal fun reorderPreferred(pool: List<String>, preferred: String): List<String> {
-        if (preferred !in pool) return pool
-        return listOf(preferred) + pool.filter { it != preferred }
-    }
-
-
-    // ==================== Wave-2 方案三：导演审片批注与返修清单 ====================
-
-    suspend fun getShotReviewNotesForEpisode(episodeId: String): List<ShotReviewNote> =
-        if (episodeId.isBlank()) emptyList() else shotReviewNoteStore.getNotesForEpisode(episodeId)
-
-    suspend fun getShotReviewNotesForProject(projectId: String): List<ShotReviewNote> =
-        if (projectId.isBlank()) emptyList() else shotReviewNoteStore.getNotesForProject(projectId)
+    suspend fun getShotReviewNotesForProject(projectId: String): List<ShotReviewNote> = getShotReviewNotesForProjectCoreImpl(projectId = projectId)
 
     suspend fun addShotReviewNote(
         projectId: String,
@@ -2417,111 +1002,37 @@ class DramaRepository(
         tag: ReviewIssueTag,
         comment: String,
         timestampMs: Long = -1L
-    ): ShotReviewNote = shotReviewNoteStore.addNote(
-        projectId = projectId,
-        episodeId = episodeId,
-        shotId = shotId,
-        tag = tag,
-        comment = comment,
-        timestampMs = timestampMs
-    )
+    ): ShotReviewNote = addShotReviewNoteCoreImpl(projectId = projectId, episodeId = episodeId, shotId = shotId, tag = tag, comment = comment, timestampMs = timestampMs)
 
-    suspend fun toggleShotReviewNoteResolved(noteId: String, resolved: Boolean): ShotReviewNote? =
-        if (noteId.isBlank()) null else shotReviewNoteStore.toggleResolved(noteId, resolved)
+    suspend fun toggleShotReviewNoteResolved(noteId: String, resolved: Boolean): ShotReviewNote? = toggleShotReviewNoteResolvedCoreImpl(noteId = noteId, resolved = resolved)
 
-    suspend fun deleteShotReviewNote(noteId: String): Boolean =
-        if (noteId.isBlank()) false else shotReviewNoteStore.deleteNote(noteId)
-
-    // ==================== Wave-2 方案四：角色三视图 / 多角度设定表 ====================
+    suspend fun deleteShotReviewNote(noteId: String): Boolean = deleteShotReviewNoteCoreImpl(noteId = noteId)
 
     suspend fun generateCharacterTurnaroundSheet(
         projectId: String,
         characterId: String
-    ): Result<File> =
-        generateCharacterTurnaroundSheetImpl(projectId, characterId)
+    ): Result<File> = generateCharacterTurnaroundSheetCoreImpl(projectId = projectId, characterId = characterId)
 
-    fun getCharacterTurnaroundFile(characterId: String): File? = getCharacterTurnaroundFileImpl(characterId)
+    fun getCharacterTurnaroundFile(characterId: String): File? = getCharacterTurnaroundFileCoreImpl(characterId = characterId)
 
-    suspend fun getTurnaroundCharacterIds(projectId: String): Set<String> =
-        getTurnaroundCharacterIdsImpl(projectId)
-
-    // ==================== Wave-2 方案六：章节分镜版本快照与一键回滚 ====================
+    suspend fun getTurnaroundCharacterIds(projectId: String): Set<String> = getTurnaroundCharacterIdsCoreImpl(projectId = projectId)
 
     suspend fun saveEpisodeSnapshot(
         projectId: String,
         episodeId: String,
         label: String
-    ): Result<EpisodeSnapshot> =
-        saveEpisodeSnapshotImpl(projectId, episodeId, label)
+    ): Result<EpisodeSnapshot> = saveEpisodeSnapshotCoreImpl(projectId = projectId, episodeId = episodeId, label = label)
 
-    suspend fun listEpisodeSnapshots(episodeId: String): List<EpisodeSnapshot> =
-        if (episodeId.isBlank()) emptyList() else episodeSnapshotStore.listSnapshots(episodeId)
+    suspend fun listEpisodeSnapshots(episodeId: String): List<EpisodeSnapshot> = listEpisodeSnapshotsCoreImpl(episodeId = episodeId)
 
     suspend fun restoreEpisodeSnapshot(
         episodeId: String,
         snapshotId: String
-    ): Result<List<StoryboardShot>> = episodeShotMutationLock(episodeId).withLock {
-        lockedShotsMutex.withLock { restoreEpisodeSnapshotImpl(episodeId, snapshotId) }
-    }
+    ): Result<List<StoryboardShot>> = restoreEpisodeSnapshotCoreImpl(episodeId = episodeId, snapshotId = snapshotId)
 
-    internal fun validateExistingMediaPath(rawPath: String): String {
-        val trimmed = rawPath.trim()
-        if (trimmed.isEmpty()) return ""
-        val localPath = if (trimmed.startsWith("file://", ignoreCase = true)) {
-            runCatching { java.net.URI(trimmed).path }
-                .getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?: trimmed.substring(7)
-        } else {
-            trimmed
-        }
-        val file = File(localPath)
-        return if (file.exists() && file.isFile && file.length() > 0L) localPath else ""
-    }
+    internal fun validateExistingMediaPath(rawPath: String): String = validateExistingMediaPathCoreImpl(rawPath = rawPath)
 
-    internal suspend fun <T> requireRoomTransaction(block: suspend () -> T): T =
-        checkNotNull(resolveRoomDatabase()) { "无法获取工程数据库事务" }.withTransaction { block() }
-
-    suspend fun <T> runInRoomTransaction(block: suspend () -> T): T {
-        val db = resolveRoomDatabase()
-        return if (db != null) {
-            db.withTransaction { block() }
-        } else {
-            java.util.logging.Logger.getLogger("DramaRepository")
-                .warning("roomDatabase unresolved; falling back to non-transactional execution")
-            block()
-        }
-    }
-
-    internal suspend fun <T : Any> saveProducedMedia(
-        file: File,
-        missingMessage: String,
-        write: suspend () -> T?
-    ): T {
-        val updated = lockedShotsMutex.withLock { runInRoomTransaction(write) }
-        if (updated != null) return updated
-        withContext(Dispatchers.IO + NonCancellable) { file.delete() }
-        error(missingMessage)
-    }
-
-    private fun resolveRoomDatabase(): RoomDatabase? {
-        roomDatabase?.let { return it }
-        // 仓库可能使用独立的 Room 实例，事务必须与当前 DAO 使用同一连接池。
-        val daoDatabase = runCatching {
-            val field = dao.javaClass.getDeclaredField("__db")
-            field.isAccessible = true
-            field.get(dao) as? RoomDatabase
-        }.getOrNull()
-        return daoDatabase ?: (appContext?.applicationContext as? HuangguoApp)?.let { app ->
-            runCatching { app.database }.getOrNull()
-        }
-    }
-
-    suspend fun deleteEpisodeSnapshot(episodeId: String, snapshotId: String): Boolean =
-        if (episodeId.isBlank() || snapshotId.isBlank()) false
-        else episodeSnapshotStore.deleteSnapshot(episodeId, snapshotId)
-
-    // ==================== Wave-2 方案七：跨集 / 全书分镜提示词批量查找替换 ====================
+    suspend fun deleteEpisodeSnapshot(episodeId: String, snapshotId: String): Boolean = deleteEpisodeSnapshotCoreImpl(episodeId = episodeId, snapshotId = snapshotId)
 
     suspend fun previewBatchReplaceShots(
         projectId: String,
@@ -2530,8 +1041,7 @@ class DramaRepository(
         replaceText: String,
         scope: BatchReplaceFieldScope = BatchReplaceFieldScope.ALL,
         ignoreCase: Boolean = false
-    ): BatchReplacePreview =
-        previewBatchReplaceShotsImpl(projectId, episodeId, findText, replaceText, scope, ignoreCase)
+    ): BatchReplacePreview = previewBatchReplaceShotsCoreImpl(projectId = projectId, episodeId = episodeId, findText = findText, replaceText = replaceText, scope = scope, ignoreCase = ignoreCase)
 
     suspend fun applyBatchReplaceShots(
         projectId: String,
@@ -2540,56 +1050,44 @@ class DramaRepository(
         replaceText: String,
         scope: BatchReplaceFieldScope = BatchReplaceFieldScope.ALL,
         ignoreCase: Boolean = false
-    ): Result<BatchReplacePreview> =
-        applyBatchReplaceShotsImpl(projectId, episodeId, findText, replaceText, scope, ignoreCase)
+    ): Result<BatchReplacePreview> = applyBatchReplaceShotsCoreImpl(projectId = projectId, episodeId = episodeId, findText = findText, replaceText = replaceText, scope = scope, ignoreCase = ignoreCase)
 
-    // ==================== Wave-2 方案八：全书风格情绪板与全局随机种子 ====================
-
-    suspend fun getProjectStyleControls(projectId: String): ProjectStyleControls =
-        getProjectStyleControlsImpl(projectId)
+    suspend fun getProjectStyleControls(projectId: String): ProjectStyleControls = getProjectStyleControlsCoreImpl(projectId = projectId)
 
     suspend fun updateProjectStyleControls(
         projectId: String,
         moodboardLocalPath: String = "",
         moodboardUrl: String = "",
         globalSeed: Long? = null
-    ): ProjectStyleControls =
-        updateProjectStyleControlsImpl(projectId, moodboardLocalPath, moodboardUrl, globalSeed)
+    ): ProjectStyleControls = updateProjectStyleControlsCoreImpl(projectId = projectId, moodboardLocalPath = moodboardLocalPath, moodboardUrl = moodboardUrl, globalSeed = globalSeed)
 
-    suspend fun preflightAgentSlots(): PreflightAgentSlots? = withContext(Dispatchers.IO) {
-        val store = (appContext?.applicationContext as? HuangguoApp)?.agentModelSlotStore
-            ?: return@withContext null
-        store.awaitBootstrap()
-        fun resolve(slot: AgentModelSlot) = store.resolveProfile(slot)?.let { profile ->
-            PreflightProfile(profile, store.hasApiKey(profile.apiKeyAlias), store.resolveProfileWithApiKey(slot)?.second.orEmpty())
-        }
-        PreflightAgentSlots(
-            director = resolve(AgentModelSlot.DIRECTOR),
-            vision = resolve(AgentModelSlot.VISION),
-            script = resolve(AgentModelSlot.SCRIPT),
-            image = resolve(AgentModelSlot.IMAGE)
-        )
-    }
+    suspend fun preflightAgentSlots(): PreflightAgentSlots? = preflightAgentSlotsCoreImpl()
 
-    fun getProviderHealthStatuses(): List<ProviderHealthStatus> =
-        ProviderCircuitBreaker.shared.snapshotTrackedStatuses()
+    fun getProviderHealthStatuses(): List<ProviderHealthStatus> = getProviderHealthStatusesCoreImpl()
 
-    fun resetProviderCircuit(providerId: String? = null) {
-        if (providerId.isNullOrBlank()) {
-            ProviderCircuitBreaker.shared.resetAll()
-        } else {
-            ProviderCircuitBreaker.shared.reset(providerId)
-        }
-    }
+    fun resetProviderCircuit(providerId: String? = null) = resetProviderCircuitCoreImpl(providerId = providerId)
 
-    // ==================== Wave-2 方案十：角色独立语速控制 & 任意时间戳精准抽帧 ====================
+    suspend fun getCharacterVoiceSpeedMap(): Map<String, Float> = getCharacterVoiceSpeedMapCoreImpl()
 
-    suspend fun getCharacterVoiceSpeedMap(): Map<String, Float> = getCharacterVoiceSpeedMapImpl()
+    suspend fun getCharacterVoiceSpeed(characterId: String): Float = getCharacterVoiceSpeedCoreImpl(characterId = characterId)
 
-    suspend fun getCharacterVoiceSpeed(characterId: String): Float = getCharacterVoiceSpeedImpl(characterId)
+    suspend fun updateCharacterVoiceSpeed(characterId: String, speed: Float): Float = updateCharacterVoiceSpeedCoreImpl(characterId = characterId, speed = speed)
 
-    suspend fun updateCharacterVoiceSpeed(characterId: String, speed: Float): Float =
-        updateCharacterVoiceSpeedImpl(characterId, speed)
+    suspend fun <T> captureShotEdit(
+        episodeId: String, edit: suspend () -> T
+    ): Triple<List<StoryboardShot>, T, List<StoryboardShot>> = captureShotEditCoreImpl(episodeId = episodeId, edit = edit)
+
+    internal suspend fun <T> changeShotLocks(change: suspend (MutableSet<String>) -> T): T = changeShotLocksCoreImpl(change = change)
+
+    internal suspend fun <T> requireRoomTransaction(block: suspend () -> T): T = requireRoomTransactionCoreImpl(block = block)
+
+    suspend fun <T> runInRoomTransaction(block: suspend () -> T): T = runInRoomTransactionCoreImpl(block = block)
+
+    internal suspend fun <T : Any> saveProducedMedia(
+        file: File,
+        missingMessage: String,
+        write: suspend () -> T?
+    ): T = saveProducedMediaCoreImpl(file = file, missingMessage = missingMessage, write = write)
 
     companion object {
         const val LIVE_ACTION_VISUAL_STYLE =
