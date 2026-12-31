@@ -891,7 +891,8 @@ class WebtoonDualModelAuditFixesTest {
             projectId = "p1",
             shotIndex = 0,
             scale = ShotScale.CU,
-            visualPrompt = "两人贴近低吻"
+            visualPrompt = "两人贴近低吻",
+            dialogue = ""
         )
         val ctx = com.huangguo.drama.data.remote.ShotRewriteContext(
             projectTitle = "测试",
