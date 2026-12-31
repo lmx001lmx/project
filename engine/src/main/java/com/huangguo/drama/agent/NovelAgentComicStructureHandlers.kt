@@ -618,15 +618,6 @@ internal fun JsonObjectBuilder.putPanelFollowUp(chapter: ComicChapter, freshCand
     })
 }
 
-internal fun JsonObjectBuilder.putChapterProgress(
-    chapter: ComicChapter,
-    requireVision: Boolean = chapter.enableQualityGate && resolveComicVisionSlot() != null,
-    freshCandidatePanelId: String? = null
-) {
-    put("panel_count", chapter.panels.size)
-    put("ready_panel_count", chapter.panels.count { it.isProductionReady(chapter.enableQualityGate, requireVision) })
-    putPanelFollowUp(chapter, freshCandidatePanelId)
-}
 
 private fun NovelAgentComicToolExecutor.structureResult(chapter: ComicChapter, action: String, summary: String, panelId: String = "") =
     AgentToolExecutionResult(ok = true, summary = summary, payloadJson = buildJsonObject {

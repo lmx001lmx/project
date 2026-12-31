@@ -683,7 +683,7 @@ class ComicCallBudget(
  * 「小说生成漫画」标准化工具执行器。
  */
 class NovelAgentComicToolExecutor(
-    private val repository: DramaRepository?,
+    internal val repository: DramaRepository?,
     internal val modelSlotStore: AgentModelSlotStore?,
     internal val comicBookStore: ComicBookStore,
     internal val comicGenerationPipeline: ComicGenerationPipeline,
@@ -1024,6 +1024,16 @@ class NovelAgentComicToolExecutor(
             if (mutation) put("comic_scope", scope)
         }
         return result.copy(approvalRequest = approval.copy(metadataJson = metadata.toString()))
+    }
+
+    internal fun JsonObjectBuilder.putChapterProgress(
+        chapter: ComicChapter,
+        requireVision: Boolean = chapter.enableQualityGate && resolveComicVisionSlot() != null,
+        freshCandidatePanelId: String? = null
+    ) {
+        put("panel_count", chapter.panels.size)
+        put("ready_panel_count", chapter.panels.count { it.isProductionReady(chapter.enableQualityGate, requireVision) })
+        putPanelFollowUp(chapter, freshCandidatePanelId)
     }
 
     companion object {
