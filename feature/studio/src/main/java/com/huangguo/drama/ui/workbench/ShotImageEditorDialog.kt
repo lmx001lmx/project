@@ -225,8 +225,61 @@ internal fun ShotImageEditorDialog(
                 }
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("绘图模型 · ${preview.modelName.ifBlank { preview.providerType.displayName }}",
-                        color = HuangguoColors.TextSecondary, fontSize = 12.sp)
+                    val hasUndressedLockNow = draft.wardrobeState.suppressesBaseWardrobe ||
+                        draft.characterWardrobeStates.values.any { it.suppressesBaseWardrobe }
+                    val isNlCloudModelNow = preview.modelName.lowercase().let {
+                        it.contains("sunburst") || it.contains("gpt-image") || it.contains("agnes")
+                    }
+                    val routeBadgeText = when {
+                        hasUndressedLockNow -> "褪衣态 · 优先直连无审核 Agnes（已启用纯头照）"
+                        isNlCloudModelNow -> "主力路由 · 云端自然语言净化已开启"
+                        else -> "常规路由"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("绘图模型 · ${preview.modelName.ifBlank { preview.providerType.displayName }}",
+                            color = HuangguoColors.TextSecondary, fontSize = 12.sp,
+                            modifier = Modifier.weight(1f, fill = false))
+                        Text(
+                            text = if (hasUndressedLockNow) "Agnes直连" else "主力模型",
+                            color = if (hasUndressedLockNow) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(HuangguoColors.InsetSurface)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    val activeSummary = buildList {
+                        if (draft.cameraAngle != ShotCameraAngle.EYE_LEVEL) add(draft.cameraAngle.label)
+                        if (draft.panelRhythm != WebtoonPanelRhythm.STANDARD) add(draft.panelRhythm.shortBadge)
+                        if (draft.lightingPreset != WebtoonLightingPreset.AUTO) add(draft.lightingPreset.shortBadge)
+                        if (draft.wardrobeState != WardrobeDishevelment.NEAT) add(draft.wardrobeState.shortBadge)
+                        if (draft.microExpression != WebtoonMicroExpression.NONE) add(draft.microExpression.shortBadge.ifBlank { draft.microExpression.label })
+                        if (draft.detailInsertFocus != DetailInsertFocus.NONE) add(draft.detailInsertFocus.shortBadge)
+                    }
+                    if (activeSummary.isNotEmpty()) {
+                        Text(
+                            text = "已选：${activeSummary.joinToString(" · ")}",
+                            color = HuangguoColors.TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    }
+                    if (hasUndressedLockNow && (draft.cameraAngle == ShotCameraAngle.DETAIL_INSERT || draft.detailInsertFocus != DetailInsertFocus.NONE)) {
+                        Text(
+                            text = "提示：当前为局部/无脸特写景别，生图时将自动跳过褪衣与面部微表情预设以避免冲突。",
+                            color = HuangguoColors.WarningInk,
+                            fontSize = 11.sp
+                        )
+                    }
+                    if (hasUndressedLockNow) {
+                        Text(routeBadgeText, color = HuangguoColors.MangoGold, fontSize = 11.sp)
+                    }
                     if (!isI2I) {
                         Text("纯文生图模式：不会发送任何参考图，也与图生图提示词完全隔离。",
                             color = HuangguoColors.TextSecondary, fontSize = 12.sp)
@@ -646,6 +699,9 @@ internal fun ShotImageEditorDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("防崩", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            if (preview.modelName.lowercase().let { it.contains("sunburst") || it.contains("gpt-image") || it.contains("agnes") }) {
+                                Text("(云端自动净化)", color = HuangguoColors.TextMuted, fontSize = 10.sp)
+                            }
                             ToptoonNegativePreset.entries.forEach { negPreset ->
                                 ChipButton(negPreset.shortBadge, draft.negativePreset == negPreset, enabled) {
                                     draft = draft.copy(negativePreset = negPreset)
@@ -1297,16 +1353,17 @@ internal fun ShotImageEditorDialog(
                 if (warning != null) Text(warning, color = HuangguoColors.WarningInk, fontSize = 12.sp, maxLines = 3)
                 Box(Modifier.fillMaxWidth().height(1.dp).background(HuangguoColors.SurfaceElevated))
                 Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                    Modifier.fillMaxWidth().navigationBarsPadding(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     ChipButton(if (readOnly) "关闭" else "取消", false, !saving, ::dismiss)
                     if (!readOnly && onSave != null) {
                         ChipButton("仅保存", false, canSave) { save(false) }
                         val actionLabel = when {
                             saving -> "保存中…"
-                            hasKeyframe -> "保存并${activeMode.label}重绘"
-                            else -> "保存并${activeMode.label}"
+                            hasKeyframe -> "保存并重绘"
+                            else -> "保存并生成"
                         }
                         ChipButton(actionLabel, true, canSaveAndGenerate) { save(true) }
                     }
