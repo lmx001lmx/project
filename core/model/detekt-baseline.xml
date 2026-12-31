@@ -1,0 +1,19 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:CharacterNameMatcher.kt$CharacterNameMatcher$cueMatch != null &amp;&amp; trimmed.length &lt;= 28 &amp;&amp; !trimmed.any { it == '。' || it == '？' || it == '！' || it == '?' || it == '!' }</ID>
+    <ID>ComplexCondition:CharacterNameMatcher.kt$CharacterNameMatcher$shorter.length &gt;= 2 &amp;&amp; diff in 1..3 &amp;&amp; (longer.startsWith(shorter) || longer.endsWith(shorter)) &amp;&amp; shorter !in GENERIC_TITLE_TOKENS</ID>
+    <ID>ComplexCondition:NetworkAddresses.kt$NetworkAddresses$host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0:0:0:0:0:0:0:1" || host == "10.0.2.2" || host == "10.0.3.2"</ID>
+    <ID>CyclomaticComplexMethod:CharacterNameMatcher.kt$CharacterNameMatcher$fun findDuplicateCandidates(characters: List&lt;CharacterAsset&gt;): List&lt;CharacterDuplicateCandidate&gt;</ID>
+    <ID>CyclomaticComplexMethod:CharacterNameMatcher.kt$CharacterNameMatcher$private fun collectBoundarySafeSpans( text: String, characters: List&lt;CharacterAsset&gt;, minLength: Int, ignoreCase: Boolean ): List&lt;MatchSpan&gt;</ID>
+    <ID>CyclomaticComplexMethod:ExportDeliveryHelper.kt$ExportDeliveryHelper$fun saveFileToPublicDownloads( context: Context, sourceFile: File, displayName: String = sourceFile.name, subDir: String = "HuangguoComic" ): Result&lt;String&gt;</ID>
+    <ID>CyclomaticComplexMethod:NetworkAddresses.kt$NetworkAddresses$fun isLanOrLocalHost(rawHost: String): Boolean</ID>
+    <ID>CyclomaticComplexMethod:WebtoonDirectionV2Models.kt$ComicDirectorSnapshot$fun toCloudPromptDirectives( characterNames: List&lt;String&gt; = emptyList(), actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE, eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE, compositeLayout: WebtoonCompositeLayout? = null, insetFocusPrompt: String = "", suppressCompositeDirective: Boolean = false ): List&lt;String&gt;</ID>
+    <ID>CyclomaticComplexMethod:WebtoonDirectionV2Models.kt$WebtoonCloudSafetyTier$fun sanitizeCloudVisualPrompt(raw: String): String</ID>
+    <ID>LongMethod:WebtoonDirectionV2Models.kt$ComicDirectorSnapshot$fun toCloudPromptDirectives( characterNames: List&lt;String&gt; = emptyList(), actionBeat: WebtoonActionBeat = WebtoonActionBeat.NONE, eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE, compositeLayout: WebtoonCompositeLayout? = null, insetFocusPrompt: String = "", suppressCompositeDirective: Boolean = false ): List&lt;String&gt;</ID>
+    <ID>LongMethod:WebtoonDirectionV2Models.kt$WebtoonCloudSafetyTier$fun sanitizeCloudVisualPrompt(raw: String): String</ID>
+    <ID>TooGenericExceptionCaught:CancellableResult.kt$e: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ExportDeliveryHelper.kt$ExportDeliveryHelper$t: Throwable</ID>
+  </CurrentIssues>
+</SmellBaseline>

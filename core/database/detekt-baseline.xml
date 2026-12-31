@@ -1,0 +1,13 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>LongMethod:DramaDatabase.kt$DramaDatabase.Companion.&lt;no name provided&gt;$override fun migrate(db: SupportSQLiteDatabase)</ID>
+    <ID>LongMethod:SeedDataFactory.kt$SeedDataFactory$fun createSeedBundle(now: Long = System.currentTimeMillis()): SeedDataBundle</ID>
+    <ID>TooGenericExceptionCaught:KeystoreCrypto.kt$AndroidKeystoreCipher$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:KeystoreCrypto.kt$AndroidKeystoreCipher$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:KeystoreCrypto.kt$PassphraseConfigCrypto$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:KeystoreCrypto.kt$SecretCipher$t: Throwable</ID>
+    <ID>TooManyFunctions:DramaDatabase.kt$DramaDao</ID>
+  </CurrentIssues>
+</SmellBaseline>

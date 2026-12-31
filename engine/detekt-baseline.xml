@@ -1,0 +1,13 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:ExternalImportCoordinator.kt$parts.size != 3 || parts[0] != "pending_external" || !Regex("[a-f0-9-]{36}").matches(parts[1]) || parts[2].contains('/') || parts[2].contains('\\')</ID>
+    <ID>EmptyWhileBlock:ComfyUiWorkflowAndClientTest.kt$ComfyUiWorkflowAndClientTest${}</ID>
+    <ID>EmptyWhileBlock:FollowupNetworkReliabilityTest.kt$FollowupNetworkReliabilityTest${ }</ID>
+    <ID>LongMethod:HuangguoApp.kt$HuangguoApp$override fun onCreate()</ID>
+    <ID>TooGenericExceptionCaught:ExternalImportCoordinator.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ExternalImportCoordinator.kt$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:HuangguoApp.kt$HuangguoApp$e: Exception</ID>
+  </CurrentIssues>
+</SmellBaseline>

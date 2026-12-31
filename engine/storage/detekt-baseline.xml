@@ -1,0 +1,210 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:BackgroundWorkPolicy.kt$QueueWaitingReasonResolver$!ignorePowerLimits &amp;&amp; powerStateKnown &amp;&amp; safe.requireCharging &amp;&amp; !device.isCharging</ID>
+    <ID>ComplexCondition:ContinuityFoldEngine.kt$ContinuityFoldEngine$nextTier &lt; prevTier || (event.numericTier == null &amp;&amp; prev.numericTier != null &amp;&amp; event.visualTag.isBlank())</ID>
+    <ID>ComplexCondition:ContinuityFoldEngine.kt$ContinuityFoldEngine$transition != SceneTransitionType.TIME_SKIP &amp;&amp; presentCharacterIds != null &amp;&amp; isCharacterScoped(state.category) &amp;&amp; state.subjectId != ContinuitySlotKey.GLOBAL_SUBJECT &amp;&amp; state.subjectId !in presentCharacterIds</ID>
+    <ID>ComplexCondition:ContinuityStateStore.kt$ContinuityStateStore$entry.origin != ContinuityOrigin.AUTO || !entry.isActive || entry.startEpisodeIndex &lt;= 0 || !entry.covers(entry.startEpisodeIndex)</ID>
+    <ID>ComplexCondition:ContinuityStateStore.kt$ContinuityStateStore$matching.any { (_, item) -&gt; (item.isActive &amp;&amp; item.origin != ContinuityOrigin.AUTO) || (!item.isActive &amp;&amp; item.description.trim().equals(candidate.description, ignoreCase = true)) }</ID>
+    <ID>ComplexCondition:ContinuityStateStore.kt$ContinuityStateStore$startEpisodeIndex &gt; previousLast || startEpisodeIndex &lt;= 0 || (end != null &amp;&amp; end &lt; startEpisodeIndex)</ID>
+    <ID>ComplexCondition:DialogueProofreader.kt$DialogueProofreader$selfP.isEmpty() &amp;&amp; style.isEmpty() &amp;&amp; fp.isEmpty() &amp;&amp; catches.isEmpty() &amp;&amp; nevers.isEmpty()</ID>
+    <ID>ComplexCondition:DialogueProofreader.kt$DialogueProofreader$unquoted.contains(petForm) || (formalMatch == null &amp;&amp; (unquoted.contains(targetName) || (given.length &gt;= 2 &amp;&amp; unquoted.contains(given))))</ID>
+    <ID>ComplexCondition:DramaRepository.kt$DramaRepository.Companion$rawSpeaker.contains('[') || rawSpeaker.contains(']') || rawSpeaker.contains('【') || rawSpeaker.contains('】')</ID>
+    <ID>ComplexCondition:DramaRepositoryAssetDomain.kt$path.isEmpty() || !remote || path.startsWith("https://", true) || path.startsWith("http://", true)</ID>
+    <ID>ComplexCondition:DramaRepositoryDeletionAndAssets.kt$insideManagedDir &amp;&amp; file.isFile &amp;&amp; file.canonicalPath !in retained &amp;&amp; isEpisodeOwnedBgmFile(file.name, episodeId, safeId)</ID>
+    <ID>ComplexCondition:DramaRepositoryExportDomain.kt$!source.isAbsolute &amp;&amp; prefix == "clone_sfx" &amp;&amp; '/' !in trimmed &amp;&amp; ':' !in trimmed</ID>
+    <ID>ComplexCondition:DramaRepositoryExportDomain.kt$trimmed.isEmpty() || trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("content://", ignoreCase = true) || trimmed.startsWith("android.resource://", ignoreCase = true)</ID>
+    <ID>ComplexCondition:DramaRepositoryMediaDomain.kt$latest != null &amp;&amp; latest == shot &amp;&amp; !isShotLocked(shotId) &amp;&amp; !latest.hasActiveShotWork()</ID>
+    <ID>ComplexCondition:DramaRepositoryScriptDomain.kt$end &lt; 0 || start &lt; 0 || (start &gt; 0 &amp;&amp; notes[start - 1] != '\n')</ID>
+    <ID>ComplexCondition:DramaRepositoryScriptDomain.kt$leftShots.isEmpty() || rightShots.isEmpty() || NovelSourcePassage.verifiedRanges(left, leftShots) == null || NovelSourcePassage.verifiedRanges(right, rightShots) == null</ID>
+    <ID>ComplexCondition:ProjectBackupIo.kt$BoundedInputStream$!sawNonWhitespace &amp;&amp; b != ' '.code &amp;&amp; b != '\t'.code &amp;&amp; b != '\r'.code &amp;&amp; b != '\n'.code</ID>
+    <ID>ComplexCondition:ProjectBackupIo.kt$BoundedInputStream$v != ' '.code &amp;&amp; v != '\t'.code &amp;&amp; v != '\r'.code &amp;&amp; v != '\n'.code</ID>
+    <ID>ComplexCondition:ProjectBackupIo.kt$normalizedName.isBlank() || normalizedName.startsWith("/") || Regex("^[a-zA-Z]:/").containsMatchIn(normalizedName) || normalizedName.split('/').any { it == ".." }</ID>
+    <ID>ComplexCondition:ProjectBackupManager.kt$ProjectBackupManager$(prefix.startsWith("shot_sfx_") || prefix.endsWith("_sfx")) &amp;&amp; !path.contains('/') &amp;&amp; !path.contains('.') &amp;&amp; !path.contains(':')</ID>
+    <ID>ComplexCondition:ProjectModelRoutingStore.kt$ProjectModelRoutingStore.Companion$ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '_' || ch == '-'</ID>
+    <ID>ComplexCondition:PromptPresetStore.kt$PromptPreset$category == PresetCategory.CUSTOM &amp;&amp; lensSpec.trim() == "自定义" &amp;&amp; lightingSpec.isBlank() &amp;&amp; colorGradeSpec.isBlank() &amp;&amp; customCategoryLabel.isBlank()</ID>
+    <ID>ComplexCondition:ShotImageSettings.kt$sameSceneOverlap &amp;&amp; !isRedressing &amp;&amp; prevWardrobe.suppressesBaseWardrobe &amp;&amp; baseWardrobe.ordinal &lt; prevWardrobe.ordinal</ID>
+    <ID>CyclomaticComplexMethod:AgentModelSlotStore.kt$AgentModelSlotStore$private suspend fun executionConfig( secureConfigStore: SecureConfigStore, inheritMatchingKeys: Boolean ): AgentExecutionConfig</ID>
+    <ID>CyclomaticComplexMethod:AgentModelSlotStore.kt$AgentModelSlotStore$suspend fun bootstrapFromLegacyConfig( secureConfigStore: SecureConfigStore, forceOverwrite: Boolean = false ): AgentModelRegistryState</ID>
+    <ID>CyclomaticComplexMethod:AgentModelSlotStore.kt$AgentModelSlotStore$suspend fun syncImageSlotGenerationSettings( maxConcurrency: Int, maxConsecutiveFailures: Int? = null, image: ImageModelConfig? = null )</ID>
+    <ID>CyclomaticComplexMethod:CharacterVariantStore.kt$CharacterVariantStore$fun resolveForShot( projectId: String, characterId: String, episodeNumber: Int, shotId: String? = null ): ResolvedCharacterVariant?</ID>
+    <ID>CyclomaticComplexMethod:ComicStoryboardSync.kt$private fun ComicPanel.replaceText( field: SyncField, text: String, bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD, sfxText: String = "", extraBubbles: List&lt;WebtoonExtraBubble&gt; = emptyList(), bubblePlacement: WebtoonBubblePlacement = WebtoonBubblePlacement.BOTTOM, innerMonologue: String = "", sfxStylePreset: WebtoonSfxStylePreset = WebtoonSfxStylePreset.AUTO, sfxRotationOverride: Float? = null, sfxFontScale: Float = 1.0f, primaryBubbleFontScale: Float = 1.0f, primaryBubbleTailDirection: WebtoonBubbleTailDirection = WebtoonBubbleTailDirection.AUTO ): List&lt;ComicSpeechBubble&gt;</ID>
+    <ID>CyclomaticComplexMethod:ComicStoryboardSync.kt$suspend fun DramaRepository.syncComicShot(expected: ComicChapter, report: ComicShotReport, request: SyncRequest): ComicChapter</ID>
+    <ID>CyclomaticComplexMethod:ContinuityFoldEngine.kt$ContinuityFoldEngine$fun foldProject(input: ContinuityFoldInput): ContinuityFoldResult</ID>
+    <ID>CyclomaticComplexMethod:ContinuityFoldEngine.kt$ContinuityFoldEngine$private fun applyTransitionDecay( state: ActiveContinuityState, transition: SceneTransitionType, costumeProfile: CostumeDecayProfile, sceneChanged: Boolean, presentCharacterIds: Set&lt;String&gt;? ): ActiveContinuityState?</ID>
+    <ID>CyclomaticComplexMethod:ContinuityStateStore.kt$ContinuityStateStore$fun detectContinuityWarnings( projectId: String, episodes: List&lt;EpisodeEntity&gt; ): List&lt;ContinuityWarning&gt;</ID>
+    <ID>CyclomaticComplexMethod:ContinuityStateStore.kt$ContinuityStateStore$fun extractRuleBasedCandidates( projectId: String, episodeIndex: Int, chapterText: String, characterNames: List&lt;String&gt; ): List&lt;ContinuityEntry&gt;</ID>
+    <ID>CyclomaticComplexMethod:ContinuityStateStore.kt$ContinuityStateStore$fun upsertAutoExtractedEntries( projectId: String, episodeIndex: Int, candidates: List&lt;ContinuityEntry&gt; ): Int</ID>
+    <ID>CyclomaticComplexMethod:DialogueProofreader.kt$DialogueProofreader$fun extractEpisodeCarryover( shots: List&lt;StoryboardShot&gt;, characters: List&lt;CharacterAsset&gt;, priorCarryover: EpisodeContinuityCarryover? = null ): EpisodeContinuityCarryover</ID>
+    <ID>CyclomaticComplexMethod:DialogueProofreader.kt$DialogueProofreader$fun proofreadChapter( episode: Episode, shots: List&lt;StoryboardShot&gt;, characters: List&lt;CharacterAsset&gt;, characterProfiles: Map&lt;String, CharacterContinuityProfile&gt;, resolvedByShotIndex: Map&lt;Int, ResolvedShotContinuity&gt;, extraBubblesByShotId: Map&lt;String, List&lt;WebtoonExtraBubble&gt;&gt; = emptyMap(), maxBubbleChars: Int = DEFAULT_MAX_WEBTOON_BUBBLE_CHARS, priorCarryover: EpisodeContinuityCarryover? = null ): List&lt;ProofreadDialogueLine&gt;</ID>
+    <ID>CyclomaticComplexMethod:DialogueProofreader.kt$DialogueProofreader$private fun detectKoreanSpeechLevel(unquotedText: String): String?</ID>
+    <ID>CyclomaticComplexMethod:DramaRepository.kt$DramaRepository.Companion$fun parseDialogueTurns( dialogue: String, characters: List&lt;CharacterAsset&gt;, shotCharacterIds: List&lt;String&gt; ): List&lt;DialogueTurn&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryContinuityV2.kt$suspend fun DramaRepository.applyChapterOpeningContinuityChoice( projectId: String, episodeId: String, choice: ChapterOpeningContinuityChoice ): Result&lt;String&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryDeletionAndAssets.kt$private suspend fun DramaRepository.finishDeletion(task: DeletionCleanup)</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryExportDomain.kt$internal fun DramaRepository.findEpisodeSubtitleFilesImpl(projectId: String, episodeId: String): List&lt;File&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryExportDomain.kt$internal suspend fun DramaRepository.cleanupCompletedEpisodeTempCacheImpl(projectId: String): Result&lt;Long&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryExportDomain.kt$internal suspend fun DramaRepository.cloneRemappedBackupMedia( remapped: RemappedProjectBackup, createdFiles: MutableList&lt;File&gt;, fromJson: Boolean ): CloneAssetsBundle</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryExportDomain.kt$internal suspend fun DramaRepository.exportPortableProjectArchiveImpl( projectId: String, outputZipFile: File, forDuplicate: Boolean = false ): Result&lt;File&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryExportDomain.kt$private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): DramaProject</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryExportDomain.kt$suspend fun DramaRepository.cleanupOrphanedTempFilesImpl(): Result&lt;Long&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryExportDomain.kt$suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result&lt;File&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryExportDomain.kt$suspend fun DramaRepository.restoreImportedSidecar( newProjectId: String, sidecar: SidecarRestorePayload )</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl( shotId: String, count: Int ): Result&lt;Int&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.prepareShotImage( shot: StoryboardShot ): PreparedShotImage</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.repairShotRegionImpl( shotId: String, instruction: String, denoiseStrength: Float? = null, maskLocalPath: String? = null ): Result&lt;StoryboardShot&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryMediaDomain.kt$private suspend fun DramaRepository.buildLedgerContext(strict: Boolean, entries: List&lt;ActualCostLedgerEntry&gt;): LedgerContext</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryMediaDomain.kt$suspend fun &lt;T&gt; DramaRepository.withMediaBudgetReservation( projectId: String, estimatedCostCny: Double, stageLabel: String, beforeReserve: suspend () -&gt; Unit = {}, beforeDispatch: suspend () -&gt; Unit = {}, reserveOnFirstPost: Boolean = false, block: suspend (charge: suspend (ActualCostLedgerEntry) -&gt; Unit) -&gt; T ): T</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryMediaDomain.kt$suspend fun DramaRepository.generateShotKeyframeImpl( shotId: String, expected: StoryboardShot? = null, expectedConfig: ImageModelConfig? = null ): Result&lt;StoryboardShot&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryScriptDomain.kt$fun bibleParts(number: Int, text: String, kind: String): Sequence&lt;BiblePart&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryScriptDomain.kt$internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: String): Result&lt;Pair&lt;Int, Int&gt;&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryScriptDomain.kt$internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String): Result&lt;Episode&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryScriptDomain.kt$internal suspend fun DramaRepository.mergeEpisodeWithNextImpl( episodeId: String, expectedMusic: Pair&lt;String, String&gt;? = null, useNextMusic: Boolean = false, expectedEpisodes: Pair&lt;Episode, Episode&gt;? = null ): Result&lt;Episode&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryScriptDomain.kt$internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl( episodeId: String, snapshotId: String ): Result&lt;List&lt;StoryboardShot&gt;&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryScriptDomain.kt$private fun refreshLocalDigest( notes: String, digest: String, parts: List&lt;BiblePart&gt;, oldExcerpt: String, legacyExcerpt: String = oldExcerpt ): String</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryScriptDomain.kt$private suspend fun DramaRepository.adaptClaimedChapter( episodeId: String, targetShotCount: Int, revisionFeedback: String, onlyIfEmpty: Boolean, expectedProjectId: String?, expectedInput: ChapterAdaptationInput? ): List&lt;StoryboardShot&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryWave10ScriptExtensions.kt$suspend fun DramaRepository.repairEpisodeFidelityDialogues( episodeId: String ): Result&lt;Int&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryWave7Extensions.kt$internal fun DramaRepository.isProtectedComicStorageFile(file: File): Boolean</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryWave7Extensions.kt$internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7( excludedShotId: String? = null, includeComics: Boolean = true, excludedProjectId: String? = null ): Set&lt;String&gt;</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryWave7Extensions.kt$suspend fun DramaRepository.inspectOrphanedStorage( includeCacheDir: Boolean = true ): OrphanedStorageReport</ID>
+    <ID>CyclomaticComplexMethod:ProjectBackupArchiveImport.kt$internal fun ProjectBackupManager.importPortableArchiveZipInternalImpl( zipFile: File, assetsTargetDir: File, maxBinaryEntryBytes: Long = MAX_ZIP_BINARY_ENTRY_BYTES, maxTotalBytes: Long = MAX_ZIP_TOTAL_BYTES ): ImportedProjectBundle</ID>
+    <ID>CyclomaticComplexMethod:ProjectBackupManager.kt$ProjectBackupManager$fun exportPortableArchiveZipInternal( project: DramaProject, characters: List&lt;CharacterAsset&gt;, scenes: List&lt;SceneAsset&gt;, episodes: List&lt;Episode&gt;, shots: List&lt;StoryboardShot&gt;, outputZipFile: File, sidecar: SidecarExportBundle? = null, outputStreamFactory: (File) -&gt; OutputStream = { FileOutputStream(it) } ): File</ID>
+    <ID>CyclomaticComplexMethod:ProjectBackupManager.kt$SidecarExportBundle$fun isEmpty(): Boolean</ID>
+    <ID>CyclomaticComplexMethod:ProjectBackupManager.kt$SidecarRestorePayload$fun isEmpty(): Boolean</ID>
+    <ID>CyclomaticComplexMethod:ProjectBackupRemap.kt$internal fun ProjectBackupManager.mergePromptPresetsJsonImpl(existingJson: String?, importedJson: String?): String?</ID>
+    <ID>CyclomaticComplexMethod:ProjectBackupRemap.kt$internal fun ProjectBackupManager.remapCostLedgerLine( rawLine: String, oldProjectId: String, newProjectId: String, episodeIdMap: Map&lt;String, String&gt;, shotIdMap: Map&lt;String, String&gt; ): String?</ID>
+    <ID>CyclomaticComplexMethod:ProjectBackupRemap.kt$internal fun ProjectBackupManager.rewriteGlossaryForImport( rawGlossaryJson: String, resolveSidecarFile: (String) -&gt; File?, fallbackIntroFile: File?, fallbackOutroFile: File? ): String</ID>
+    <ID>CyclomaticComplexMethod:ProjectSidecarRegistry.kt$ProjectSidecarRegistry$fun auditOrphanedSidecars( baseDir: File, activeProjectIds: Set&lt;String&gt; ): SidecarAuditReport</ID>
+    <ID>CyclomaticComplexMethod:ProjectSidecarRegistry.kt$ProjectSidecarRegistry$fun purgeProjectSidecars( baseDir: File, projectId: String, shotIds: Collection&lt;String&gt; ): SidecarPurgeReport</ID>
+    <ID>CyclomaticComplexMethod:SecureConfigStore.kt$private fun AgentModelSlotStore.resolveShotProfile(imageProfile: AgentModelProfile, fallback: ImageModelConfig): ImageModelConfig</ID>
+    <ID>CyclomaticComplexMethod:ShotImageSettings.kt$fun ShotImageSettings.extractComfyStructuredTags(shotCharacterCount: Int = 1): Pair&lt;List&lt;String&gt;, List&lt;String&gt;&gt;</ID>
+    <ID>CyclomaticComplexMethod:ShotImageSettings.kt$internal suspend fun DramaRepository.autoPopulateShotDirectionSettings( shots: List&lt;StoryboardShot&gt;, projectVisualStyle: String, extraBubblesByShotId: Map&lt;String, List&lt;WebtoonExtraBubble&gt;&gt; = emptyMap(), directionHintsByShotId: Map&lt;String, ShotImageSettings&gt; = emptyMap() )</ID>
+    <ID>CyclomaticComplexMethod:ShotImageSettings.kt$suspend fun DramaRepository.batchApplyShotDirection( episodeId: String, shotIds: Collection&lt;String&gt;, copyFromShotId: String? = null, lightingPreset: WebtoonLightingPreset? = null, aspectRatioOverride: String? = null, chainPreviousKeyframe: Boolean? = null, denoiseStrength: Float? = null, applyWardrobeProgression: Boolean = false, negativePreset: ToptoonNegativePreset? = null, wardrobeProgressionCharacterId: String? = null, microExpression: WebtoonMicroExpression? = null, includeUndressingStages: Boolean = false ): Result&lt;String&gt;</ID>
+    <ID>CyclomaticComplexMethod:ShotImageSettings.kt$suspend fun DramaRepository.readDirectorOverlayForComicPanel( chapter: ComicChapter, panel: com.huangguo.drama.comic.ComicPanel, suppressCompositeDirective: Boolean = false ): Pair&lt;String, String&gt;?</ID>
+    <ID>CyclomaticComplexMethod:WebtoonRelationshipStore.kt$WebtoonRelationshipProposalEngine$fun extractProposals( projectId: String, episodeNumber: Int, existingCards: List&lt;WebtoonRelationshipCard&gt;, chapterEvents: ChapterContinuityEvents?, shots: List&lt;StoryboardShot&gt;, characterNameById: Map&lt;String, String&gt; = emptyMap() ): List&lt;RelationshipUpdateProposal&gt;</ID>
+    <ID>CyclomaticComplexMethod:WebtoonRelationshipStore.kt$suspend fun DramaRepository.autoApplyHighConfidenceProposals( projectId: String, proposals: List&lt;RelationshipUpdateProposal&gt; ): ProjectWebtoonScriptState</ID>
+    <ID>InstanceOfCheckForException:EpisodeSnapshotStore.kt$EpisodeSnapshotStore$e is CancellationException</ID>
+    <ID>InstanceOfCheckForException:EpisodeSnapshotStore.kt$EpisodeSnapshotStore.Companion$e is CancellationException</ID>
+    <ID>InstanceOfCheckForException:SecureConfigStore.kt$SecureConfigStore$error is kotlinx.coroutines.CancellationException</ID>
+    <ID>InstanceOfCheckForException:ShotImageSettings.kt$failure !is kotlinx.coroutines.CancellationException</ID>
+    <ID>InstanceOfCheckForException:ShotReviewNoteStore.kt$ShotReviewNoteStore$e is CancellationException</ID>
+    <ID>InstanceOfCheckForException:ShotReviewNoteStore.kt$ShotReviewNoteStore.Companion$e is CancellationException</ID>
+    <ID>LargeClass:AgentModelSlotStore.kt$AgentModelSlotStore</ID>
+    <ID>LargeClass:ContinuityFoldEngine.kt$ContinuityFoldEngine</ID>
+    <ID>LargeClass:ContinuityStateStore.kt$ContinuityStateStore</ID>
+    <ID>LargeClass:DialogueProofreader.kt$DialogueProofreader</ID>
+    <ID>LargeClass:DramaRepository.kt$DramaRepository</ID>
+    <ID>LargeClass:ProjectBackupManager.kt$ProjectBackupManager</ID>
+    <ID>LargeClass:SecureConfigStore.kt$SecureConfigStore</ID>
+    <ID>LongMethod:AgentModelSlotStore.kt$AgentModelSlotStore$private suspend fun executionConfig( secureConfigStore: SecureConfigStore, inheritMatchingKeys: Boolean ): AgentExecutionConfig</ID>
+    <ID>LongMethod:AgentModelSlotStore.kt$AgentModelSlotStore$suspend fun bootstrapFromLegacyConfig( secureConfigStore: SecureConfigStore, forceOverwrite: Boolean = false ): AgentModelRegistryState</ID>
+    <ID>LongMethod:CharacterVariantStore.kt$CharacterVariantStore$fun resolveForShot( projectId: String, characterId: String, episodeNumber: Int, shotId: String? = null ): ResolvedCharacterVariant?</ID>
+    <ID>LongMethod:ComicStoryboardSync.kt$private fun ComicPanel.replaceText( field: SyncField, text: String, bubbleStyle: WebtoonBubbleStyle = WebtoonBubbleStyle.STANDARD, sfxText: String = "", extraBubbles: List&lt;WebtoonExtraBubble&gt; = emptyList(), bubblePlacement: WebtoonBubblePlacement = WebtoonBubblePlacement.BOTTOM, innerMonologue: String = "", sfxStylePreset: WebtoonSfxStylePreset = WebtoonSfxStylePreset.AUTO, sfxRotationOverride: Float? = null, sfxFontScale: Float = 1.0f, primaryBubbleFontScale: Float = 1.0f, primaryBubbleTailDirection: WebtoonBubbleTailDirection = WebtoonBubbleTailDirection.AUTO ): List&lt;ComicSpeechBubble&gt;</ID>
+    <ID>LongMethod:ContinuityFoldEngine.kt$ContinuityFoldEngine$fun foldProject(input: ContinuityFoldInput): ContinuityFoldResult</ID>
+    <ID>LongMethod:ContinuityFoldEngine.kt$ContinuityFoldEngine$private fun applyTransitionDecay( state: ActiveContinuityState, transition: SceneTransitionType, costumeProfile: CostumeDecayProfile, sceneChanged: Boolean, presentCharacterIds: Set&lt;String&gt;? ): ActiveContinuityState?</ID>
+    <ID>LongMethod:ContinuityStateStore.kt$ContinuityStateStore$fun detectContinuityWarnings( projectId: String, episodes: List&lt;EpisodeEntity&gt; ): List&lt;ContinuityWarning&gt;</ID>
+    <ID>LongMethod:ContinuityStateStore.kt$ContinuityStateStore$fun extractRuleBasedCandidates( projectId: String, episodeIndex: Int, chapterText: String, characterNames: List&lt;String&gt; ): List&lt;ContinuityEntry&gt;</ID>
+    <ID>LongMethod:DiagnosticBundleExporter.kt$DiagnosticBundleExporter$suspend fun exportDiagnosticBundle( context: Context, configStore: SecureConfigStore, taskLogs: List&lt;TaskLogEntry&gt; = emptyList(), outputDir: File = File((context.applicationContext ?: context).filesDir, DIAGNOSTICS_DIR_NAME), ): Result&lt;DiagnosticBundleResult&gt;</ID>
+    <ID>LongMethod:DialogueProofreader.kt$DialogueProofreader$fun extractEpisodeCarryover( shots: List&lt;StoryboardShot&gt;, characters: List&lt;CharacterAsset&gt;, priorCarryover: EpisodeContinuityCarryover? = null ): EpisodeContinuityCarryover</ID>
+    <ID>LongMethod:DialogueProofreader.kt$DialogueProofreader$fun proofreadChapter( episode: Episode, shots: List&lt;StoryboardShot&gt;, characters: List&lt;CharacterAsset&gt;, characterProfiles: Map&lt;String, CharacterContinuityProfile&gt;, resolvedByShotIndex: Map&lt;Int, ResolvedShotContinuity&gt;, extraBubblesByShotId: Map&lt;String, List&lt;WebtoonExtraBubble&gt;&gt; = emptyMap(), maxBubbleChars: Int = DEFAULT_MAX_WEBTOON_BUBBLE_CHARS, priorCarryover: EpisodeContinuityCarryover? = null ): List&lt;ProofreadDialogueLine&gt;</ID>
+    <ID>LongMethod:DialogueProofreader.kt$DialogueProofreader$fun proofreadComicChapter( chapter: com.huangguo.drama.comic.ComicChapter, characters: List&lt;CharacterAsset&gt; = emptyList(), characterProfiles: Map&lt;String, CharacterContinuityProfile&gt; = emptyMap(), priorCarryover: EpisodeContinuityCarryover? = null, maxBubbleChars: Int = DEFAULT_MAX_WEBTOON_BUBBLE_CHARS ): List&lt;ProofreadDialogueLine&gt;</ID>
+    <ID>LongMethod:DramaRepositoryContinuityV2.kt$suspend fun DramaRepository.applyChapterOpeningContinuityChoice( projectId: String, episodeId: String, choice: ChapterOpeningContinuityChoice ): Result&lt;String&gt;</ID>
+    <ID>LongMethod:DramaRepositoryExportDomain.kt$internal suspend fun DramaRepository.exportPortableProjectArchiveImpl( projectId: String, outputZipFile: File, forDuplicate: Boolean = false ): Result&lt;File&gt;</ID>
+    <ID>LongMethod:DramaRepositoryExportDomain.kt$private suspend fun DramaRepository.importPortableProjectLocked(zipFile: File): DramaProject</ID>
+    <ID>LongMethod:DramaRepositoryExportDomain.kt$suspend fun DramaRepository.exportStoryboardHtmlImpl(episodeId: String): Result&lt;File&gt;</ID>
+    <ID>LongMethod:DramaRepositoryExportDomain.kt$suspend fun DramaRepository.restoreImportedSidecar( newProjectId: String, sidecar: SidecarRestorePayload )</ID>
+    <ID>LongMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl( shotId: String, count: Int ): Result&lt;Int&gt;</ID>
+    <ID>LongMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.prepareShotImage( shot: StoryboardShot ): PreparedShotImage</ID>
+    <ID>LongMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.repairShotRegionImpl( shotId: String, instruction: String, denoiseStrength: Float? = null, maskLocalPath: String? = null ): Result&lt;StoryboardShot&gt;</ID>
+    <ID>LongMethod:DramaRepositoryMediaDomain.kt$suspend fun DramaRepository.generateShotKeyframeImpl( shotId: String, expected: StoryboardShot? = null, expectedConfig: ImageModelConfig? = null ): Result&lt;StoryboardShot&gt;</ID>
+    <ID>LongMethod:DramaRepositoryScriptDomain.kt$internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: String): Result&lt;Pair&lt;Int, Int&gt;&gt;</ID>
+    <ID>LongMethod:DramaRepositoryScriptDomain.kt$internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String): Result&lt;Episode&gt;</ID>
+    <ID>LongMethod:DramaRepositoryScriptDomain.kt$internal suspend fun DramaRepository.generateScriptAndStoryboardImpl( projectId: String, premise: String, episodeCount: Int, shotsPerEpisode: Int ): ScriptGenerationOutput</ID>
+    <ID>LongMethod:DramaRepositoryScriptDomain.kt$internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl( projectId: String, novelText: String, targetEpisodeCount: Int, targetShotCount: Int ): Result&lt;List&lt;Episode&gt;&gt;</ID>
+    <ID>LongMethod:DramaRepositoryScriptDomain.kt$internal suspend fun DramaRepository.mergeEpisodeWithNextImpl( episodeId: String, expectedMusic: Pair&lt;String, String&gt;? = null, useNextMusic: Boolean = false, expectedEpisodes: Pair&lt;Episode, Episode&gt;? = null ): Result&lt;Episode&gt;</ID>
+    <ID>LongMethod:DramaRepositoryScriptDomain.kt$internal suspend fun DramaRepository.restoreEpisodeSnapshotImpl( episodeId: String, snapshotId: String ): Result&lt;List&lt;StoryboardShot&gt;&gt;</ID>
+    <ID>LongMethod:DramaRepositoryScriptDomain.kt$private suspend fun DramaRepository.adaptClaimedChapter( episodeId: String, targetShotCount: Int, revisionFeedback: String, onlyIfEmpty: Boolean, expectedProjectId: String?, expectedInput: ChapterAdaptationInput? ): List&lt;StoryboardShot&gt;</ID>
+    <ID>LongMethod:DramaRepositoryScriptDomain.kt$suspend fun runFaithfulBatch( targetEpisodes: List&lt;EpisodeSummaryRow&gt;, alreadyPopulated: List&lt;String&gt;, onProgress: (Int, Int, String) -&gt; Unit, maxConcurrency: Int = 1, adapt: suspend (String) -&gt; Result&lt;List&lt;StoryboardShot&gt;&gt; ): Int</ID>
+    <ID>LongMethod:DramaRepositoryWave10ScriptExtensions.kt$suspend fun DramaRepository.repairEpisodeFidelityDialogues( episodeId: String ): Result&lt;Int&gt;</ID>
+    <ID>LongMethod:DramaRepositoryWave7Extensions.kt$internal suspend fun DramaRepository.collectAllReferencedCanonicalPathsWave7( excludedShotId: String? = null, includeComics: Boolean = true, excludedProjectId: String? = null ): Set&lt;String&gt;</ID>
+    <ID>LongMethod:ProjectBackupArchiveImport.kt$internal fun ProjectBackupManager.importPortableArchiveZipInternalImpl( zipFile: File, assetsTargetDir: File, maxBinaryEntryBytes: Long = MAX_ZIP_BINARY_ENTRY_BYTES, maxTotalBytes: Long = MAX_ZIP_TOTAL_BYTES ): ImportedProjectBundle</ID>
+    <ID>LongMethod:ProjectBackupManager.kt$ProjectBackupManager$fun exportPortableArchiveZipInternal( project: DramaProject, characters: List&lt;CharacterAsset&gt;, scenes: List&lt;SceneAsset&gt;, episodes: List&lt;Episode&gt;, shots: List&lt;StoryboardShot&gt;, outputZipFile: File, sidecar: SidecarExportBundle? = null, outputStreamFactory: (File) -&gt; OutputStream = { FileOutputStream(it) } ): File</ID>
+    <ID>LongMethod:ProjectBackupRemap.kt$private fun ProjectBackupManager.remapJsonElementIds( element: JsonElement, oldProjectId: String, newProjectId: String, characterIdMap: Map&lt;String, String&gt;, episodeIdMap: Map&lt;String, String&gt;, shotIdMap: Map&lt;String, String&gt;, remapMapKeys: Boolean, sceneIdMap: Map&lt;String, String&gt; = emptyMap() ): JsonElement</ID>
+    <ID>LongMethod:ProjectSidecarRegistry.kt$ProjectSidecarRegistry$fun auditOrphanedSidecars( baseDir: File, activeProjectIds: Set&lt;String&gt; ): SidecarAuditReport</ID>
+    <ID>LongMethod:ProjectSidecarRegistry.kt$ProjectSidecarRegistry$fun purgeProjectSidecars( baseDir: File, projectId: String, shotIds: Collection&lt;String&gt; ): SidecarPurgeReport</ID>
+    <ID>LongMethod:SecureConfigStore.kt$SecureConfigStore$private suspend fun importConfigJsonInternal( jsonText: String, allowOverwriteInvalidated: Boolean ): Result&lt;Int&gt;</ID>
+    <ID>LongMethod:ShotImageSettings.kt$fun ShotImageSettings.extractComfyStructuredTags(shotCharacterCount: Int = 1): Pair&lt;List&lt;String&gt;, List&lt;String&gt;&gt;</ID>
+    <ID>LongMethod:ShotImageSettings.kt$internal suspend fun DramaRepository.autoPopulateShotDirectionSettings( shots: List&lt;StoryboardShot&gt;, projectVisualStyle: String, extraBubblesByShotId: Map&lt;String, List&lt;WebtoonExtraBubble&gt;&gt; = emptyMap(), directionHintsByShotId: Map&lt;String, ShotImageSettings&gt; = emptyMap() )</ID>
+    <ID>LongMethod:ShotImageSettings.kt$suspend fun DramaRepository.batchApplyShotDirection( episodeId: String, shotIds: Collection&lt;String&gt;, copyFromShotId: String? = null, lightingPreset: WebtoonLightingPreset? = null, aspectRatioOverride: String? = null, chainPreviousKeyframe: Boolean? = null, denoiseStrength: Float? = null, applyWardrobeProgression: Boolean = false, negativePreset: ToptoonNegativePreset? = null, wardrobeProgressionCharacterId: String? = null, microExpression: WebtoonMicroExpression? = null, includeUndressingStages: Boolean = false ): Result&lt;String&gt;</ID>
+    <ID>LongMethod:ShotImageSettings.kt$suspend fun DramaRepository.readDirectorOverlayForComicPanel( chapter: ComicChapter, panel: com.huangguo.drama.comic.ComicPanel, suppressCompositeDirective: Boolean = false ): Pair&lt;String, String&gt;?</ID>
+    <ID>NestedBlockDepth:ContinuityFoldEngine.kt$ContinuityFoldEngine$fun foldProject(input: ContinuityFoldInput): ContinuityFoldResult</ID>
+    <ID>NestedBlockDepth:DialogueProofreader.kt$DialogueProofreader$fun extractEpisodeCarryover( shots: List&lt;StoryboardShot&gt;, characters: List&lt;CharacterAsset&gt;, priorCarryover: EpisodeContinuityCarryover? = null ): EpisodeContinuityCarryover</ID>
+    <ID>NestedBlockDepth:DialogueProofreader.kt$DialogueProofreader$fun proofreadChapter( episode: Episode, shots: List&lt;StoryboardShot&gt;, characters: List&lt;CharacterAsset&gt;, characterProfiles: Map&lt;String, CharacterContinuityProfile&gt;, resolvedByShotIndex: Map&lt;Int, ResolvedShotContinuity&gt;, extraBubblesByShotId: Map&lt;String, List&lt;WebtoonExtraBubble&gt;&gt; = emptyMap(), maxBubbleChars: Int = DEFAULT_MAX_WEBTOON_BUBBLE_CHARS, priorCarryover: EpisodeContinuityCarryover? = null ): List&lt;ProofreadDialogueLine&gt;</ID>
+    <ID>NestedBlockDepth:DramaRepositoryDeletionAndAssets.kt$private suspend fun DramaRepository.finishDeletion(task: DeletionCleanup)</ID>
+    <ID>NestedBlockDepth:ProjectBackupArchiveImport.kt$internal fun ProjectBackupManager.importPortableArchiveZipInternalImpl( zipFile: File, assetsTargetDir: File, maxBinaryEntryBytes: Long = MAX_ZIP_BINARY_ENTRY_BYTES, maxTotalBytes: Long = MAX_ZIP_TOTAL_BYTES ): ImportedProjectBundle</ID>
+    <ID>SpreadOperator:DialogueProofreader.kt$DialogueProofreader$(*KO_TRAILING_PUNCT_CHARS)</ID>
+    <ID>SpreadOperator:DramaRepositoryScriptDomain.kt$(*history.asReversed().toTypedArray())</ID>
+    <ID>SwallowedException:DramaRepositoryDeletionAndAssets.kt$e: Exception</ID>
+    <ID>SwallowedException:EpisodeSnapshotStore.kt$EpisodeSnapshotStore$e: AtomicMoveNotSupportedException</ID>
+    <ID>SwallowedException:ProductionGuards.kt$e: CorruptedProjectLifecycleException</ID>
+    <ID>SwallowedException:ShotReviewNoteStore.kt$ShotReviewNoteStore$e: AtomicMoveNotSupportedException</ID>
+    <ID>TooGenericExceptionCaught:AgentModelSlotStore.kt$AgentModelSlotStore$err: Throwable</ID>
+    <ID>TooGenericExceptionCaught:AgentModelSlotStore.kt$AgentModelSlotStore$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:CharacterVariantStore.kt$CharacterVariantStore$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ContinuityStateStore.kt$ContinuityStateStore$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ContinuityV2Store.kt$ContinuityV2Store$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:DiagnosticBundleExporter.kt$DiagnosticBundleExporter$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:DramaRepository.kt$DramaRepository$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryAssetDomain.kt$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryDeletionAndAssets.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryDeletionAndAssets.kt$failure: Throwable</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryExportDomain.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryExportDomain.kt$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryGlobalAssets.kt$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryGlobalAssets.kt$variantError: Throwable</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryMediaDomain.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryMediaDomain.kt$err: Throwable</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryMediaDomain.kt$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryScriptDomain.kt$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryScriptDomain.kt$failure: Throwable</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryScriptDomain.kt$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryUtilities.kt$e: Throwable</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryUtilities.kt$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryWave10ScriptExtensions.kt$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryWave7Extensions.kt$e: Throwable</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryWave7Extensions.kt$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:EpisodeSnapshotStore.kt$EpisodeSnapshotStore$cleanupError: Exception</ID>
+    <ID>TooGenericExceptionCaught:EpisodeSnapshotStore.kt$EpisodeSnapshotStore$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:EpisodeSnapshotStore.kt$EpisodeSnapshotStore.Companion$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:GlobalAssetLibraryStore.kt$GlobalAssetLibraryStore$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ProjectBackupArchiveImport.kt$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ProjectBackupIo.kt$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ProjectBackupManager.kt$ProjectBackupManager$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ProjectLifecycleStore.kt$ProjectLifecycleStore$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ProjectModelRoutingStore.kt$ProjectModelRoutingStore$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ProjectSidecarRegistry.kt$ProjectSidecarRegistry$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ProjectSidecarRegistry.kt$ProjectSidecarRegistry$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:PromptPresetStore.kt$PromptPresetStore$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:SecureConfigStore.kt$SecureConfigStore$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:SecureConfigStore.kt$SecureConfigStore$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:ShotImageSettings.kt$failure: Throwable</ID>
+    <ID>TooGenericExceptionCaught:ShotReviewNoteStore.kt$ShotReviewNoteStore$cleanupError: Exception</ID>
+    <ID>TooGenericExceptionCaught:ShotReviewNoteStore.kt$ShotReviewNoteStore$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:ShotReviewNoteStore.kt$ShotReviewNoteStore.Companion$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:WebtoonPoseTemplateStore.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:WebtoonPoseTemplateStore.kt$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:WebtoonRelationshipStore.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:WebtoonRelationshipStore.kt$err: Exception</ID>
+    <ID>TooManyFunctions:AgentModelSlotStore.kt$AgentModelSlotStore</ID>
+    <ID>TooManyFunctions:DramaRepository.kt$DramaRepository</ID>
+    <ID>TooManyFunctions:DramaRepositoryAssetDomain.kt$com.huangguo.drama.data.DramaRepositoryAssetDomain.kt</ID>
+    <ID>TooManyFunctions:DramaRepositoryDeletionAndAssets.kt$com.huangguo.drama.data.DramaRepositoryDeletionAndAssets.kt</ID>
+    <ID>TooManyFunctions:DramaRepositoryExportDomain.kt$com.huangguo.drama.data.DramaRepositoryExportDomain.kt</ID>
+    <ID>TooManyFunctions:DramaRepositoryFacadeDelegates.kt$com.huangguo.drama.data.DramaRepositoryFacadeDelegates.kt</ID>
+    <ID>TooManyFunctions:DramaRepositoryScriptDomain.kt$com.huangguo.drama.data.DramaRepositoryScriptDomain.kt</ID>
+    <ID>TooManyFunctions:DramaRepositoryUtilities.kt$com.huangguo.drama.data.DramaRepositoryUtilities.kt</ID>
+    <ID>TooManyFunctions:ProjectLifecycleStore.kt$ProjectLifecycleStore</ID>
+    <ID>TooManyFunctions:SecureConfigStore.kt$SecureConfigStore</ID>
+    <ID>TooManyFunctions:ShotImageSettings.kt$com.huangguo.drama.data.ShotImageSettings.kt</ID>
+  </CurrentIssues>
+</SmellBaseline>

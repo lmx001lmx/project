@@ -1,0 +1,117 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:DramaRepositoryWave8Extensions.kt$!sfxText.isNullOrBlank() || !extraBubbles.isNullOrEmpty() || !innerMonologue.isNullOrBlank() || proposal != null</ID>
+    <ID>ComplexCondition:NovelAgentClient.kt$NovelAgentClient$!rawX.isFinite() || !rawY.isFinite() || !rawW.isFinite() || !rawH.isFinite()</ID>
+    <ID>ComplexCondition:NovelAgentClient.kt$NovelAgentClient$bounds.outMimeType == "image/png" &amp;&amp; imageFile.length() &lt;= VISION_MAX_BYTES &amp;&amp; workingBitmap.compress(Bitmap.CompressFormat.PNG, 100, baos) &amp;&amp; baos.size() in 1..VISION_MAX_BYTES</ID>
+    <ID>ComplexCondition:NovelAgentClient.kt$NovelAgentClient$prompt == null &amp;&amp; candidates == null &amp;&amp; total == null &amp;&amp; thoughts == null</ID>
+    <ID>ComplexCondition:NovelAgentClient.kt$NovelAgentClient$prompt == null &amp;&amp; completion == null &amp;&amp; total == null &amp;&amp; reasoning == null</ID>
+    <ID>ComplexCondition:NovelAgentComicPanelHandlers.kt$live == null || live.createdAtMs != chapter.createdAtMs || live.contentVersion != chapter.contentVersion || live.artStyle != chapter.artStyle || live.panels.singleOrNull { it.id == panel.id } != panel</ID>
+    <ID>ComplexCondition:NovelAgentComicPanelHandlers.kt$panel.hasReadableImage() &amp;&amp; srcFile != null &amp;&amp; srcFile.isFile &amp;&amp; srcFile.length() &gt; 0L</ID>
+    <ID>ComplexCondition:NovelAgentComicPanelHandlers.kt$regeneratedPanel != null &amp;&amp; regeneratedPanel.revision &gt; currentPanel.revision &amp;&amp; regeneratedPanel.failureReason.isBlank() &amp;&amp; regeneratedPanel.isUsable()</ID>
+    <ID>ComplexCondition:NovelAgentComicPanelHandlers.kt$regeneratedPanel != null &amp;&amp; regeneratedPanel.revision &gt; currentPanel.revision &amp;&amp; regeneratedPanel.needsVisionReview() &amp;&amp; regeneratedPanel.hasReadableImage()</ID>
+    <ID>ComplexCondition:NovelAgentComicPanelHandlers.kt$visionProfile == null &amp;&amp; panel.qualityStatus != ComicQualityStatus.NOT_CHECKED &amp;&amp; panel.qualityStatus != ComicQualityStatus.LOCAL_ONLY &amp;&amp; panel.hasReadableImage()</ID>
+    <ID>ComplexCondition:NovelAgentComicTools.kt$NovelAgentComicToolExecutor$heal &amp;&amp; (!readable || visionSlot != null || panel.qualityStatus == ComicQualityStatus.VISION_FAILED)</ID>
+    <ID>ComplexCondition:NovelAgentComicTools.kt$NovelAgentComicToolExecutor$script == null || (script.first.requiresApiKey &amp;&amp; script.second.isBlank()) || (!script.first.requiresApiKey &amp;&amp; !script.first.baseUrl.startsWith("http", ignoreCase = true))</ID>
+    <ID>ComplexCondition:NovelAgentComicTools.kt$NovelAgentComicToolExecutor$tool == NovelAgentComicTools.TOOL_REGENERATE_COMIC_PANEL || inpaint || (inspect &amp;&amp; ("panel_id" in args || "panel_index" in args))</ID>
+    <ID>ComplexCondition:NovelAgentCore.kt$NovelAgentCore$(expectedSessionId != null &amp;&amp; active.sessionId != expectedSessionId) || (expectedSessionEpoch != null &amp;&amp; currentSessionEpoch != expectedSessionEpoch) || (expectedProjectId != null &amp;&amp; active.projectId != expectedProjectId)</ID>
+    <ID>ComplexCondition:NovelAgentCore.kt$NovelAgentCore$current.isRunning || current.messages.isEmpty() || current.pendingApproval != null || current.messages.any { msg -&gt; msg.toolInvocations.any { it.status == ToolCallStatus.WAITING_APPROVAL } }</ID>
+    <ID>ComplexCondition:NovelAgentCore.kt$NovelAgentCore$expectedSessionId != bootstrapSessionId || placeholder.sessionId != bootstrapSessionId || placeholder.messages.isNotEmpty() || placeholder.isRunning || placeholder.pendingApproval != null</ID>
+    <ID>ComplexCondition:NovelAgentCore.kt$NovelAgentCore$sessionEpoch.value == targetEpoch &amp;&amp; runGeneration.get() == targetGen &amp;&amp; _sessionState.value.sessionId == targetSessionId &amp;&amp; !_sessionState.value.isRunning</ID>
+    <ID>ComplexCondition:NovelAgentTools.kt$!file.isAbsolute || !file.isFile || !file.canRead() || file.length() == 0L</ID>
+    <ID>CyclomaticComplexMethod:AgentQualityInspector.kt$AgentQualityInspector$fun inspectProductionPreflight( registry: AgentModelRegistryState, configuredKeyAliases: Set&lt;String&gt;, project: DramaProject?, characters: List&lt;CharacterAsset&gt;, scenes: List&lt;SceneAsset&gt;, availableStorageMb: Long? = null, budgetIssues: List&lt;InspectionIssue&gt; = emptyList() ): ProductionPreflightReport</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryWave8Extensions.kt$suspend fun DramaRepository.batchArchiveAssembledEpisodes( projectId: String, episodeIds: List&lt;String&gt;, outputDir: File ): Result&lt;BatchArchiveEpisodeReport&gt;</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentClient.kt$NovelAgentClient$private fun buildAnthropicChatPayload( profile: AgentModelProfile, messages: List&lt;AgentLlmMessage&gt;, tools: List&lt;AgentToolSpec&gt; ): JsonObject</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentClient.kt$NovelAgentClient$private fun buildGeminiChatPayload( profile: AgentModelProfile, messages: List&lt;AgentLlmMessage&gt;, tools: List&lt;AgentToolSpec&gt; ): JsonObject</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentClient.kt$NovelAgentClient$private fun downsampleAndEncode(imageFile: File): EncodedVisionImage?</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentClient.kt$NovelAgentClient$private fun readAnthropicSseTurn( stream: java.io.InputStream, call: Call, onTextDelta: (String) -&gt; Unit ): AgentLlmTurnResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentClient.kt$NovelAgentClient$private fun readGeminiSseTurn( stream: java.io.InputStream, call: Call, onTextDelta: (String) -&gt; Unit ): AgentLlmTurnResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentClient.kt$NovelAgentClient$private fun readOpenAiSseTurn( stream: java.io.InputStream, call: Call, onTextDelta: (String) -&gt; Unit ): AgentLlmTurnResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentClient.kt$NovelAgentClient$private suspend fun executeStreamingPostWithRetry( endpoint: String, headers: Map&lt;String, String&gt;, bodyJson: String, timeoutSec: Int, providerKind: AgentProviderKind, onTextDelta: (String) -&gt; Unit, rpmBucketKey: String = "", rpmLimit: Int = 0 ): AgentLlmTurnResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentComicPanelHandlers.kt$internal fun NovelAgentComicToolExecutor.handleEditComicPanelBubbles( args: JsonObject, context: ToolExecutionContext ): AgentToolExecutionResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentComicPanelHandlers.kt$internal suspend fun NovelAgentComicToolExecutor.handleInpaintComicPanel( args: JsonObject, context: ToolExecutionContext, chapter: ComicChapter, visionSlot: Pair&lt;AgentModelProfile, String&gt;? = null, onEdited: (ComicPanel) -&gt; Unit ): AgentToolExecutionResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentComicPanelHandlers.kt$internal suspend fun NovelAgentComicToolExecutor.handleInspectComicQuality( args: JsonObject, context: ToolExecutionContext, expectedChapter: ComicChapter, visionSlot: Pair&lt;AgentModelProfile, String&gt;?, selected: List&lt;ComicPanel&gt; ): AgentToolExecutionResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentComicQueryHandlers.kt$internal suspend fun NovelAgentComicToolExecutor.handleAdaptComicChapter( args: JsonObject, context: ToolExecutionContext, parts: List&lt;ComicEpisodeSplitPart&gt;, resolvedLlm: Pair&lt;AgentModelProfile, String&gt;?, replaced: ComicChapter?, characters: List&lt;CharacterAsset&gt;, scenes: List&lt;SceneAsset&gt;, onFirstSaved: (ComicChapter) -&gt; Unit ): AgentToolExecutionResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentComicStructureHandlers.kt$internal suspend fun NovelAgentComicToolExecutor.handleEditComicStructure( args: JsonObject, context: ToolExecutionContext ): AgentToolExecutionResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentComicStructureHandlers.kt$internal suspend fun NovelAgentComicToolExecutor.handleExportComicChapter( args: JsonObject, context: ToolExecutionContext ): AgentToolExecutionResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentComicStructureHandlers.kt$private suspend fun NovelAgentComicToolExecutor.handleUpdatePanelDirector( projectId: String, chapter: ComicChapter, args: JsonObject, action: String ): AgentToolExecutionResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentComicStructureHandlers.kt$private suspend fun NovelAgentComicToolExecutor.handleUpdateProjectRenderPolicy( projectId: String, chapter: ComicChapter, args: JsonObject, action: String ): AgentToolExecutionResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentComicTools.kt$NovelAgentComicToolExecutor$private suspend fun executePaid( tool: String, args: JsonObject, context: ToolExecutionContext, owner: RepositoryNovelToolExecutor?, live: ComicCallBudget? ): AgentToolExecutionResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentCore.kt$NovelAgentCore$private suspend fun executeAgentLoopLocked( runGen: Long, grant: ApprovalGrant = ApprovalGrant(), resume: AgentToolInvocation? = null ): Boolean</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentCore.kt$NovelAgentCore$private suspend fun processUserMessageQueueLocked(owner: Any)</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentSkillAndCheckTools.kt$NovelAgentSkillAndCheckTools$private suspend fun handleInspectEpisodeQuality( arguments: JsonObject, projectId: String ): ExtendedToolResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentTools.kt$RepositoryNovelToolExecutor$private suspend fun generatePortraits( projectId: String, context: ToolExecutionContext, singleCharacter: Boolean, appearanceFeedback: String, characters: MutableMap&lt;String, CharacterAsset&gt;, scenes: MutableMap&lt;String, SceneAsset&gt;, maxConcurrency: Int, maxConsecutiveFailures: Int ): AgentToolExecutionResult</ID>
+    <ID>CyclomaticComplexMethod:NovelAgentTools.kt$RepositoryNovelToolExecutor$private suspend fun handleInspectVisualConsistency( args: JsonObject, context: ToolExecutionContext ): AgentToolExecutionResult</ID>
+    <ID>InstanceOfCheckForException:NovelAgentClient.kt$NovelAgentClient$ioe !is StreamSizeLimitException</ID>
+    <ID>InstanceOfCheckForException:NovelAgentClient.kt$NovelAgentClient$ioe is AgentTransportExhaustedException</ID>
+    <ID>InstanceOfCheckForException:NovelAgentClient.kt$NovelAgentClient$ioe is StreamSizeLimitException</ID>
+    <ID>InstanceOfCheckForException:NovelAgentCore.kt$NovelAgentCore$ce !is PauseRequestedException</ID>
+    <ID>InstanceOfCheckForException:NovelAgentTools.kt$RepositoryNovelToolExecutor$err is BudgetExceededException</ID>
+    <ID>LargeClass:NovelAgentClient.kt$NovelAgentClient : AgentLlmBackend</ID>
+    <ID>LargeClass:NovelAgentCore.kt$NovelAgentCore</ID>
+    <ID>LargeClass:NovelAgentTools.kt$RepositoryNovelToolExecutor : NovelToolExecutor</ID>
+    <ID>LongMethod:AgentQualityInspector.kt$AgentQualityInspector$fun inspectEpisodeQuality( episode: Episode, shots: List&lt;StoryboardShot&gt;, verifyLocalFiles: Boolean = true, nowMs: Long = System.currentTimeMillis() ): EpisodeQualityReport</ID>
+    <ID>LongMethod:AgentQualityInspector.kt$AgentQualityInspector$fun inspectProductionPreflight( registry: AgentModelRegistryState, configuredKeyAliases: Set&lt;String&gt;, project: DramaProject?, characters: List&lt;CharacterAsset&gt;, scenes: List&lt;SceneAsset&gt;, availableStorageMb: Long? = null, budgetIssues: List&lt;InspectionIssue&gt; = emptyList() ): ProductionPreflightReport</ID>
+    <ID>LongMethod:DramaRepositoryWave8Extensions.kt$suspend fun DramaRepository.batchArchiveAssembledEpisodes( projectId: String, episodeIds: List&lt;String&gt;, outputDir: File ): Result&lt;BatchArchiveEpisodeReport&gt;</ID>
+    <ID>LongMethod:NovelAgentClient.kt$NovelAgentClient$private fun buildAnthropicChatPayload( profile: AgentModelProfile, messages: List&lt;AgentLlmMessage&gt;, tools: List&lt;AgentToolSpec&gt; ): JsonObject</ID>
+    <ID>LongMethod:NovelAgentClient.kt$NovelAgentClient$private fun buildGeminiChatPayload( profile: AgentModelProfile, messages: List&lt;AgentLlmMessage&gt;, tools: List&lt;AgentToolSpec&gt; ): JsonObject</ID>
+    <ID>LongMethod:NovelAgentClient.kt$NovelAgentClient$private fun readAnthropicSseTurn( stream: java.io.InputStream, call: Call, onTextDelta: (String) -&gt; Unit ): AgentLlmTurnResult</ID>
+    <ID>LongMethod:NovelAgentClient.kt$NovelAgentClient$private fun readOpenAiSseTurn( stream: java.io.InputStream, call: Call, onTextDelta: (String) -&gt; Unit ): AgentLlmTurnResult</ID>
+    <ID>LongMethod:NovelAgentClient.kt$NovelAgentClient$private suspend fun executeStreamingPostWithRetry( endpoint: String, headers: Map&lt;String, String&gt;, bodyJson: String, timeoutSec: Int, providerKind: AgentProviderKind, onTextDelta: (String) -&gt; Unit, rpmBucketKey: String = "", rpmLimit: Int = 0 ): AgentLlmTurnResult</ID>
+    <ID>LongMethod:NovelAgentClient.kt$NovelAgentClient$suspend fun probeProviderModels( providerKind: AgentProviderKind, baseUrl: String, apiKey: String ): AgentProviderProbeResult</ID>
+    <ID>LongMethod:NovelAgentComicPanelHandlers.kt$internal fun NovelAgentComicToolExecutor.handleEditComicPanelBubbles( args: JsonObject, context: ToolExecutionContext ): AgentToolExecutionResult</ID>
+    <ID>LongMethod:NovelAgentComicPanelHandlers.kt$internal suspend fun NovelAgentComicToolExecutor.handleInpaintComicPanel( args: JsonObject, context: ToolExecutionContext, chapter: ComicChapter, visionSlot: Pair&lt;AgentModelProfile, String&gt;? = null, onEdited: (ComicPanel) -&gt; Unit ): AgentToolExecutionResult</ID>
+    <ID>LongMethod:NovelAgentComicPanelHandlers.kt$internal suspend fun NovelAgentComicToolExecutor.handleInspectComicQuality( args: JsonObject, context: ToolExecutionContext, expectedChapter: ComicChapter, visionSlot: Pair&lt;AgentModelProfile, String&gt;?, selected: List&lt;ComicPanel&gt; ): AgentToolExecutionResult</ID>
+    <ID>LongMethod:NovelAgentComicQueryHandlers.kt$internal fun NovelAgentComicToolExecutor.handleGetComicChapter( args: JsonObject, context: ToolExecutionContext ): AgentToolExecutionResult</ID>
+    <ID>LongMethod:NovelAgentComicQueryHandlers.kt$internal suspend fun NovelAgentComicToolExecutor.handleAdaptComicChapter( args: JsonObject, context: ToolExecutionContext, parts: List&lt;ComicEpisodeSplitPart&gt;, resolvedLlm: Pair&lt;AgentModelProfile, String&gt;?, replaced: ComicChapter?, characters: List&lt;CharacterAsset&gt;, scenes: List&lt;SceneAsset&gt;, onFirstSaved: (ComicChapter) -&gt; Unit ): AgentToolExecutionResult</ID>
+    <ID>LongMethod:NovelAgentComicQueryHandlers.kt$internal suspend fun NovelAgentComicToolExecutor.handleRenderComicPanels( args: JsonObject, context: ToolExecutionContext, chapter: ComicChapter, visionSlot: Pair&lt;AgentModelProfile, String&gt;?, selected: List&lt;ComicPanel&gt;, candidateCount: Int? ): AgentToolExecutionResult</ID>
+    <ID>LongMethod:NovelAgentComicStructureHandlers.kt$internal suspend fun NovelAgentComicToolExecutor.handleEditComicStructure( args: JsonObject, context: ToolExecutionContext ): AgentToolExecutionResult</ID>
+    <ID>LongMethod:NovelAgentComicStructureHandlers.kt$internal suspend fun NovelAgentComicToolExecutor.handleExportComicChapter( args: JsonObject, context: ToolExecutionContext ): AgentToolExecutionResult</ID>
+    <ID>LongMethod:NovelAgentComicStructureHandlers.kt$private suspend fun NovelAgentComicToolExecutor.handleUpdatePanelDirector( projectId: String, chapter: ComicChapter, args: JsonObject, action: String ): AgentToolExecutionResult</ID>
+    <ID>LongMethod:NovelAgentComicTools.kt$NovelAgentComicToolExecutor$private suspend fun executePaid( tool: String, args: JsonObject, context: ToolExecutionContext, owner: RepositoryNovelToolExecutor?, live: ComicCallBudget? ): AgentToolExecutionResult</ID>
+    <ID>LongMethod:NovelAgentCore.kt$NovelAgentCore$private suspend fun executeAgentLoopLocked( runGen: Long, grant: ApprovalGrant = ApprovalGrant(), resume: AgentToolInvocation? = null ): Boolean</ID>
+    <ID>LongMethod:NovelAgentCore.kt$NovelAgentCore$private suspend fun processUserMessageQueueLocked(owner: Any)</ID>
+    <ID>LongMethod:NovelAgentTools.kt$RepositoryNovelToolExecutor$private suspend fun generatePortraits( projectId: String, context: ToolExecutionContext, singleCharacter: Boolean, appearanceFeedback: String, characters: MutableMap&lt;String, CharacterAsset&gt;, scenes: MutableMap&lt;String, SceneAsset&gt;, maxConcurrency: Int, maxConsecutiveFailures: Int ): AgentToolExecutionResult</ID>
+    <ID>LongMethod:NovelAgentTools.kt$RepositoryNovelToolExecutor$private suspend fun generateShotAssets( episode: Episode, shots: List&lt;StoryboardShot&gt;, context: ToolExecutionContext, maxConcurrency: Int, maxConsecutiveFailures: Int ): AgentToolExecutionResult</ID>
+    <ID>LongMethod:NovelAgentTools.kt$RepositoryNovelToolExecutor$private suspend fun handleGetProjectStatus( args: JsonObject, context: ToolExecutionContext ): AgentToolExecutionResult</ID>
+    <ID>LongParameterList:NovelAgentComicQueryHandlers.kt$( args: JsonObject, context: ToolExecutionContext, parts: List&lt;ComicEpisodeSplitPart&gt;, resolvedLlm: Pair&lt;AgentModelProfile, String&gt;?, replaced: ComicChapter?, characters: List&lt;CharacterAsset&gt;, scenes: List&lt;SceneAsset&gt;, onFirstSaved: (ComicChapter) -&gt; Unit )</ID>
+    <ID>LongParameterList:NovelAgentTools.kt$RepositoryNovelToolExecutor$( projectId: String, context: ToolExecutionContext, singleCharacter: Boolean, appearanceFeedback: String, characters: MutableMap&lt;String, CharacterAsset&gt;, scenes: MutableMap&lt;String, SceneAsset&gt;, maxConcurrency: Int, maxConsecutiveFailures: Int )</ID>
+    <ID>NestedBlockDepth:NovelAgentClient.kt$NovelAgentClient$private fun buildAnthropicChatPayload( profile: AgentModelProfile, messages: List&lt;AgentLlmMessage&gt;, tools: List&lt;AgentToolSpec&gt; ): JsonObject</ID>
+    <ID>NestedBlockDepth:NovelAgentClient.kt$NovelAgentClient$private fun buildGeminiChatPayload( profile: AgentModelProfile, messages: List&lt;AgentLlmMessage&gt;, tools: List&lt;AgentToolSpec&gt; ): JsonObject</ID>
+    <ID>NestedBlockDepth:NovelAgentClient.kt$NovelAgentClient$private fun readAnthropicSseTurn( stream: java.io.InputStream, call: Call, onTextDelta: (String) -&gt; Unit ): AgentLlmTurnResult</ID>
+    <ID>NestedBlockDepth:NovelAgentClient.kt$NovelAgentClient$private fun readGeminiSseTurn( stream: java.io.InputStream, call: Call, onTextDelta: (String) -&gt; Unit ): AgentLlmTurnResult</ID>
+    <ID>NestedBlockDepth:NovelAgentComicPanelHandlers.kt$internal suspend fun NovelAgentComicToolExecutor.handleInpaintComicPanel( args: JsonObject, context: ToolExecutionContext, chapter: ComicChapter, visionSlot: Pair&lt;AgentModelProfile, String&gt;? = null, onEdited: (ComicPanel) -&gt; Unit ): AgentToolExecutionResult</ID>
+    <ID>NestedBlockDepth:NovelAgentComicPanelHandlers.kt$internal suspend fun NovelAgentComicToolExecutor.handleInspectComicQuality( args: JsonObject, context: ToolExecutionContext, expectedChapter: ComicChapter, visionSlot: Pair&lt;AgentModelProfile, String&gt;?, selected: List&lt;ComicPanel&gt; ): AgentToolExecutionResult</ID>
+    <ID>NestedBlockDepth:NovelAgentComicStructureHandlers.kt$private suspend fun NovelAgentComicToolExecutor.handleUpdatePanelDirector( projectId: String, chapter: ComicChapter, args: JsonObject, action: String ): AgentToolExecutionResult</ID>
+    <ID>SpreadOperator:NovelAgentClient.kt$NovelAgentClient$( extractApiErrorMessage(outcome.body).ifBlank { outcome.body }, *credentials )</ID>
+    <ID>SpreadOperator:NovelAgentClient.kt$NovelAgentClient$( extractApiErrorMessage(response.body).ifBlank { response.body }, *credentials )</ID>
+    <ID>SpreadOperator:NovelAgentClient.kt$NovelAgentClient$(e.message ?: e::class.java.simpleName, *credentials)</ID>
+    <ID>SpreadOperator:NovelAgentClient.kt$NovelAgentClient$(ioe.modelFailure().message.orEmpty(), *credentials)</ID>
+    <ID>SpreadOperator:NovelAgentComicQueryHandlers.kt$(*parts.map { part -&gt; val legacy = if (targetCount &gt; 0) part else part.copy( estimatedPanels = ComicScriptAdapter.legacyDraftPanelEstimate(part.text)) comicRequestDigest(Json.encodeToString(legacy)) }.toTypedArray())</ID>
+    <ID>SpreadOperator:NovelAgentComicQueryHandlers.kt$(context.sessionId, projectId, sourceDigest, artStyle.name, format.name, readingDirection.name, aspect.name, targetCount.toString(), Json.encodeToString(selected), seed?.toString(), enableQualityGate.toString(), model.providerKind.name, model.baseUrl, model.modelName, model.temperature.toString(), model.maxTokens.toString(), model.thinkingEnabled.toString(), model.thinkingEffort.name, *prompt.map { it.content }.toTypedArray())</ID>
+    <ID>SpreadOperator:NovelAgentTools.kt$(*Json.encodeToString(listOf(projectId, Json.encodeToString(sortedCharacters), Json.encodeToString(sortedScenes), Json.encodeToString(versions))).toByteArray())</ID>
+    <ID>SwallowedException:NovelAgentClient.kt$NovelAgentClient$err: Exception</ID>
+    <ID>SwallowedException:NovelAgentClient.kt$NovelAgentClient$error: IOException</ID>
+    <ID>SwallowedException:NovelAgentClient.kt$NovelAgentClient$ioe: IOException</ID>
+    <ID>ThrowingExceptionFromFinally:NovelAgentTools.kt$RepositoryNovelToolExecutor$throw failure</ID>
+    <ID>TooGenericExceptionCaught:AgentBudgetPreflight.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryWave8Extensions.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:DramaRepositoryWave8Extensions.kt$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentClient.kt$NovelAgentClient$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentClient.kt$NovelAgentClient$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentClient.kt$NovelAgentClient$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentClient.kt$NovelAgentClient$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentClient.kt$NovelAgentClient.&lt;no name provided&gt;$err: Throwable</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentComicPanelHandlers.kt$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentComicToolSupport.kt$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentComicTools.kt$NovelAgentComicToolExecutor$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentCore.kt$NovelAgentCore$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentCore.kt$NovelAgentCore$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentSkillAndCheckTools.kt$NovelAgentSkillAndCheckTools$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentSkillAndCheckTools.kt$RepositoryShotMediaRegenerator$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentTools.kt$RepositoryNovelToolExecutor$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:NovelAgentTools.kt$RepositoryNovelToolExecutor$failure: Exception</ID>
+    <ID>TooManyFunctions:NovelAgentCore.kt$NovelAgentCore</ID>
+  </CurrentIssues>
+</SmellBaseline>

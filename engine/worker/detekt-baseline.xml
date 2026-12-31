@@ -1,0 +1,47 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:BatchGenerationScheduler.kt$BackgroundJobSpec.Companion$ids.isEmpty() &amp;&amp; (TAG_EXPLICIT_SCOPE in tags || tags.any { it.startsWith(TAG_PREFIX_EPISODES_MANIFEST) || it.startsWith(TAG_PREFIX_EPISODES) })</ID>
+    <ID>ComplexCondition:BatchGenerationScheduler.kt$BackgroundJobSpec.Companion$legacyLedger.isNotEmpty() &amp;&amp; (resolvedMode != BatchGenerationWorker.MODE_BATCH_COMIC || value(TAG_PREFIX_BATCH) != null || normalizeComicBatchId(legacyLedger) != legacyLedger)</ID>
+    <ID>ComplexCondition:BatchGenerationWorker.kt$BatchGenerationWorker$!pendingComicResume &amp;&amp; existingCheckpoint != null &amp;&amp; !existingCheckpoint.paused &amp;&amp; existingCheckpoint.requestId.isNotEmpty() &amp;&amp; existingCheckpoint.requestId != id.toString()</ID>
+    <ID>ComplexCondition:BatchGenerationWorker.kt$BatchGenerationWorker$(queuedId != null &amp;&amp; queuedId != normalizeComicBatchId(rawMeta.batchId)) || (owner != null &amp;&amp; (owner.projectId != projectId || owner.mode != MODE_BATCH_COMIC || File(owner.comicManifestPath).canonicalFile != canonicalManifest || (owner.batchId.isNotBlank() &amp;&amp; owner.batchId != rawMeta.batchId)))</ID>
+    <ID>ComplexCondition:BatchGenerationWorker.kt$BatchGenerationWorker$mode == MODE_BATCH_ADAPT_CHAPTERS &amp;&amp; available.isEmpty() &amp;&amp; targetEpisodeIds.isEmpty() &amp;&amp; existingCheckpoint == null &amp;&amp; repository.dao.getProject(rawProjectId) != null</ID>
+    <ID>ComplexCondition:BatchGenerationWorker.kt$BatchGenerationWorker$result != null &amp;&amp; (isWorkSuccess(result) || isWorkFailure(result) || store.load(name)?.lastStage != STAGE_TIMEOUT_CHECKPOINT)</ID>
+    <ID>ComplexCondition:BatchGenerationWorker.kt$BatchGenerationWorker.Companion$projectId.isBlank() || (checkpoint != null &amp;&amp; (checkpoint.projectId != projectId || checkpoint.mode != mode))</ID>
+    <ID>ComplexCondition:BatchGenerationWorker.kt$BatchGenerationWorker.Companion$requested.isEmpty() || ids.size != requested.size || requested.any { it.isBlank() } || !available.toHashSet().containsAll(ids) || (saved.isNotEmpty() &amp;&amp; saved != requested) || (checkpoint != null &amp;&amp; (!ids.containsAll(checkpoint.completedEpisodeIds) || !ids.containsAll(checkpoint.failedEpisodeMessages.keys)))</ID>
+    <ID>ComplexCondition:WorkerCheckpointStore.kt$WorkerCheckpointStore$cp.mode != spec.mode || cp.projectId != meta.projectId || File(cp.comicManifestPath).canonicalFile != file.canonicalFile || (cp.batchId.isNotBlank() &amp;&amp; normalizeComicBatchId(cp.batchId) != id)</ID>
+    <ID>ComplexCondition:WorkerCheckpointStore.kt$WorkerCheckpointStore$current == null &amp;&amp; (version &gt;= 0 || checkpointFile(name).exists() || spec == null)</ID>
+    <ID>CyclomaticComplexMethod:BatchAdaptChapterRunner.kt$BatchAdaptChapterRunner$suspend fun executeBatchAdaptChaptersWork( projectId: String?, episodeIds: List&lt;String&gt; = emptyList(), runAttemptCount: Int, startedAtMs: Long = System.currentTimeMillis(), nowProvider: () -&gt; Long = { System.currentTimeMillis() }, safeTimeoutMs: Long = SAFE_TIMEOUT_MS, checkpointStore: WorkerCheckpointStore? = null, workName: String = "", targetShotCount: Int = 8, maxConcurrency: Int = 1, validateCompletion: (suspend (String) -&gt; Boolean)? = null, loadAdapted: (suspend () -&gt; Set&lt;String&gt;)? = null, onProgress: suspend (Data) -&gt; Unit = {}, adapter: suspend ( projectId: String, episodeIds: List&lt;String&gt;, reportStep: (Int, Int, String) -&gt; Unit ) -&gt; kotlin.Result&lt;Int&gt; ): Result</ID>
+    <ID>CyclomaticComplexMethod:BatchGenerationScheduler.kt$BackgroundJobSpec.Companion$fun fromTags(tags: Collection&lt;String&gt;): BackgroundJobSpec?</ID>
+    <ID>CyclomaticComplexMethod:BatchGenerationScheduler.kt$BatchGenerationScheduler$private suspend fun enqueueAndAwait( context: Context, spec: BackgroundJobSpec, policy: BackgroundWorkPolicy, ignorePowerLimits: Boolean, existingWorkPolicy: ExistingWorkPolicy, resumeFrom: WorkerCheckpoint? = null, preferFallbackModel: Boolean = false ): String</ID>
+    <ID>CyclomaticComplexMethod:BatchGenerationWorker.kt$BatchGenerationWorker$private suspend fun executeBatchComicWork( app: EngineWorkerHost, repository: DramaRepository, projectId: String, manifestFile: File, startedAtMs: Long, checkpointStore: WorkerCheckpointStore, workName: String, onProgress: suspend (Data) -&gt; Unit ): Result</ID>
+    <ID>CyclomaticComplexMethod:BatchGenerationWorker.kt$BatchGenerationWorker$private suspend fun runGeneration(): Result</ID>
+    <ID>CyclomaticComplexMethod:BatchGenerationWorker.kt$BatchGenerationWorker$private suspend fun runWithTimeBudget(): Result</ID>
+    <ID>InstanceOfCheckForException:BatchAdaptChapterRunner.kt$BatchAdaptChapterRunner$err is BudgetExceededException</ID>
+    <ID>InstanceOfCheckForException:BatchGenerationWorker.kt$BatchGenerationWorker$err is BudgetExceededException</ID>
+    <ID>InstanceOfCheckForException:BatchGenerationWorker.kt$BatchGenerationWorker$err is CancellationException</ID>
+    <ID>InstanceOfCheckForException:BatchGenerationWorker.kt$BatchGenerationWorker$err is ComicCheckpointException</ID>
+    <ID>InstanceOfCheckForException:BatchGenerationWorker.kt$BatchGenerationWorker$stop !is BudgetExceededException</ID>
+    <ID>InstanceOfCheckForException:BatchGenerationWorker.kt$BatchGenerationWorker$stop !is ComicCheckpointException</ID>
+    <ID>InstanceOfCheckForException:BatchGenerationWorker.kt$BatchGenerationWorker$stop is ComicCheckpointException</ID>
+    <ID>LargeClass:BatchAdaptChapterRunner.kt$BatchAdaptChapterRunner</ID>
+    <ID>LargeClass:BatchGenerationWorker.kt$BatchGenerationWorker : CoroutineWorker</ID>
+    <ID>LongMethod:BatchAdaptChapterRunner.kt$BatchAdaptChapterRunner$suspend fun executeBatchAdaptChaptersWork( projectId: String?, episodeIds: List&lt;String&gt; = emptyList(), runAttemptCount: Int, startedAtMs: Long = System.currentTimeMillis(), nowProvider: () -&gt; Long = { System.currentTimeMillis() }, safeTimeoutMs: Long = SAFE_TIMEOUT_MS, checkpointStore: WorkerCheckpointStore? = null, workName: String = "", targetShotCount: Int = 8, maxConcurrency: Int = 1, validateCompletion: (suspend (String) -&gt; Boolean)? = null, loadAdapted: (suspend () -&gt; Set&lt;String&gt;)? = null, onProgress: suspend (Data) -&gt; Unit = {}, adapter: suspend ( projectId: String, episodeIds: List&lt;String&gt;, reportStep: (Int, Int, String) -&gt; Unit ) -&gt; kotlin.Result&lt;Int&gt; ): Result</ID>
+    <ID>LongMethod:BatchGenerationWorker.kt$BatchGenerationWorker$private suspend fun executeBatchComicWork( app: EngineWorkerHost, repository: DramaRepository, projectId: String, manifestFile: File, startedAtMs: Long, checkpointStore: WorkerCheckpointStore, workName: String, onProgress: suspend (Data) -&gt; Unit ): Result</ID>
+    <ID>LongMethod:BatchGenerationWorker.kt$BatchGenerationWorker$private suspend fun runGeneration(): Result</ID>
+    <ID>LongParameterList:BatchGenerationWorker.kt$BatchGenerationWorker$( app: EngineWorkerHost, repository: DramaRepository, projectId: String, manifestFile: File, startedAtMs: Long, checkpointStore: WorkerCheckpointStore, workName: String, onProgress: suspend (Data) -&gt; Unit )</ID>
+    <ID>LongParameterList:WorkerCheckpointStore.kt$WorkerCheckpointStore$( file: File, meta: ComicBatchJobMetadata, name: String, version: Long, cap: Double, recorded: Double, queuedRoutes: String, liveRoutes: String, legacyRoutes: String, loadChapter: ((String) -&gt; ComicChapter?)? = null )</ID>
+    <ID>TooGenericExceptionCaught:BatchAdaptChapterRunner.kt$BatchAdaptChapterRunner$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:BatchAdaptChapterRunner.kt$BatchAdaptChapterRunner$err: Error</ID>
+    <ID>TooGenericExceptionCaught:BatchAdaptChapterRunner.kt$BatchAdaptChapterRunner$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:BatchAdaptChapterRunner.kt$BatchAdaptChapterRunner$err: Throwable</ID>
+    <ID>TooGenericExceptionCaught:BatchGenerationScheduler.kt$BatchGenerationScheduler$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:BatchGenerationWorker.kt$BatchGenerationWorker$err: Exception</ID>
+    <ID>TooGenericExceptionCaught:BatchGenerationWorker.kt$BatchGenerationWorker$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:BatchGenerationWorker.kt$BatchGenerationWorker$retryErr: Exception</ID>
+    <ID>TooGenericExceptionCaught:WorkerCheckpointStore.kt$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:WorkerCheckpointStore.kt$moveErr: Exception</ID>
+    <ID>TooManyFunctions:BatchGenerationWorker.kt$BatchGenerationWorker$Companion</ID>
+  </CurrentIssues>
+</SmellBaseline>
