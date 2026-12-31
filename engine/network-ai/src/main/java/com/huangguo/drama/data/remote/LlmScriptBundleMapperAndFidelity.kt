@@ -884,11 +884,9 @@ internal fun LlmScriptGenerator.sanitizeFidelityPatchesImpl(
         val action = patch.action.trim().uppercase()
         if (action != "UPDATE_SHOT" && action != "INSERT_AFTER") return@mapNotNull null
         val resolvedEpisodeId = patch.episodeId?.trim()?.takeIf { it.isNotEmpty() } ?: episodeId
-        if (patch.targetShotId !in validShotIds ||
-            (action == "UPDATE_SHOT" && patch.targetShotId in lockedShotIds) ||
-            resolvedEpisodeId != episodeId ||
-            patch.narration.isNotBlank()
-        ) return@mapNotNull null
+        val hasInvalidTarget = patch.targetShotId !in validShotIds || resolvedEpisodeId != episodeId
+        val isLockedUpdate = action == "UPDATE_SHOT" && patch.targetShotId in lockedShotIds
+        if (hasInvalidTarget || isLockedUpdate || patch.narration.isNotBlank()) return@mapNotNull null
         val sanitizedCharIds = patch.characterIds.filter { it in validCharIds }
         val line = patch.dialogue.trim()
         val candidate = if (patch.sourceStart != null) {

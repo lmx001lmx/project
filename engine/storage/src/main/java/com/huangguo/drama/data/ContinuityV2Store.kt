@@ -337,7 +337,7 @@ class ContinuityV2Store(private val baseDir: File) {
         }
         val raw = try {
             file.readText(Charsets.UTF_8)
-        } catch (err: Exception) {
+        } catch (err: java.io.IOException) {
             if (cached != null) return cached.snapshot
             if (failOnIoError) throw err
             return ContinuityV2ProjectSnapshot(projectId = fallbackProjectId)

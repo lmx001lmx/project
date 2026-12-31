@@ -334,7 +334,7 @@ class PromptPresetStore(private val baseDir: File) {
             presetJson.decodeFromString(presetListSerializer, trimmed)
                 .filter { it.id.isNotBlank() && it.id !in BUILT_IN_PRESET_IDS && it.name.isNotBlank() }
                 .map { it.copy(isBuiltIn = false) }
-        } catch (err: Exception) {
+        } catch (err: IllegalArgumentException) {
             quarantineCorruptPresetsLocked()
             if (failOnError) {
                 throw IllegalStateException("提示词预设文件已损坏，已备份原文件并中止覆盖写入", err)

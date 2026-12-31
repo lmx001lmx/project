@@ -283,14 +283,17 @@ suspend fun DramaRepository.saveShotAsWebtoonPoseTemplate(
             preferredPreprocessor = preferredPreprocessor
         )
         val manifest = poseTemplateManifestFile(shot.projectId)
+        var committed = false
         try {
             ProjectSidecarRegistry.withCanonicalPathLock(manifest) {
                 val existing = readPoseTemplateListUnlocked(manifest)
                 writePoseTemplateList(manifest, listOf(entry) + existing)
             }
-        } catch (t: Throwable) {
-            runCatching { copiedFile.delete() }
-            throw t
+            committed = true
+        } finally {
+            if (!committed) {
+                runCatching { copiedFile.delete() }
+            }
         }
         entry
     }

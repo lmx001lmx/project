@@ -68,13 +68,24 @@ class WebtoonCloudAndPipelineUpgradesTest {
         val raw = "两人近距壁咚对峙，全裸紧抱。$longBible。no text, no speech bubbles, no watermark"
         val compacted = compactPromptForNaturalLanguageCloud(
             prompt = raw,
-            modelName = "agnes-image-2.5-flash",
+            modelName = "gpt-image-2.6-sunburst",
             maxChars = 420,
             safetyTier = WebtoonCloudSafetyTier.CLASSIC_IMPLIED
         )
         assertTrue(compacted.length < raw.length)
         assertFalse(compacted.contains("全裸"))
         assertTrue(compacted.contains("no text"))
+
+        // Option B: Agnes intentionally bypasses cloudSafetyTier softening while still trimming Story Bible
+        val agnesCompacted = compactPromptForNaturalLanguageCloud(
+            prompt = raw,
+            modelName = "agnes-image-2.5-flash",
+            maxChars = 420,
+            safetyTier = WebtoonCloudSafetyTier.CLASSIC_IMPLIED
+        )
+        assertTrue(agnesCompacted.length < raw.length)
+        assertTrue(agnesCompacted.contains("全裸"))
+        assertTrue(agnesCompacted.contains("no text"))
     }
 
     @Test

@@ -967,7 +967,7 @@ class ContinuityStateStore(private val baseDir: File) {
         }
         val raw = try {
             file.readText(Charsets.UTF_8)
-        } catch (err: Exception) {
+        } catch (err: java.io.IOException) {
             if (cached != null) return cached.entries
             if (failOnIoError) throw err
             return emptyList()

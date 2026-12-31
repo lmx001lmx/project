@@ -681,7 +681,8 @@ object ComicExporter {
     ): File {
         if (imageFiles.isEmpty()) throw IOException("没有可导出的有效漫画图片")
         val validFiles = imageFiles.map { file ->
-            if (!file.isFile || !file.canRead() || file.length() <= 0L || !isDecodableImage(file)) {
+            val unreadable = !file.isFile || !file.canRead() || file.length() <= 0L
+            if (unreadable || !isDecodableImage(file)) {
                 throw IOException("离线导出中止：图片缺失、不可读或已损坏（${file.name}）")
             }
             file

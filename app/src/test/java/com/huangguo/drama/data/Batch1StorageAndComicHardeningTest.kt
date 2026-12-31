@@ -226,6 +226,7 @@ class Batch1StorageAndComicHardeningTest {
         )
         val expectedFilmPlans = """[{"id":"plan_1","title":"成片时间线"}]"""
         val bible = ComicBibleState(
+            projectId = project.id,
             characters = listOf(
                 ComicCharacterBibleEntry(
                     characterName = "苏晚",

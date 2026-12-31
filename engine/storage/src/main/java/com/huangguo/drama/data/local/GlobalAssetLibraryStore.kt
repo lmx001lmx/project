@@ -357,7 +357,7 @@ class GlobalAssetLibraryStore(private val rootDir: File) {
         } catch (io: java.io.IOException) {
             if (failOnIoError) throw io
             GlobalAssetLibraryIndex()
-        } catch (err: Exception) {
+        } catch (err: IllegalArgumentException) {
             backupCorruptIndexLocked()
             if (failOnIoError) {
                 throw IllegalStateException("全局资产库索引损坏，已备份原文件并中止覆盖写入", err)

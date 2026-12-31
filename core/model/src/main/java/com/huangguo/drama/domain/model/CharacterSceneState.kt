@@ -118,7 +118,12 @@ data class CharacterSceneState(
                 }
                 val intentSlot = intent.screenSlot.trim().uppercase()
                 val actualSlot = actual.screenSlot.trim().uppercase()
-                if ((intentSlot == "LEFT" && actualSlot == "RIGHT") || (intentSlot == "RIGHT" && actualSlot == "LEFT")) {
+                val isEdgeSwap = when (intentSlot) {
+                    "LEFT" -> actualSlot == "RIGHT"
+                    "RIGHT" -> actualSlot == "LEFT"
+                    else -> false
+                }
+                if (isEdgeSwap) {
                     mismatches += "$name:$MISMATCH_SLOT_FLIPPED"
                 }
             }
