@@ -65,19 +65,6 @@ import java.util.Locale
 import kotlin.coroutines.coroutineContext
 import kotlin.random.Random
 
-data class GeneratedKeyframeResult(
-    val localFile: File,
-    val remoteUrl: String = "",
-    val usedRemote: Boolean = false,
-    val editMode: String = "",
-    val maskApplied: Boolean = false,
-    val outsideMaskPreserved: Boolean = false,
-    val compositeApplied: Boolean = false,
-    val fullFrameRefinement: Boolean = false,
-    val editNotice: String = ""
-)
-
-typealias ImageGenerationResult = GeneratedKeyframeResult
 
 import com.huangguo.drama.data.remote.ImageGenerationService.Companion.DEFAULT_IMAGE_SIZE
 import com.huangguo.drama.data.remote.ImageGenerationService.Companion.LEGACY_PORTRAIT_IMAGE_SIZE
@@ -737,7 +724,7 @@ private fun isValidDecodableImage(file: File): Boolean {
     return runCatching { com.huangguo.drama.comic.ComicExporter.isDecodableImage(file) }.getOrDefault(false)
 }
 
-private fun convertImageToFormat(input: File, output: File, ext: String): Boolean {
+private fun ImageGenerationService.convertImageToFormat(input: File, output: File, ext: String): Boolean {
     if (ext == "png") {
         return runCatching { ComicRegionMaskCompositor.convertToPng(input, output) }.getOrDefault(false)
     }

@@ -65,19 +65,6 @@ import java.util.Locale
 import kotlin.coroutines.coroutineContext
 import kotlin.random.Random
 
-data class GeneratedKeyframeResult(
-    val localFile: File,
-    val remoteUrl: String = "",
-    val usedRemote: Boolean = false,
-    val editMode: String = "",
-    val maskApplied: Boolean = false,
-    val outsideMaskPreserved: Boolean = false,
-    val compositeApplied: Boolean = false,
-    val fullFrameRefinement: Boolean = false,
-    val editNotice: String = ""
-)
-
-typealias ImageGenerationResult = GeneratedKeyframeResult
 
 /**
  * 面向云端自然语言模型（gpt-image-2.6-sunburst / agnes-image-2.5-flash 等 OPENAI_COMPAT）的上下文元数据：

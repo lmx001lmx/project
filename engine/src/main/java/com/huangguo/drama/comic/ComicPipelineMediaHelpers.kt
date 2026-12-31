@@ -320,7 +320,7 @@ internal class ReferenceUploadSession(
     private suspend fun resolveSingle(rawPath: String, expectedDigest: String?, verifyTarget: () -> Unit): String {
         val trimmed = rawPath.trim()
         if (trimmed.isEmpty()) return ""
-        if (isRemoteHttpUrl(trimmed) || (uploader == null && expectedDigest == null)) return trimmed
+        if (ComicPipelineMediaHelpers.isRemoteHttpUrl(trimmed) || (uploader == null && expectedDigest == null)) return trimmed
 
         val file = File(trimmed)
         if (!file.exists() || !file.isFile || file.length() <= 0L) {
@@ -340,7 +340,7 @@ internal class ReferenceUploadSession(
             verifyTarget()
             val uploadedUrl = uploader.invoke(file)?.trim()
             currentCoroutineContext().ensureActive()
-            if (!uploadedUrl.isNullOrBlank() && isRemoteHttpUrl(uploadedUrl)) {
+            if (!uploadedUrl.isNullOrBlank() && ComicPipelineMediaHelpers.isRemoteHttpUrl(uploadedUrl)) {
                 uploadedUrlCache[contentKey] = uploadedUrl
                 uploadedUrl
             } else {
@@ -366,7 +366,7 @@ internal object ComicPipelineMediaHelpers {
         selectedCharacterNames: List<String>? = null,
         bible: ComicBibleState? = null
     ): ComicCreationContextMaps {
-        val selectedChars = filterCharactersForComic(characters, selectedCharacterNames)
+        val selectedChars = ComicDependencyChainPlanner.filterCharactersForComic(characters, selectedCharacterNames)
         val portraits = linkedMapOf<String, String>()
         val anchors = linkedMapOf<String, String>()
         selectedChars.forEach { character ->

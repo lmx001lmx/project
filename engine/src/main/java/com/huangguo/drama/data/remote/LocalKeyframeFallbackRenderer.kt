@@ -65,19 +65,6 @@ import java.util.Locale
 import kotlin.coroutines.coroutineContext
 import kotlin.random.Random
 
-data class GeneratedKeyframeResult(
-    val localFile: File,
-    val remoteUrl: String = "",
-    val usedRemote: Boolean = false,
-    val editMode: String = "",
-    val maskApplied: Boolean = false,
-    val outsideMaskPreserved: Boolean = false,
-    val compositeApplied: Boolean = false,
-    val fullFrameRefinement: Boolean = false,
-    val editNotice: String = ""
-)
-
-typealias ImageGenerationResult = GeneratedKeyframeResult
 
 import com.huangguo.drama.data.remote.ImageGenerationService.Companion.DEFAULT_IMAGE_SIZE
 import com.huangguo.drama.data.remote.ImageGenerationService.Companion.LEGACY_PORTRAIT_IMAGE_SIZE
@@ -475,7 +462,7 @@ internal suspend fun ImageGenerationService.renderLocalTurnaroundSheet(
     }
 }
 
-private fun decodeLocalPortraitThumbnail(character: CharacterAsset): Bitmap? {
+private fun ImageGenerationService.decodeLocalPortraitThumbnail(character: CharacterAsset): Bitmap? {
     val candidates = buildList {
         val rawRef = character.referenceImageUrl.trim()
         if (rawRef.isNotEmpty() &&
