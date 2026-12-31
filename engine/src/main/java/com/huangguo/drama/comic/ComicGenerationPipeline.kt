@@ -2693,7 +2693,7 @@ class ComicGenerationPipeline(
             imageGenerationService: ImageGenerationService,
             imageConfig: ImageModelConfig,
             referenceImageUploader: (suspend (File) -> String?)? = null
-        ): PanelImageGenerator = ComicPipelineMediaHelpers.createSeededImageServicePanelGenerator(imageGenerationService = imageGenerationService, imageConfig = imageConfig, referenceImageUploader = referenceImageUploader, seed = seed)
+        ): PanelImageGenerator = ComicPipelineMediaHelpers.createSeededImageServicePanelGenerator(imageGenerationService = imageGenerationService, imageConfig = imageConfig, referenceImageUploader = referenceImageUploader)
 
         fun mapPanelAspectToRatio(aspect: ComicPanelAspect): String = ComicPipelineMediaHelpers.mapPanelAspectToRatio(aspect = aspect)
 
