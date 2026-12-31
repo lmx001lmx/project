@@ -352,7 +352,7 @@ object PromptCompiler {
             char.name.trim().ifBlank { char.id.trim().ifBlank { "Character" } }
         }
         return if (ignoreWardrobeDetails) {
-            "多角度三视图面部与发型锚定（$cnTargets）：仅锁定正面、3/4侧、侧面及背影的面部特征与发型轮廓，身体按当前镜头可见状态自然呈现 " +
+            "多角度三视图面部与发型锚定（$cnTargets）：仅锁定正面、3/4侧、侧面及背影的面部特征与发型轮廓，不画回已褪去的基础服装，身体按当前镜头可见状态自然呈现 " +
                 "(Multi-angle turnaround face/hair lock for $enTargets: preserve facial features and hairstyle only; match visible body state)"
         } else {
             "多角度三视图一致性锚定（$cnTargets）：严格锁定正面、3/4侧、侧面及背影的面部特征、发型轮廓与服装细节，避免跨机位换脸或服装突变 " +
@@ -1230,7 +1230,7 @@ object PromptCompiler {
             }
         }
         if (forceClearVariantWardrobe) {
-            append("，服饰状态锁：${effectiveWardrobe.shortBadge}（仅按当前可见着装/皮肤状态绘制）")
+            append("，服饰状态锁：${effectiveWardrobe.shortBadge}（已清空基础服饰锚点，仅按当前可见着装/皮肤状态绘制，严禁画回原衣物）")
         } else if (resolvedVariant != null && resolvedVariant.wardrobeOverride.isNotBlank()) {
             append("，当前覆盖服饰：")
             append(resolvedVariant.wardrobeOverride.trim())

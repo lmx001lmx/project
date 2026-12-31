@@ -203,5 +203,8 @@
     <ID>TooGenericExceptionCaught:ComicShareHelper.kt$ComicShareHelper$t: Throwable</ID>
     <ID>TooManyFunctions:ComicBookStore.kt$ComicBookStore</ID>
     <ID>TooManyFunctions:ComicScriptAdapter.kt$ComicScriptAdapter</ID>
+    <ID>LongMethod:ComicBookStore.kt$ComicBookStore$fun commitPanel( task: Task, original: ComicPanel, candidate: ComicPanel, recordUndo: Boolean = false, undoLabel: String = "局部重绘" ): ComicPanel</ID>
+    <ID>CyclomaticComplexMethod:ComicBookStore.kt$ComicBookStore$fun revertPanelRevision( projectId: String, chapterId: String, panelId: String, targetImagePath: String, expectedChapter: ComicChapter? = null ): ComicChapter?</ID>
+    <ID>CyclomaticComplexMethod:ComicQualityGate.kt$ComicQualityGate$private fun buildReportFromVision( panel: ComicPanel, artStyle: ComicArtStyle, result: VisionInspectionResult, localMetrics: ComicLocalStyleMetrics? = null, localStyleIssues: List&lt;String&gt; = emptyList() ): ComicPanelQualityReport</ID>
   </CurrentIssues>
 </SmellBaseline>

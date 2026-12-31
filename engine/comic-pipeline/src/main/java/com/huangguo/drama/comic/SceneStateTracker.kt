@@ -91,8 +91,9 @@ object SceneStateTracker {
         emotionIntensity = observed.emotionIntensity.takeIf {
             observed.emotionIntensityReported || it != 1
         } ?: emotionIntensity,
-        emotionIntensityReported = emotionIntensityReported ||
-            observed.emotionIntensityReported || observed.emotionIntensity != 1,
+        emotionIntensityReported = if (observed.emotionIntensityReported || observed.emotionIntensity != 1) {
+            true
+        } else emotionIntensityReported,
         expressionCue = observed.expressionCue.ifBlank {
             if (observed.mood.isNotBlank() && observed.mood != mood) "" else expressionCue
         },
@@ -155,8 +156,7 @@ object SceneStateTracker {
             eyeLine = resolvedEyeLine,
             emotionIntensity = explicit?.emotionIntensity?.takeIf { explicit.emotionIntensityReported || it != 1 }
                 ?: prev?.emotionIntensity ?: 1,
-            emotionIntensityReported = explicit?.emotionIntensityReported == true ||
-                explicit?.emotionIntensity?.let { it != 1 } == true || prev?.emotionIntensityReported == true,
+            emotionIntensityReported = explicit?.emotionIntensityReported ?: (prev?.emotionIntensityReported ?: false),
             pose = explicit?.pose?.takeIf { it.isNotBlank() } ?: prev?.pose.orEmpty(),
             screenSlot = explicit?.screenSlot?.takeIf { it.isNotBlank() } ?: prev?.screenSlot.orEmpty(),
             facing = explicit?.facing?.takeIf { it.isNotBlank() } ?: prev?.facing.orEmpty(),

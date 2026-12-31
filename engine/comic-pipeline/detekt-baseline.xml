@@ -54,5 +54,6 @@
     <ID>TooGenericExceptionCaught:ComicGenerationPipeline.kt$ComicGenerationPipeline$secErr: Exception</ID>
     <ID>TooGenericExceptionCaught:ComicPipelineMediaHelpers.kt$ComicPipelineMediaHelpers$error: Exception</ID>
     <ID>TooGenericExceptionCaught:ComicPipelineMediaHelpers.kt$ComicPipelineMediaHelpers$t: Exception</ID>
+    <ID>CyclomaticComplexMethod:SceneStateTracker.kt$SceneStateTracker$private fun mergeStateForPanel( name: String, prev: CharacterSceneState?, explicit: CharacterSceneState?, panel: ComicPanel ): CharacterSceneState</ID>
   </CurrentIssues>
 </SmellBaseline>

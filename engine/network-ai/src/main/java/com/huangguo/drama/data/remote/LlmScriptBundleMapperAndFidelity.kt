@@ -350,6 +350,8 @@ internal fun LlmScriptGenerator.resolveShotCharacterIdsImpl(
             )
         }
     }
+    // When the LLM names a specific actor for this shot, don't pull background/mentioned people from prose or narration.
+    if (rawCharField.isNotEmpty() && matched.isNotEmpty()) return matched.toList()
     val combinedText = CharacterNameMatcher.visibleContext(visualPrompt, dialogue)
     if (combinedText.isNotBlank()) {
         matched.addAll(
@@ -361,30 +363,8 @@ internal fun LlmScriptGenerator.resolveShotCharacterIdsImpl(
             )
         )
     }
-    // Only bind narration characters performing visible action; strip memory/mention clauses (e.g. "想起林青芷").
-    val visibleNarration = extractVisibleNarrationClauses(narration)
-    if (visibleNarration.isNotBlank()) {
-        matched.addAll(
-            CharacterNameMatcher.matchCharacterIdsInText(
-                text = visibleNarration,
-                characters = characters,
-                minLength = 2,
-                ignoreCase = true
-            )
-        )
-    }
     return matched.toList()
 }
-
-private fun extractVisibleNarrationClauses(narration: String): String {
-    if (narration.isBlank()) return ""
-    return narration.split(Regex("""[，。！？；,\n]"""))
-        .map { it.trim() }
-        .filter { it.isNotEmpty() && !NARRATION_MEMORY_MENTION_REGEX.containsMatchIn(it) }
-        .joinToString("，")
-}
-
-private val NARRATION_MEMORY_MENTION_REGEX = Regex("""(?:想起|想到|提及|提到|说起|听说|记得|怀念|念着|梦见|以为|猜测|回忆)""")
 
 private fun LlmScriptGenerator.resolveSceneId(
     sceneName: String,

@@ -1809,7 +1809,10 @@ class ComicGenerationPipeline(
                 panel.compositeLayout != com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE &&
                 panel.secondaryImagePath.isBlank()
             val baseInput = visual.annotate(applyAppearanceAnchors(panel, anchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors))
+            val allowedStateNames = chapter.selectedCharacterNames
+                ?.map { it.trim().lowercase(Locale.ROOT) }?.toSet()
             val plannedStatePhrase = panel.plannedStates
+                .filter { allowedStateNames == null || it.characterName.trim().lowercase(Locale.ROOT) in allowedStateNames }
                 .map { state ->
                     val wardrobe = panel.director?.effectiveWardrobeStateFor(state.characterName)
                     state.toCompactPromptPhrase(includeWardrobe = wardrobe !in setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED"))

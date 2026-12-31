@@ -635,14 +635,14 @@ fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel): ComicP
         plannedStates = merge(plannedStates, expected.plannedStates, draft.plannedStates),
         modelOverride = merge(modelOverride, expected.modelOverride, draft.modelOverride)
     )
-    return if (merged.visualPrompt != visualPrompt || merged.cameraAngle != cameraAngle ||
+    val drawingFieldsChanged = merged.visualPrompt != visualPrompt || merged.cameraAngle != cameraAngle ||
         merged.characterNames != characterNames || merged.aspect != aspect ||
         merged.lightingKey != lightingKey || merged.accentColorHint != accentColorHint ||
         merged.insetFocusPrompt != insetFocusPrompt ||
         merged.actionBeat != actionBeat ||
         merged.eyeLine != eyeLine ||
-        merged.director != director || merged.plannedStates != plannedStates) merged.invalidateDrawing()
-    else if (merged.effects != effects || merged.bubbles != bubbles ||
+        merged.director != director || merged.plannedStates != plannedStates
+    val layoutFieldsChanged = merged.effects != effects || merged.bubbles != bubbles ||
         merged.occlusionRegions != occlusionRegions ||
         merged.gutterTransition != gutterTransition ||
         merged.gutterHeightMultiplier != gutterHeightMultiplier ||
@@ -651,7 +651,12 @@ fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel): ComicP
         merged.secondaryCropFocusX != secondaryCropFocusX ||
         merged.secondaryCropFocusY != secondaryCropFocusY ||
         merged.compositeSecondaryRatio != compositeSecondaryRatio ||
-        merged.compositeDiagonalAngleOffset != compositeDiagonalAngleOffset) merged.copy(renderedPath = "") else merged
+        merged.compositeDiagonalAngleOffset != compositeDiagonalAngleOffset
+    return when {
+        drawingFieldsChanged -> merged.invalidateDrawing()
+        layoutFieldsChanged -> merged.copy(renderedPath = "")
+        else -> merged
+    }
 }
 
 @Serializable
