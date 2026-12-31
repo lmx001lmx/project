@@ -93,7 +93,7 @@ private fun DramaRepository.buildLocalPathToCharacterMap(
 private fun effectiveWardrobeForChar(
     settings: ShotImageSettings,
     ch: CharacterAsset
-): com.huangguo.drama.domain.model.WardrobeDishevelment =
+): WardrobeDishevelment =
     settings.characterWardrobeStates[ch.name]
         ?: settings.characterWardrobeStates[ch.id]
         ?: settings.wardrobeState
@@ -151,7 +151,7 @@ internal suspend fun DramaRepository.resolveShotReferencesWithHeadCrop(
             if (owner != null && resolvedUrl !in bindingsByUrl) {
                 bindingsByUrl[resolvedUrl] = ComicImageBinding.character(
                     path = resolvedUrl,
-                    characterName = owner.name,
+                    name = owner.name,
                     preserveWardrobe = !suppressWardrobe
                 )
             }
@@ -200,12 +200,16 @@ internal suspend fun <T> DramaRepository.withShotCloudContext(
     ) { block() }
 }
 
+internal data class ShotFallbackContext(
+    val primaryConfig: ImageModelConfig,
+    val project: DramaProject,
+    val shot: StoryboardShot,
+    val stageLabel: String,
+    val action: String
+)
+
 internal suspend fun DramaRepository.executeWithShotModerationFallback(
-    primaryConfig: ImageModelConfig,
-    project: DramaProject,
-    shot: StoryboardShot,
-    stageLabel: String,
-    action: String,
+    context: ShotFallbackContext,
     beforeFallbackDispatch: suspend () -> Unit,
     primaryBlock: suspend () -> ImageGenerationResult,
     fallbackBlock: suspend (fallbackCfg: ImageModelConfig) -> ImageGenerationResult
@@ -214,13 +218,13 @@ internal suspend fun DramaRepository.executeWithShotModerationFallback(
     primaryAttempt.getOrNull()?.let { return it }
     val primaryError = primaryAttempt.exceptionOrNull()!!
     if (primaryError is CancellationException || !primaryError.isModerationRefusal()) throw primaryError
-    val fallbackCfg = resolveModerationFallbackForShot(primaryConfig) ?: throw primaryError
-    val effectiveFallback = readShotImageSettings(shot).applyComfyOverrides(fallbackCfg)
+    val fallbackCfg = resolveModerationFallbackForShot(context.primaryConfig) ?: throw primaryError
+    val effectiveFallback = readShotImageSettings(context.shot).applyComfyOverrides(fallbackCfg)
     val fallbackCost = estimateImageCallCostCny(fallbackCfg)
     return withMediaBudgetReservation(
-        projectId = project.id,
+        projectId = context.project.id,
         estimatedCostCny = fallbackCost,
-        stageLabel = "$stageLabel(兜底:${fallbackCfg.modelName})",
+        stageLabel = "${context.stageLabel}(兜底:${fallbackCfg.modelName})",
         beforeDispatch = beforeFallbackDispatch
     ) { charge ->
         val result = withContext(ShotImageOverrideConfig(effectiveFallback)) {
@@ -231,18 +235,18 @@ internal suspend fun DramaRepository.executeWithShotModerationFallback(
                 ActualCostLedgerEntry(
                     id = UUID.randomUUID().toString(),
                     timestamp = System.currentTimeMillis(),
-                    shotId = shot.id,
+                    shotId = context.shot.id,
                     providerId = fallbackCfg.providerType.id,
                     providerName = fallbackCfg.providerType.displayName,
                     modelName = fallbackCfg.modelName,
-                    action = action,
+                    action = context.action,
                     durationSeconds = 0,
                     amountCny = fallbackCost,
                     outcome = "SUCCEEDED",
                     costBasis = "provider_rate_estimate",
                     stage = "IMAGE",
-                    projectId = project.id,
-                    episodeId = shot.episodeId,
+                    projectId = context.project.id,
+                    episodeId = context.shot.episodeId,
                     quantity = 1.0,
                     unit = "image"
                 )

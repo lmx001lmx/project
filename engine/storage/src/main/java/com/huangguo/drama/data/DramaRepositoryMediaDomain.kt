@@ -308,11 +308,13 @@ suspend fun DramaRepository.generateShotKeyframeImpl(
             }
         }
         executeWithShotModerationFallback(
-            primaryConfig = imgCfg,
-            project = project,
-            shot = shot,
-            stageLabel = "分镜关键帧生图(${imgCfg.providerType.displayName})",
-            action = "IMAGE_KEYFRAME",
+            context = ShotFallbackContext(
+                primaryConfig = imgCfg,
+                project = project,
+                shot = shot,
+                stageLabel = "分镜关键帧生图(${imgCfg.providerType.displayName})",
+                action = "IMAGE_KEYFRAME"
+            ),
             beforeFallbackDispatch = checkShotReady,
             primaryBlock = {
                 withMediaBudgetReservation(
@@ -791,11 +793,13 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
             }
         }
         executeWithShotModerationFallback(
-            primaryConfig = imgCfg,
-            project = prepared.project,
-            shot = shot,
-            stageLabel = "分镜局部修图(${imgCfg.providerType.displayName})",
-            action = "IMAGE_KEYFRAME_REPAIR",
+            context = ShotFallbackContext(
+                primaryConfig = imgCfg,
+                project = prepared.project,
+                shot = shot,
+                stageLabel = "分镜局部修图(${imgCfg.providerType.displayName})",
+                action = "IMAGE_KEYFRAME_REPAIR"
+            ),
             beforeFallbackDispatch = checkShotReady,
             primaryBlock = {
                 withMediaBudgetReservation(
@@ -918,11 +922,13 @@ internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl(
         for (idx in 0 until drawCount) {
             val drawSeed = baseSeed + idx
             val generated = executeWithShotModerationFallback(
-                primaryConfig = imgCfg,
-                project = project,
-                shot = shot,
-                stageLabel = "分镜连抽 ${idx + 1}/$drawCount(${imgCfg.providerType.displayName})",
-                action = "IMAGE_KEYFRAME_CANDIDATE",
+                context = ShotFallbackContext(
+                    primaryConfig = imgCfg,
+                    project = project,
+                    shot = shot,
+                    stageLabel = "分镜连抽 ${idx + 1}/$drawCount(${imgCfg.providerType.displayName})",
+                    action = "IMAGE_KEYFRAME_CANDIDATE"
+                ),
                 beforeFallbackDispatch = checkShotReady,
                 primaryBlock = {
                     withMediaBudgetReservation(
