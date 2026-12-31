@@ -1561,8 +1561,27 @@ class ComicGenerationPipeline(
                             } else seededPending
                             val headOnlyChars = SceneStateTracker.resolveHeadOnlyCharacters(trackedPending)
                             val visual = bible.referencesFor(liveChapter, trackedPending, previousChapter)
-                            val rawBindings = visual.bindings + resolveReferenceBindings(trackedPending, portraits, scenes,
+                            val baseRawBindings = visual.bindings + resolveReferenceBindings(trackedPending, portraits, scenes,
                                 visual.bible, chapter.selectedCharacterNames, referenceContext)
+                            val directStyleAnchor = if (routeSceneToAgnes && configuredFallbackCfg?.isAgnesImage() == true) {
+                                pickPrimaryStyleAnchorForAgnes(
+                                    liveChapter.panels,
+                                    trackedPending,
+                                    configuredFallbackCfg.modelName.trim().lowercase(Locale.ROOT)
+                                )
+                            } else null
+                            val rawBindings = if (directStyleAnchor != null) {
+                                listOf(
+                                    ComicImageBinding(
+                                        path = directStyleAnchor.imagePath,
+                                        kind = ComicReferenceKind.STYLE,
+                                        subject = "primary_style_anchor",
+                                        purpose = "保持与主模型一致的韩漫网漫上色与线条画风",
+                                        isPrimary = true,
+                                        mandatory = false
+                                    )
+                                ) + baseRawBindings.filterNot { it.kind == ComicReferenceKind.STYLE && it.isPrimary }
+                            } else baseRawBindings
                             val effectivePanelConfig = if (routeSceneToAgnes && configuredFallbackCfg != null) {
                                 configuredFallbackCfg
                             } else {
@@ -1623,23 +1642,7 @@ class ComicGenerationPipeline(
                                 val latestChapter = comicStore.current(task)
                                 val fallbackModelLower = fallbackCfg.modelName.trim().lowercase(Locale.ROOT)
                                 val styleAnchorPanel = if (fallbackCfg.isAgnesImage()) {
-                                    val sameSceneReady = latestChapter.panels
-                                        .filter {
-                                            it.id != seededPending.id &&
-                                                it.status == ComicPanelStatus.READY &&
-                                                !it.isPlaceholder &&
-                                                it.hasReadableImage() &&
-                                                (seededPending.sceneName.isBlank() || it.sceneName.equals(seededPending.sceneName, ignoreCase = true))
-                                        }
-                                    sameSceneReady
-                                        .filterNot {
-                                            val used = it.actualModelName.ifBlank { it.modelOverride }.trim().lowercase(Locale.ROOT)
-                                            it.routeReason == "SCENE_ADULT_DIRECT" ||
-                                                it.routeReason == "MODERATION_FALLBACK" ||
-                                                used == fallbackModelLower || used.contains("agnes-image") || used.contains("flash")
-                                        }
-                                        .maxByOrNull { it.panelIndex }
-                                        ?: sameSceneReady.maxByOrNull { it.panelIndex }
+                                    pickPrimaryStyleAnchorForAgnes(latestChapter.panels, trackedPending, fallbackModelLower)
                                 } else null
                                 val fallbackRawBindings = if (styleAnchorPanel != null) {
                                     listOf(
@@ -2716,6 +2719,33 @@ class ComicGenerationPipeline(
             """已褪去衣物|半褪|全褪|裸露|赤裸|床褥凌乱|缠绵|亲密接触|undressed|topless|nude|naked|nsfw""",
             RegexOption.IGNORE_CASE
         )
+
+        internal fun pickPrimaryStyleAnchorForAgnes(
+            chapterPanels: List<ComicPanel>,
+            currentPanel: ComicPanel,
+            fallbackModelLower: String
+        ): ComicPanel? {
+            val candidates = chapterPanels.filter {
+                it.id != currentPanel.id &&
+                    it.status == ComicPanelStatus.READY &&
+                    !it.isPlaceholder &&
+                    it.hasReadableImage()
+            }
+            val nonAgnes = candidates.filterNot {
+                val used = it.actualModelName.ifBlank { it.modelOverride }.trim().lowercase(Locale.ROOT)
+                it.routeReason == "SCENE_ADULT_DIRECT" ||
+                    it.routeReason == "MODERATION_FALLBACK" ||
+                    used == fallbackModelLower || used.contains("agnes-image") || used.contains("flash")
+            }
+            val sameScene = nonAgnes.filter {
+                currentPanel.sceneName.isBlank() || it.sceneName.equals(currentPanel.sceneName, ignoreCase = true)
+            }
+            return sameScene.maxByOrNull { it.panelIndex }
+                ?: nonAgnes.maxByOrNull { it.panelIndex }
+                ?: candidates.filter {
+                    currentPanel.sceneName.isBlank() || it.sceneName.equals(currentPanel.sceneName, ignoreCase = true)
+                }.maxByOrNull { it.panelIndex }
+        }
 
         fun resolveAdultSceneNames(panels: List<ComicPanel>): Set<String> =
             panels.mapNotNull { panel ->
