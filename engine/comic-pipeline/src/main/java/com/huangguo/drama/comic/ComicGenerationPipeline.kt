@@ -1538,7 +1538,8 @@ class ComicGenerationPipeline(
                             seed = seed ?: original.seed, status = ComicPanelStatus.RENDERING,
                             errorMessage = "", failureReason = "", qualityScore = 0, imagePath = "",
                             repairPrompt = "", originalScore = null, recheckResult = null, historyImagePaths = emptyList(), historyStyles = emptyList(),
-                            qualityStatus = ComicQualityStatus.NOT_CHECKED, isPlaceholder = false, usedRemote = null)
+                            qualityStatus = ComicQualityStatus.NOT_CHECKED, isPlaceholder = false, usedRemote = null,
+                            observedStates = emptyList(), actualModelName = "", routeReason = "")
                         val effectiveSeed = resolveEffectiveSeed(seed, original, chapter, bible, fallbackToNow = false,
                             referenceContext = referenceContext)
                         val liveSeedStates = initialPropagatedStatesById[pending.id].orEmpty()
@@ -2221,7 +2222,8 @@ class ComicGenerationPipeline(
         } else {
             null
         }
-        val forceHeadOnly = report.recommendedRepairAction == ComicRepairAction.REDRAW_HEAD_ONLY_REF
+        val forceHeadOnly = report.recommendedRepairAction == ComicRepairAction.REDRAW_HEAD_ONLY_REF ||
+            SceneStateTracker.resolveHeadOnlyCharacters(evaluated).isNotEmpty()
         val repairedRaw = draw(
             evaluated.copy(visualPrompt = repair, repairPrompt = repair, revision = first.revision + 1),
             redraw = true,
@@ -2233,7 +2235,12 @@ class ComicGenerationPipeline(
             return evaluated.failed(repaired.errorMessage.ifBlank { report.summary }).copy(repairPrompt = repair)
         }
         val recheck = inspect(repaired.copy(historyImagePaths = listOf(first.imagePath)))
-        val result = repaired.copy(qualityScore = recheck.score, qualityStatus = recheck.status, recheckResult = recheck)
+        val result = repaired.copy(
+            qualityScore = recheck.score,
+            qualityStatus = recheck.status,
+            recheckResult = recheck,
+            observedStates = if (recheck.observedStates.isNotEmpty()) recheck.observedStates else repaired.observedStates
+        )
         if (recheck.status == ComicQualityStatus.VISION_ERROR && !original.hasReadableImage()) {
             return result.copy(historyImagePaths = listOf(first.imagePath), failureReason = recheck.summary)
         }
