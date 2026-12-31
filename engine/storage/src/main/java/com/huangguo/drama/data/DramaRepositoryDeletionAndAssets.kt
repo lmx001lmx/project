@@ -438,7 +438,7 @@ internal suspend fun DramaRepository.saveShotCoreImpl(shot: StoryboardShot): Uni
     val updated = shot.copy(updatedAt = System.currentTimeMillis())
     val saved = if (current == null) updated else updated.invalidateChangedMedia(current)
     dao.upsertShot(saved.toEntity())
-    if (saved != updated) dao.invalidateEpisodeExport(shot.episodeId)
+    if (current == null || saved != updated) dao.invalidateEpisodeExport(shot.episodeId)
 }
 
 /** Append a draft without ever turning an edit of a deleted row into a create. */
@@ -515,15 +515,16 @@ internal suspend fun DramaRepository.saveShotEditableFieldsCoreImpl(shot: Storyb
 
 internal suspend fun DramaRepository.updateEpisodeBgmPathCoreImpl(episodeId: String, bgmPath: String): Episode? {
     if (episodeId.isBlank()) return null
-    return runInRoomTransaction {
+    val updatedEpisode = runInRoomTransaction {
         val episode = dao.getEpisode(episodeId) ?: return@runInRoomTransaction null
-        withContext(Dispatchers.IO) {
-            val safeId = sanitizeEpisodeBgmId(episodeId)
-            atomicWriteText(File(episodeBgmDir, "$safeId.path"), bgmPath.trim())
-        }
         dao.invalidateEpisodeExport(episode.id)
         dao.getEpisode(episode.id)?.toDomain()
+    } ?: return null
+    withContext(Dispatchers.IO) {
+        val safeId = sanitizeEpisodeBgmId(episodeId)
+        atomicWriteText(File(episodeBgmDir, "$safeId.path"), bgmPath.trim())
     }
+    return updatedEpisode
 }
 
 internal suspend fun DramaRepository.getEpisodeBgmPathCoreImpl(episodeId: String): String = withContext(Dispatchers.IO) {
@@ -655,8 +656,8 @@ internal fun DramaRepository.readLockedShotIdsFromDisk(): Result<Set<String>> {
 internal fun DramaRepository.getLockedShotIdsCoreImpl(): Set<String> {
     cachedLockedShotIds?.let { return it }
     return synchronized(lockedShotsReadLock) {
-        cachedLockedShotIds ?: readLockedShotIdsFromDisk().getOrElse {
-            return@synchronized emptySet()
+        cachedLockedShotIds ?: readLockedShotIdsFromDisk().getOrElse { err ->
+            throw IllegalStateException("分镜锁定状态文件不可读或已损坏，已拒绝降级解锁", err)
         }.also { loaded ->
             cachedLockedShotIds = loaded
         }

@@ -845,25 +845,33 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
         }
     }
     val now = System.currentTimeMillis()
-    val updated = shot.copy(
-        keyframeLocalPath = generated.localFile.absolutePath,
-        status = ShotStatus.COMPLETED,
-        progressPercent = 100,
-        errorMessage = "",
-        updatedAt = now
-    )
+    val updated = lockedShotsMutex.withLock {
+        runInRoomTransaction {
+            val latest = dao.getShot(shotId)?.toDomain() ?: error("分镜已删除")
+            check(latest == shot && !isShotLocked(shotId) && !latest.hasActiveShotWork()) {
+                "局部修复期间分镜已修改、锁定或生成中，已放弃覆盖"
+            }
+            val nextShot = latest.copy(
+                keyframeLocalPath = generated.localFile.absolutePath,
+                status = ShotStatus.COMPLETED,
+                progressPercent = 100,
+                errorMessage = "",
+                updatedAt = now
+            )
+            dao.invalidateEpisodeExport(latest.episodeId)
+            dao.upsertShots(listOf(nextShot.toEntity()))
+            nextShot
+        }
+    }
     val previousKeyframe = shot.keyframeLocalPath.trim()
     if (previousKeyframe.isNotEmpty() && previousKeyframe != generated.localFile.absolutePath && resolveExistingLocalFile(previousKeyframe) != null) {
         runCatching {
-            val curSettings = readShotImageSettings(shot)
+            val curSettings = readShotImageSettings(updated)
             val nextHistory = ShotImageSettings.appendKeyframeHistory(curSettings.keyframeHistory, previousKeyframe)
             if (nextHistory != curSettings.keyframeHistory) {
-                writeShotImageSettings(shot, curSettings.copy(keyframeHistory = nextHistory))
+                writeShotImageSettings(updated, curSettings.copy(keyframeHistory = nextHistory))
             }
         }
-    }
-    runInRoomTransaction {
-        dao.upsertShots(listOf(updated.toEntity()))
     }
     updated
 }
@@ -904,64 +912,100 @@ internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl(
     val estSingleCost = estimateImageCallCostCny(imgCfg)
 
     val producedPaths = mutableListOf<String>()
-    for (idx in 0 until drawCount) {
-        val drawSeed = baseSeed + idx
-        val generated = withMediaBudgetReservation(
-            projectId = project.id,
-            estimatedCostCny = estSingleCost,
-            stageLabel = "分镜连抽 ${idx + 1}/$drawCount(${imgCfg.providerType.displayName})",
-            beforeDispatch = {
-                check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
-                    "分镜已变化或锁定，已取消后续连抽"
+    try {
+        for (idx in 0 until drawCount) {
+            val drawSeed = baseSeed + idx
+            val generated = withMediaBudgetReservation(
+                projectId = project.id,
+                estimatedCostCny = estSingleCost,
+                stageLabel = "分镜连抽 ${idx + 1}/$drawCount(${imgCfg.providerType.displayName})",
+                beforeDispatch = {
+                    check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
+                        "分镜已变化或锁定，已取消后续连抽"
+                    }
+                }
+            ) { charge ->
+                val result = svc.generateKeyframe(
+                    config = effectiveImgCfg,
+                    prompt = preview.positivePrompt,
+                    shotLabel = "镜#${shot.shotIndex} · 候选${idx + 1}",
+                    outputName = "kf_${shot.id}_c${idx + 1}_${System.currentTimeMillis()}",
+                    accentColor = project.coverColorStart,
+                    secondaryColor = project.coverColorEnd,
+                    referenceImageUrls = refUrls,
+                    aspectRatio = effectiveAspectRatio,
+                    seed = drawSeed,
+                    negativePrompt = preview.negativePrompt,
+                    strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE,
+                    denoise = preview.settings.denoiseStrength?.toDouble(),
+                    controlNetImagePath = controlNetPath
+                )
+                if (result.usedRemote && estSingleCost > 0.0) {
+                    charge(
+                        ActualCostLedgerEntry(
+                            id = UUID.randomUUID().toString(),
+                            timestamp = System.currentTimeMillis(),
+                            shotId = shot.id,
+                            providerId = imgCfg.providerType.id,
+                            providerName = imgCfg.providerType.displayName,
+                            modelName = imgCfg.modelName,
+                            action = "IMAGE_KEYFRAME_CANDIDATE",
+                            durationSeconds = 0,
+                            amountCny = estSingleCost,
+                            outcome = "SUCCEEDED",
+                            costBasis = "provider_rate_estimate",
+                            stage = "IMAGE",
+                            projectId = project.id,
+                            episodeId = shot.episodeId,
+                            quantity = 1.0,
+                            unit = "image"
+                        )
+                    )
+                }
+                result
+            }
+            producedPaths += generated.localFile.absolutePath
+        }
+    } catch (err: Throwable) {
+        if (producedPaths.isNotEmpty()) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching {
+                    val existing = dao.getShot(shotId)?.toDomain() ?: return@runCatching
+                    val curSettings = readShotImageSettings(existing)
+                    var savedHistory = curSettings.keyframeHistory
+                    for (candidate in producedPaths.asReversed()) {
+                        savedHistory = ShotImageSettings.appendKeyframeHistory(savedHistory, candidate)
+                    }
+                    if (savedHistory != curSettings.keyframeHistory) {
+                        writeShotImageSettings(existing, curSettings.copy(keyframeHistory = savedHistory))
+                    }
                 }
             }
-        ) { charge ->
-            val result = svc.generateKeyframe(
-                config = effectiveImgCfg,
-                prompt = preview.positivePrompt,
-                shotLabel = "镜#${shot.shotIndex} · 候选${idx + 1}",
-                outputName = "kf_${shot.id}_c${idx + 1}_${System.currentTimeMillis()}",
-                accentColor = project.coverColorStart,
-                secondaryColor = project.coverColorEnd,
-                referenceImageUrls = refUrls,
-                aspectRatio = effectiveAspectRatio,
-                seed = drawSeed,
-                negativePrompt = preview.negativePrompt,
-                strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE,
-                denoise = preview.settings.denoiseStrength?.toDouble(),
-                controlNetImagePath = controlNetPath
-            )
-            if (result.usedRemote && estSingleCost > 0.0) {
-                charge(
-                    ActualCostLedgerEntry(
-                        id = UUID.randomUUID().toString(),
-                        timestamp = System.currentTimeMillis(),
-                        shotId = shot.id,
-                        providerId = imgCfg.providerType.id,
-                        providerName = imgCfg.providerType.displayName,
-                        modelName = imgCfg.modelName,
-                        action = "IMAGE_KEYFRAME_CANDIDATE",
-                        durationSeconds = 0,
-                        amountCny = estSingleCost,
-                        outcome = "SUCCEEDED",
-                        costBasis = "provider_rate_estimate",
-                        stage = "IMAGE",
-                        projectId = project.id,
-                        episodeId = shot.episodeId,
-                        quantity = 1.0,
-                        unit = "image"
-                    )
-                )
-            }
-            result
         }
-        producedPaths += generated.localFile.absolutePath
+        throw err
     }
 
-    val latest = dao.getShot(shotId)?.toDomain() ?: error("分镜已删除")
     val newActive = producedPaths.first()
-    val previousActive = latest.keyframeLocalPath.trim()
-    val curSettings = readShotImageSettings(latest)
+    val committedShot = lockedShotsMutex.withLock {
+        runInRoomTransaction {
+            val latest = dao.getShot(shotId)?.toDomain() ?: error("分镜已删除")
+            check(latest == shot && !isShotLocked(shotId) && !latest.hasActiveShotWork()) {
+                "连抽期间分镜已变化、锁定或生成中，已放弃覆盖"
+            }
+            val updatedShot = latest.copy(
+                keyframeLocalPath = newActive,
+                status = ShotStatus.COMPLETED,
+                progressPercent = 100,
+                errorMessage = "",
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.invalidateEpisodeExport(latest.episodeId)
+            dao.upsertShot(updatedShot.toEntity())
+            updatedShot
+        }
+    }
+    val previousActive = shot.keyframeLocalPath.trim()
+    val curSettings = readShotImageSettings(committedShot)
     var updatedHistory = curSettings.keyframeHistory
     if (previousActive.isNotEmpty() && previousActive != newActive && resolveExistingLocalFile(previousActive) != null) {
         updatedHistory = ShotImageSettings.appendKeyframeHistory(updatedHistory, previousActive)
@@ -969,17 +1013,6 @@ internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl(
     for (candidate in producedPaths.drop(1).asReversed()) {
         updatedHistory = ShotImageSettings.appendKeyframeHistory(updatedHistory, candidate)
     }
-    val updatedShot = latest.copy(
-        keyframeLocalPath = newActive,
-        status = ShotStatus.COMPLETED,
-        progressPercent = 100,
-        errorMessage = "",
-        updatedAt = System.currentTimeMillis()
-    )
-    runInRoomTransaction {
-        writeShotImageSettings(latest, curSettings.copy(keyframeHistory = updatedHistory))
-        dao.invalidateEpisodeExport(latest.episodeId)
-        dao.upsertShot(updatedShot.toEntity())
-    }
+    writeShotImageSettings(committedShot, curSettings.copy(keyframeHistory = updatedHistory))
     producedPaths.size
 }

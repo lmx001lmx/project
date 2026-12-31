@@ -945,25 +945,24 @@ suspend fun DramaRepository.batchApplyShotDirection(
     withContext(Dispatchers.IO) {
         val targetIdSet = shotIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         require(episodeId.isNotBlank() && targetIdSet.isNotEmpty()) { "请先选择要批量设置的同场分镜" }
-        val lockedIds = getLockedShotIds()
-        val orderedTargets = dao.getEpisodeShots(episodeId)
-            .map { it.toDomain() }
-            .filter { it.id in targetIdSet && it.id !in lockedIds }
-            .sortedBy { it.shotIndex }
-        require(orderedTargets.isNotEmpty()) { "选中的分镜均已锁定或不存在" }
-
-        val seedSettings = copyFromShotId?.trim()?.takeIf { it.isNotEmpty() }?.let { seedId ->
-            dao.getShot(seedId)?.toDomain()?.let { readShotImageSettings(it) }
-        }
-        val progression = if (applyWardrobeProgression) {
-            computeWardrobeProgressionStages(orderedTargets.size, includeUndressing = includeUndressingStages)
-        } else {
-            emptyList()
-        }
-
         val reserved = mutableListOf<String>()
         val written = mutableListOf<Pair<StoryboardShot, ShotImageSettings>>()
         lockedShotsMutex.withLock {
+            val lockedIds = getLockedShotIds()
+            val orderedTargets = dao.getEpisodeShots(episodeId)
+                .map { it.toDomain() }
+                .filter { it.id in targetIdSet && it.id !in lockedIds }
+                .sortedBy { it.shotIndex }
+            require(orderedTargets.isNotEmpty()) { "选中的分镜均已锁定或不存在" }
+
+            val seedSettings = copyFromShotId?.trim()?.takeIf { it.isNotEmpty() }?.let { seedId ->
+                dao.getShot(seedId)?.toDomain()?.let { readShotImageSettings(it) }
+            }
+            val progression = if (applyWardrobeProgression) {
+                computeWardrobeProgressionStages(orderedTargets.size, includeUndressing = includeUndressingStages)
+            } else {
+                emptyList()
+            }
             try {
                 for (shot in orderedTargets) {
                     requireNoActiveShotWork(shot)

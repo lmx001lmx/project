@@ -201,13 +201,15 @@ internal suspend fun DramaRepository.cleanupUnusedProjectAssetsCoreImpl(projectI
 internal fun DramaRepository.getProjectGlossaryCoreImpl(projectId: String): ProjectGlossaryConfig = getProjectGlossaryImpl(projectId)
 
 internal suspend fun DramaRepository.saveProjectGlossaryCoreImpl(projectId: String, config: ProjectGlossaryConfig) {
-    runInRoomTransaction {
-        val previous = withContext(Dispatchers.IO) { getProjectGlossary(projectId) }
-        saveProjectGlossaryImpl(projectId, config)
-        if (previous.introVideoPath != config.introVideoPath.trim() || previous.outroVideoPath != config.outroVideoPath.trim()) {
+    val previous = withContext(Dispatchers.IO) { getProjectGlossary(projectId) }
+    val mediaChanged = previous.introVideoPath != config.introVideoPath.trim() ||
+        previous.outroVideoPath != config.outroVideoPath.trim()
+    if (mediaChanged) {
+        runInRoomTransaction {
             dao.invalidateProjectExports(projectId.trim())
         }
     }
+    saveProjectGlossaryImpl(projectId, config)
 }
 
 internal suspend fun DramaRepository.analyzeEpisodeNovelFidelityCoreImpl(episodeId: String): Result<NovelFidelityReport> =
@@ -664,7 +666,7 @@ internal suspend fun DramaRepository.restoreEpisodeSnapshotCoreImpl(
     episodeId: String,
     snapshotId: String
 ): Result<List<StoryboardShot>> = episodeShotMutationLock(episodeId).withLock {
-    lockedShotsMutex.withLock { restoreEpisodeSnapshotImpl(episodeId, snapshotId) }
+    restoreEpisodeSnapshotImpl(episodeId, snapshotId)
 }
 
 internal fun DramaRepository.validateExistingMediaPathCoreImpl(rawPath: String): String {

@@ -311,21 +311,26 @@ internal suspend fun DramaRepository.insertWebtoonEmotionInsertAfterCoreImpl(
         updatedAt = System.currentTimeMillis()
     )
     withContext(Dispatchers.IO) {
-        dao.upsertShot(enriched.toEntity())
-        writeShotImageSettings(
-            enriched,
-            ShotImageSettings(
-                cameraAngle = ShotCameraAngle.DETAIL_INSERT,
-                panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
-                lightingPreset = anchorSettings.lightingPreset,
-                wardrobeState = anchorSettings.wardrobeState,
-                bubbleStyle = WebtoonBubbleStyle.MONOLOGUE_GRADIENT,
-                chainPreviousKeyframe = true,
-                denoiseStrength = 0.55f,
-                loraOverrides = anchorSettings.loraOverrides,
-                aspectRatioOverride = ShotImageSettings.ASPECT_RATIO_AUTO_BY_RHYTHM
+        episodeShotMutationLock(anchorShot.episodeId).withLock {
+            runInRoomTransaction {
+                dao.upsertShot(enriched.toEntity())
+                dao.invalidateEpisodeExport(anchorShot.episodeId)
+            }
+            writeShotImageSettings(
+                enriched,
+                ShotImageSettings(
+                    cameraAngle = ShotCameraAngle.DETAIL_INSERT,
+                    panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
+                    lightingPreset = anchorSettings.lightingPreset,
+                    wardrobeState = anchorSettings.wardrobeState,
+                    bubbleStyle = WebtoonBubbleStyle.MONOLOGUE_GRADIENT,
+                    chainPreviousKeyframe = true,
+                    denoiseStrength = 0.55f,
+                    loraOverrides = anchorSettings.loraOverrides,
+                    aspectRatioOverride = ShotImageSettings.ASPECT_RATIO_AUTO_BY_RHYTHM
+                )
             )
-        )
+        }
     }
     enriched
 }

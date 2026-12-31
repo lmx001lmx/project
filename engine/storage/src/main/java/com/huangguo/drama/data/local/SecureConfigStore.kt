@@ -375,24 +375,25 @@ class SecureConfigStore(
     suspend fun resetCorruptedEncryptedConfigs(): Int {
         var cleared = 0
         appContext.modelConfigDataStore.edit { prefs ->
-            val damaged = encryptedPreferenceKeys.filter { key ->
-                val raw = prefs[key]
-                if (raw == null) false else {
-                    val result = cipher.decryptWithStatus(raw)
-                    result.isKeystoreFailure || runCatching {
-                        when (key) {
-                            llmConfigKey -> json.decodeFromString<LlmModelConfig>(result.plainText)
-                            imageConfigKey -> json.decodeFromString<ImageModelConfig>(result.plainText)
-                            imageHostConfigKey -> json.decodeFromString<ImageHostConfig>(result.plainText)
-                            costGovernanceConfigKey -> decodeBudget(result.plainText)
-                            else -> Unit
-                        }
-                    }.isFailure
-                }
+            val damaged = encryptedPreferenceKeys.mapNotNull { key ->
+                val raw = prefs[key] ?: return@mapNotNull null
+                val result = cipher.decryptWithStatus(raw)
+                val decodeFailed = !result.isKeystoreFailure && runCatching {
+                    when (key) {
+                        llmConfigKey -> json.decodeFromString<LlmModelConfig>(result.plainText)
+                        imageConfigKey -> json.decodeFromString<ImageModelConfig>(result.plainText)
+                        imageHostConfigKey -> json.decodeFromString<ImageHostConfig>(result.plainText)
+                        costGovernanceConfigKey -> decodeBudget(result.plainText)
+                        else -> Unit
+                    }
+                }.isFailure
+                if (result.isKeystoreFailure || decodeFailed) key to result.isKeystoreFailure else null
             }
             if (damaged.isNotEmpty()) {
-                check(cipher.resetKeyAlias()) { "无法创建恢复密钥，原配置已保留" }
-                for (key in damaged) {
+                if (damaged.any { it.second }) {
+                    check(cipher.resetKeyAlias()) { "无法创建恢复密钥，原配置已保留" }
+                }
+                for ((key, _) in damaged) {
                     if (key == costGovernanceConfigKey) prefs[budgetRecoveryRequired] = true
                     prefs.remove(key)
                 }

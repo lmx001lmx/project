@@ -449,9 +449,11 @@ class ComicBookStore(
             check(live != null && live.createdAtMs == source.createdAtMs && live.contentVersion == source.contentVersion &&
                 live.exportPaths() == source.exportPaths()) { "合集导出期间章节已变更：${source.id}" }
         }
+        require(files.isNotEmpty()) { "合集导出文件不能为空" }
         val directory = safeChild(projectDir(projectId), "omnibus").also(::ensureDirectory)
         val published = mutableListOf<File>()
         val manifestFile = safeChild(directory, "${files.first().nameWithoutExtension}.json")
+        var wroteManifest = false
         try {
             for (file in files) {
                 job?.ensureActive()
@@ -473,11 +475,12 @@ class ComicBookStore(
                 primarySources = if (wholeBook?.allPrimaries == true) ComicPublishManifest.sourceSnapshots(chapters) else emptyList()
             )
             writeFileAtomically(manifestFile, json.encodeToString(ComicOmnibusManifest.serializer(), manifest), task = null)
+            wroteManifest = true
             job?.ensureActive()
             published
         } catch (error: Throwable) {
             published.forEach { it.delete() }
-            manifestFile.delete()
+            if (wroteManifest) manifestFile.delete()
             throw error
         }
     }

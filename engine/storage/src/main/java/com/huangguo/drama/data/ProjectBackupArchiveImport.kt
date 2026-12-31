@@ -730,6 +730,12 @@ internal fun ProjectBackupManager.importPortableArchiveZipInternalImpl(
                 require(it.maxBudgetCny.isFinite() && it.maxBudgetCny >= 0.0) { "工程包制作预算配置无效" }
             }
         }
+        val restoredFilmPlansJson = (
+            readManifestSidecarJsonOrInline(
+                manifestField = parsedSidecarManifest.filmPlansEntryPath,
+                defaultEntryPath = FILM_PLANS_ENTRY
+            ) ?: extractedSidecarTexts[FILM_PLANS_ENTRY]
+        )?.trim()?.takeIf { it.isNotEmpty() }
         SidecarRestorePayload(
             archiveVersion = effectiveArchiveVersion,
             comicProductionSettings = settings,
@@ -757,6 +763,7 @@ internal fun ProjectBackupManager.importPortableArchiveZipInternalImpl(
             characterVariantsJson = restoredCharacterVariantsJson,
             projectArcJson = restoredProjectArcJson,
             shotSfxMixJson = restoredShotSfxMixJson,
+            filmPlansJson = restoredFilmPlansJson,
             webtoonRelationshipsJson = restoredWebtoonRelationshipsJson,
             webtoonPoseTemplatesJson = restoredWebtoonPoseTemplatesJson
         )

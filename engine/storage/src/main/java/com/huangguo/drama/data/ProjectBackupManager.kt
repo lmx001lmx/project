@@ -221,7 +221,8 @@ data class PortableArchiveSidecarManifest(
     val comicBibleEntryPath: String? = null,
     val comicProductionSettingsEntryPath: String? = null,
     val webtoonRelationshipsEntryPath: String? = null,
-    val webtoonPoseTemplatesEntryPath: String? = null
+    val webtoonPoseTemplatesEntryPath: String? = null,
+    val filmPlansEntryPath: String? = null
 )
 
 @Serializable
@@ -887,7 +888,8 @@ object ProjectBackupManager {
             comicBibleEntryPath = COMIC_BIBLE_ENTRY.takeIf { it in sidecarTextEntriesToPack },
             comicProductionSettingsEntryPath = COMIC_SETTINGS_ENTRY.takeIf { it in sidecarTextEntriesToPack },
             webtoonRelationshipsEntryPath = webtoonRelationshipsEntryPath,
-            webtoonPoseTemplatesEntryPath = webtoonPoseTemplatesEntryPath
+            webtoonPoseTemplatesEntryPath = webtoonPoseTemplatesEntryPath,
+            filmPlansEntryPath = FILM_PLANS_ENTRY.takeIf { it in sidecarTextEntriesToPack }
         )
 
         val normalizedProject = project.copy(

@@ -679,8 +679,13 @@ object ComicExporter {
         rightToLeft: Boolean = false,
         author: String = ""
     ): File {
-        val validFiles = imageFiles.filter { it.isFile && it.canRead() && it.length() > 0L && isDecodableImage(it) }
-        if (validFiles.isEmpty()) throw IOException("没有可导出的有效漫画图片")
+        if (imageFiles.isEmpty()) throw IOException("没有可导出的有效漫画图片")
+        val validFiles = imageFiles.map { file ->
+            if (!file.isFile || !file.canRead() || file.length() <= 0L || !isDecodableImage(file)) {
+                throw IOException("离线导出中止：图片缺失、不可读或已损坏（${file.name}）")
+            }
+            file
+        }
         val safeTitle = escapeXml(title.ifBlank { "未命名漫画" })
         val safeAuthor = escapeXml(author.trim())
         val initialMode = if (isWebtoon) "webtoon" else "page"

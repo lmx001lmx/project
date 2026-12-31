@@ -38,7 +38,9 @@ internal fun ComicBibleState.mapArchiveMedia(resolve: (String) -> String): Comic
                 outfits = entry.outfits.map { it.copy(referenceImagePath = ref(it.referenceImagePath)) },
                 frontPortraitPath = ref(entry.frontPortraitPath),
                 sidePortraitPath = ref(entry.sidePortraitPath),
-                backPortraitPath = ref(entry.backPortraitPath)
+                backPortraitPath = ref(entry.backPortraitPath),
+                headshotImagePath = ref(entry.headshotImagePath),
+                loungewearPortraitPath = ref(entry.loungewearPortraitPath)
             )
         },
         scenes = scenes.map { scene ->

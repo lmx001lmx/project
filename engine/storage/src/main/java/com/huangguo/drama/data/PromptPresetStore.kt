@@ -99,7 +99,7 @@ class PromptPresetStore(private val baseDir: File) {
         val normalized = preset.normalizedCustom(candidateId)
 
         return synchronized(lock) {
-            val existing = readCustomPresetsLocked().toMutableList()
+            val existing = readCustomPresetsLocked(failOnError = true).toMutableList()
             val index = existing.indexOfFirst { it.id == normalized.id }
             if (index >= 0) {
                 existing[index] = normalized
@@ -120,7 +120,7 @@ class PromptPresetStore(private val baseDir: File) {
             return false
         }
         return synchronized(lock) {
-            val existing = readCustomPresetsLocked()
+            val existing = readCustomPresetsLocked(failOnError = true)
             val updated = existing.filterNot { it.id == targetId }
             if (updated.size == existing.size) {
                 return@synchronized false
@@ -252,7 +252,7 @@ class PromptPresetStore(private val baseDir: File) {
         if (parsed.isEmpty()) return 0
 
         return synchronized(lock) {
-            val existing = readCustomPresetsLocked()
+            val existing = readCustomPresetsLocked(failOnError = true)
             val seenIds = existing.map { it.id }.toMutableSet()
             val toAdd = mutableListOf<PromptPreset>()
 
@@ -320,15 +320,35 @@ class PromptPresetStore(private val baseDir: File) {
         return saveCustomPreset(draft)
     }
 
-    private fun readCustomPresetsLocked(): List<PromptPreset> {
+    private fun readCustomPresetsLocked(failOnError: Boolean = false): List<PromptPreset> {
         if (!storageFile.exists() || !storageFile.isFile) return emptyList()
+        val raw = try {
+            storageFile.readText(Charsets.UTF_8)
+        } catch (io: java.io.IOException) {
+            if (failOnError) throw io
+            return emptyList()
+        }
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
         return try {
-            val raw = storageFile.readText(Charsets.UTF_8)
-            parsePresetsJson(raw)
+            presetJson.decodeFromString(presetListSerializer, trimmed)
                 .filter { it.id.isNotBlank() && it.id !in BUILT_IN_PRESET_IDS && it.name.isNotBlank() }
                 .map { it.copy(isBuiltIn = false) }
-        } catch (_: Exception) {
+        } catch (err: Exception) {
+            quarantineCorruptPresetsLocked()
+            if (failOnError) {
+                throw IllegalStateException("提示词预设文件已损坏，已备份原文件并中止覆盖写入", err)
+            }
             emptyList()
+        }
+    }
+
+    private fun quarantineCorruptPresetsLocked() {
+        runCatching {
+            if (storageFile.exists() && storageFile.isFile && storageFile.length() > 0L) {
+                val backup = File(baseDir, "${storageFile.name}.corrupt.${System.currentTimeMillis()}")
+                storageFile.copyTo(backup, overwrite = false)
+            }
         }
     }
 

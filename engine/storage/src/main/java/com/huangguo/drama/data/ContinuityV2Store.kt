@@ -72,7 +72,7 @@ class ContinuityV2Store(private val baseDir: File) {
         val normalizedProjectId = projectId.trim()
         require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
         val file = storeFileFor(normalizedProjectId)
-        val current = readSnapshotLocked(file, normalizedProjectId)
+        val current = readSnapshotLocked(file, normalizedProjectId, failOnIoError = true)
         val mutated = transform(current)
         val normalized = mutated.copy(
             projectId = normalizedProjectId,
@@ -115,7 +115,7 @@ class ContinuityV2Store(private val baseDir: File) {
         if (normalizedProjectId.isEmpty() || oldNumbersInNewOrder.isEmpty()) return@synchronized {}
         val file = storeFileFor(normalizedProjectId)
         if (!file.exists() || !file.isFile) return@synchronized {}
-        val previous = readSnapshotLocked(file, normalizedProjectId)
+        val previous = readSnapshotLocked(file, normalizedProjectId, failOnIoError = true)
         val oldToNew = HashMap<Int, Int>(oldNumbersInNewOrder.size)
         val newToOld = HashMap<Int, Int>(oldNumbersInNewOrder.size)
         oldNumbersInNewOrder.forEachIndexed { idx, oldEp ->
@@ -159,7 +159,7 @@ class ContinuityV2Store(private val baseDir: File) {
         val normalizedProjectId = projectId.trim()
         require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
         val file = storeFileFor(normalizedProjectId)
-        val current = readSnapshotLocked(file, normalizedProjectId)
+        val current = readSnapshotLocked(file, normalizedProjectId, failOnIoError = true)
         val now = if (chapter.updatedAtMs > 0L) chapter.updatedAtMs else System.currentTimeMillis()
         val normalizedChapter = chapter.copy(
             projectId = normalizedProjectId,
@@ -191,7 +191,7 @@ class ContinuityV2Store(private val baseDir: File) {
         val normalizedProjectId = projectId.trim()
         require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
         val file = storeFileFor(normalizedProjectId)
-        val current = readSnapshotLocked(file, normalizedProjectId)
+        val current = readSnapshotLocked(file, normalizedProjectId, failOnIoError = true)
         val normalizedId = override.id.trim().ifEmpty { UUID.randomUUID().toString() }
         val normalizedOverride = override.copy(
             id = normalizedId,
@@ -220,7 +220,7 @@ class ContinuityV2Store(private val baseDir: File) {
         if (normalizedProjectId.isEmpty() || normalizedId.isEmpty()) return@synchronized
         val file = storeFileFor(normalizedProjectId)
         if (!file.exists() || !file.isFile) return@synchronized
-        val current = readSnapshotLocked(file, normalizedProjectId)
+        val current = readSnapshotLocked(file, normalizedProjectId, failOnIoError = true)
         val filtered = current.shotOverrides.filterNot { it.id == normalizedId }
         if (filtered.size == current.shotOverrides.size) return@synchronized
         val updated = current.copy(
@@ -234,7 +234,7 @@ class ContinuityV2Store(private val baseDir: File) {
         val normalizedProjectId = projectId.trim()
         require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
         val file = storeFileFor(normalizedProjectId)
-        val current = readSnapshotLocked(file, normalizedProjectId)
+        val current = readSnapshotLocked(file, normalizedProjectId, failOnIoError = true)
         val normalizedId = baseline.id.trim().ifEmpty { UUID.randomUUID().toString() }
         val normalizedBaseline = baseline.copy(
             id = normalizedId,
@@ -262,7 +262,7 @@ class ContinuityV2Store(private val baseDir: File) {
         require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
         require(normalizedCharId.isNotEmpty()) { "characterId 不能为空" }
         val file = storeFileFor(normalizedProjectId)
-        val current = readSnapshotLocked(file, normalizedProjectId)
+        val current = readSnapshotLocked(file, normalizedProjectId, failOnIoError = true)
         val normalizedProfile = profile.copy(characterId = normalizedCharId)
         val sortedProfiles = (current.characterProfiles.filterNot { it.characterId == normalizedCharId } + normalizedProfile)
             .sortedBy { it.characterId }
@@ -279,7 +279,7 @@ class ContinuityV2Store(private val baseDir: File) {
         require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
         require(normalizedSceneId.isNotEmpty()) { "sceneId 不能为空" }
         val file = storeFileFor(normalizedProjectId)
-        val current = readSnapshotLocked(file, normalizedProjectId)
+        val current = readSnapshotLocked(file, normalizedProjectId, failOnIoError = true)
         val cleanAnchor = anchor.copy(
             sceneId = normalizedSceneId,
             sceneName = anchor.sceneName.trim(),
@@ -302,7 +302,7 @@ class ContinuityV2Store(private val baseDir: File) {
         val normalizedProjectId = projectId.trim()
         require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
         val file = storeFileFor(normalizedProjectId)
-        val current = readSnapshotLocked(file, normalizedProjectId)
+        val current = readSnapshotLocked(file, normalizedProjectId, failOnIoError = true)
         val normalizedId = entry.id.trim().ifEmpty { UUID.randomUUID().toString() }
         val normalizedEntry = entry.copy(
             id = normalizedId,
@@ -320,7 +320,7 @@ class ContinuityV2Store(private val baseDir: File) {
     private fun storeFileFor(projectId: String): File =
         File(baseDir, "$FILE_PREFIX${ContinuityStateStore.toSafeProjectId(projectId)}$FILE_SUFFIX")
 
-    private fun readSnapshotLocked(file: File, fallbackProjectId: String): ContinuityV2ProjectSnapshot {
+    private fun readSnapshotLocked(file: File, fallbackProjectId: String, failOnIoError: Boolean = false): ContinuityV2ProjectSnapshot {
         val cacheKey = file.absolutePath
         if (!file.exists() || !file.isFile) {
             memoryCache.remove(cacheKey)
@@ -337,8 +337,10 @@ class ContinuityV2Store(private val baseDir: File) {
         }
         val raw = try {
             file.readText(Charsets.UTF_8)
-        } catch (_: Exception) {
-            return cached?.snapshot ?: ContinuityV2ProjectSnapshot(projectId = fallbackProjectId)
+        } catch (err: Exception) {
+            if (cached != null) return cached.snapshot
+            if (failOnIoError) throw err
+            return ContinuityV2ProjectSnapshot(projectId = fallbackProjectId)
         }
         val decoded = parseSnapshotJsonOrNull(raw, fallbackProjectId)
         if (decoded == null) {

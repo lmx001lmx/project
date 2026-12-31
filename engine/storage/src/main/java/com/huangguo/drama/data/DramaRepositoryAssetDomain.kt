@@ -978,9 +978,9 @@ internal suspend fun DramaRepository.generateCharacterTurnaroundSheetImpl(
             if (character.referenceImageUrl.isBlank()) {
                 dao.upsertCharacter(character.copy(referenceImageUrl = targetFile.absolutePath).toEntity())
             }
-            replaceFileAtomically(staged, targetFile)
-            targetFile
         }
+        replaceFileAtomically(staged, targetFile)
+        targetFile
     } finally {
         withContext(NonCancellable + Dispatchers.IO) { staged.delete() }
     }

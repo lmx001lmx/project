@@ -238,8 +238,10 @@ class AgentModelSlotStore(
             withContext(Dispatchers.IO) {
                 val current = readPersistedStoreBlocking()
                 val updated = current.copy(approvalPolicy = safePolicy)
-                writePersistedStoreAtomically(updated)
-                _approvalPolicyState.value = safePolicy
+                synchronized(fileReadLock) {
+                    writePersistedStoreAtomically(updated)
+                    _approvalPolicyState.value = safePolicy
+                }
             }
         }
     }
@@ -334,18 +336,24 @@ class AgentModelSlotStore(
             }
         }
         if (next != null) synchronized(secretsLock) { writeSecretsFileOnlyLocked(next) }
-        try {
-            writePersistedStoreAtomically(current.copy(registry = registry, clearedKeyAliases = cleared))
-        } catch (err: Throwable) {
-            if (previous != null) runCatching { synchronized(secretsLock) { writeSecretsFileOnlyLocked(previous) } }
-            throw err
+        synchronized(fileReadLock) {
+            try {
+                writePersistedStoreAtomically(current.copy(registry = registry, clearedKeyAliases = cleared))
+            } catch (err: Throwable) {
+                if (previous != null) runCatching { synchronized(secretsLock) { writeSecretsFileOnlyLocked(previous) } }
+                throw err
+            }
+            synchronized(secretsLock) {
+                if (next != null) {
+                    cachedSecrets = next.toMap()
+                    _configuredKeyAliasesState.value = extractConfiguredAliases(next)
+                } else if (cachedSecrets != null) {
+                    _configuredKeyAliasesState.value = extractConfiguredAliases(cachedSecrets.orEmpty())
+                }
+            }
+            syncClearedAliasesInMemory(cleared)
+            _registryState.value = registry
         }
-        synchronized(secretsLock) {
-            if (next != null) cachedSecrets = next.toMap()
-            _configuredKeyAliasesState.value = extractConfiguredAliases(cachedSecrets.orEmpty())
-        }
-        syncClearedAliasesInMemory(cleared)
-        _registryState.value = registry
     }
 
     suspend fun deleteProfile(profileId: String): AgentModelRegistryState {
@@ -1044,6 +1052,8 @@ class AgentModelSlotStore(
                     usesIdleTimeout = true
                 )
             }
+        } catch (io: java.io.IOException) {
+            throw io
         } catch (_: Exception) {
             quarantineCorruptedFile(registryFile)
             registryCorrupted = true
@@ -1079,6 +1089,8 @@ class AgentModelSlotStore(
                     json.decodeFromString(stringMapSerializer, plain)
                 }
             }
+        } catch (io: java.io.IOException) {
+            throw io
         } catch (_: Exception) {
             quarantineCorruptedFile(encryptedSecretsFile)
             secretsCorrupted = true

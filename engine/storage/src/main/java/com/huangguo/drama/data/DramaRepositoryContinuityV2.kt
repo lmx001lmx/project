@@ -22,6 +22,7 @@ import com.huangguo.drama.domain.model.ShotOverrideAction
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** 章首“承接上一章”确认条三键操作。 */
@@ -392,54 +393,66 @@ suspend fun DramaRepository.applySilentBreathingTrim(
     candidateShotIds: Collection<String> = emptyList()
 ): Result<Int> = runSuspendCatching {
     withContext(Dispatchers.IO) {
-        val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
-        if (shots.isEmpty()) return@withContext 0
-        val lockedIds = getLockedShotIds()
-        val settingsById = shots.associate { it.id to readShotImageSettings(it) }
-        val allowFilter = candidateShotIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        val suggestions = WebtoonRhythmAuditor.buildSilentBreathingSuggestions(shots, settingsById)
-            .filter { cand ->
-                cand.shotId !in lockedIds && (allowFilter.isEmpty() || cand.shotId in allowFilter)
-            }
-        if (suggestions.isEmpty()) return@withContext 0
-        val suggestionById = suggestions.associateBy { it.shotId }
-        var trimmedCount = 0
-        val now = System.currentTimeMillis()
-        for (shot in shots) {
-            val cand = suggestionById[shot.id] ?: continue
-            val nextDialogue = if (cand.clearDialogue) "" else shot.dialogue
-            val nextNarration = if (cand.clearNarration) "" else shot.narration
-            val updatedShot = shot.copy(
-                dialogue = nextDialogue,
-                narration = nextNarration,
-                updatedAt = now
-            )
-            val prevSettings = settingsById[shot.id] ?: ShotImageSettings()
-            val updatedSettings = prevSettings.copy(
-                panelRhythm = if (prevSettings.panelRhythm == WebtoonPanelRhythm.STANDARD) {
-                    WebtoonPanelRhythm.LONG_EMOTION
-                } else {
-                    prevSettings.panelRhythm
-                },
-                gutterTransition = if (prevSettings.gutterTransition == WebtoonGutterTransition.DEFAULT) {
-                    WebtoonGutterTransition.BREATHING_WHITE
-                } else {
-                    prevSettings.gutterTransition
+        episodeShotMutationLock(episodeId).withLock {
+            lockedShotsMutex.withLock {
+                val shots = dao.getEpisodeShots(episodeId).map { it.toDomain() }.sortedBy { it.shotIndex }
+                if (shots.isEmpty()) return@withLock 0
+                val lockedIds = getLockedShotIds()
+                val settingsById = shots.associate { it.id to readShotImageSettings(it) }
+                val allowFilter = candidateShotIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                val suggestions = WebtoonRhythmAuditor.buildSilentBreathingSuggestions(shots, settingsById)
+                    .filter { cand ->
+                        cand.shotId !in lockedIds && (allowFilter.isEmpty() || cand.shotId in allowFilter)
+                    }
+                if (suggestions.isEmpty()) return@withLock 0
+                val suggestionById = suggestions.associateBy { it.shotId }
+                val now = System.currentTimeMillis()
+                val dbUpdates = mutableListOf<StoryboardShot>()
+                val sidecarUpdates = mutableListOf<Pair<StoryboardShot, ShotImageSettings>>()
+                var trimmedCount = 0
+                for (shot in shots) {
+                    val cand = suggestionById[shot.id] ?: continue
+                    if (shot.hasActiveShotWork()) continue
+                    val nextDialogue = if (cand.clearDialogue) "" else shot.dialogue
+                    val nextNarration = if (cand.clearNarration) "" else shot.narration
+                    val updatedShot = shot.copy(
+                        dialogue = nextDialogue,
+                        narration = nextNarration,
+                        updatedAt = now
+                    )
+                    val prevSettings = settingsById[shot.id] ?: ShotImageSettings()
+                    val updatedSettings = prevSettings.copy(
+                        panelRhythm = if (prevSettings.panelRhythm == WebtoonPanelRhythm.STANDARD) {
+                            WebtoonPanelRhythm.LONG_EMOTION
+                        } else {
+                            prevSettings.panelRhythm
+                        },
+                        gutterTransition = if (prevSettings.gutterTransition == WebtoonGutterTransition.DEFAULT) {
+                            WebtoonGutterTransition.BREATHING_WHITE
+                        } else {
+                            prevSettings.gutterTransition
+                        }
+                    )
+                    if (updatedShot.dialogue != shot.dialogue || updatedShot.narration != shot.narration) {
+                        dbUpdates += updatedShot
+                    }
+                    if (updatedSettings != prevSettings) {
+                        sidecarUpdates += updatedShot to updatedSettings
+                    }
+                    trimmedCount++
                 }
-            )
-            runInRoomTransaction {
-                if (updatedShot.dialogue != shot.dialogue || updatedShot.narration != shot.narration) {
-                    dao.upsertShot(updatedShot.toEntity())
+                if (trimmedCount == 0) return@withLock 0
+                runInRoomTransaction {
+                    if (dbUpdates.isNotEmpty()) {
+                        dao.upsertShots(dbUpdates.map { it.toEntity() })
+                    }
+                    dao.invalidateEpisodeExport(episodeId)
                 }
-                if (updatedSettings != prevSettings) {
+                sidecarUpdates.forEach { (shot, updatedSettings) ->
                     writeShotImageSettings(shot, updatedSettings)
                 }
+                trimmedCount
             }
-            trimmedCount++
         }
-        if (trimmedCount > 0) {
-            dao.invalidateEpisodeExport(episodeId)
-        }
-        trimmedCount
     }
 }

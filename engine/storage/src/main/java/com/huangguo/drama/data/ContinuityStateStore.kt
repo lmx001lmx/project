@@ -128,7 +128,7 @@ class ContinuityStateStore(private val baseDir: File) {
         require(normalizedDescription.isNotEmpty()) { "连续性状态描述不能为空" }
 
         val file = storeFileFor(normalizedProjectId)
-        val existing = readEntriesLocked(file, normalizedProjectId)
+        val existing = readEntriesLocked(file, normalizedProjectId, failOnIoError = true)
         val normalizedId = entry.id.trim().ifEmpty { UUID.randomUUID().toString() }
         val normalizedSubject = entry.subjectName.trim().ifEmpty { defaultSubjectFor(entry.category) }
         val normalizedEntry = entry.copy(
@@ -161,7 +161,7 @@ class ContinuityStateStore(private val baseDir: File) {
         val now = System.currentTimeMillis()
         for ((projectId, projectEntries) in grouped) {
             val file = storeFileFor(projectId)
-            val existing = readEntriesLocked(file, projectId)
+            val existing = readEntriesLocked(file, projectId, failOnIoError = true)
             val merged = LinkedHashMap<String, ContinuityEntry>(existing.size + projectEntries.size)
             for (item in existing) {
                 merged[item.id] = item
@@ -233,7 +233,7 @@ class ContinuityStateStore(private val baseDir: File) {
         val owner = projectId.trim()
         if (owner.isEmpty() || episodeIndex <= 0 || candidates.isEmpty()) return@synchronized 0
         val file = storeFileFor(owner)
-        val existing = readEntriesLocked(file, owner).toMutableList()
+        val existing = readEntriesLocked(file, owner, failOnIoError = true).toMutableList()
         val ids = existing.mapTo(hashSetOf()) { it.id }
         val observations = candidates.filter { it.description.isNotBlank() }.map { candidate ->
             val cleanSubject = candidate.subjectName.trim().ifEmpty { defaultSubjectFor(candidate.category) }
@@ -304,7 +304,7 @@ class ContinuityStateStore(private val baseDir: File) {
         val owner = projectId.trim()
         if (owner.isEmpty()) return@synchronized 0
         val file = storeFileFor(owner)
-        val existing = readEntriesLocked(file, owner)
+        val existing = readEntriesLocked(file, owner, failOnIoError = true)
         val seen = hashSetOf<ContinuityEntry>()
         val compacted = reconcileAutoRanges(existing).filter { entry ->
             !entry.isActive || entry.origin == ContinuityOrigin.MANUAL || entry.startEpisodeIndex <= 0 ||
@@ -324,7 +324,7 @@ class ContinuityStateStore(private val baseDir: File) {
         val owner = projectId.trim()
         if (owner.isEmpty()) return@synchronized 0
         val file = storeFileFor(owner)
-        val existing = readEntriesLocked(file, owner)
+        val existing = readEntriesLocked(file, owner, failOnIoError = true)
         val remaining = sortEntries(existing.filterNot { it.origin == ContinuityOrigin.AUTO })
         val removed = existing.size - remaining.size
         if (removed > 0) {
@@ -339,7 +339,7 @@ class ContinuityStateStore(private val baseDir: File) {
         require(normalizedProjectId.isNotEmpty()) { "projectId 不能为空" }
         val normalizedEntryId = entryId.trim()
         val file = storeFileFor(normalizedProjectId)
-        val existing = readEntriesLocked(file, normalizedProjectId)
+        val existing = readEntriesLocked(file, normalizedProjectId, failOnIoError = true)
         val entry = existing.firstOrNull { it.id == normalizedEntryId } ?: return@synchronized false
         if (entry.isActive != active) {
             val updated = entry.copy(isActive = active, updatedAtMs = System.currentTimeMillis())
@@ -356,7 +356,7 @@ class ContinuityStateStore(private val baseDir: File) {
         val normalizedProjectId = projectId.trim()
         val normalizedEntryId = entryId.trim()
         val file = storeFileFor(normalizedProjectId)
-        val existing = readEntriesLocked(file, normalizedProjectId)
+        val existing = readEntriesLocked(file, normalizedProjectId, failOnIoError = true)
         val remaining = sortEntries(existing.filterNot { it.id == normalizedEntryId })
         if (remaining.size != existing.size) {
             writeEntriesAtomicallyLocked(file, normalizedProjectId, remaining)
@@ -925,7 +925,7 @@ class ContinuityStateStore(private val baseDir: File) {
         }
     }
 
-    private fun readEntriesLocked(file: File, fallbackProjectId: String): List<ContinuityEntry> {
+    private fun readEntriesLocked(file: File, fallbackProjectId: String, failOnIoError: Boolean = false): List<ContinuityEntry> {
         val cacheKey = file.absolutePath
         if (!file.exists() || !file.isFile) {
             val legacyFile = legacyCandidateFilesFor(fallbackProjectId)
@@ -967,8 +967,10 @@ class ContinuityStateStore(private val baseDir: File) {
         }
         val raw = try {
             file.readText(Charsets.UTF_8)
-        } catch (_: Exception) {
-            return cached?.entries ?: emptyList()
+        } catch (err: Exception) {
+            if (cached != null) return cached.entries
+            if (failOnIoError) throw err
+            return emptyList()
         }
         val parsed = parseEntriesJsonOrNull(raw, fallbackProjectId)
         if (parsed == null) {

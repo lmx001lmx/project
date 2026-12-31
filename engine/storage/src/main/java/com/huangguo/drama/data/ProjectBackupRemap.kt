@@ -504,6 +504,11 @@ internal fun ProjectBackupManager.remapEpisodeSnapshotsJson(
                 "快照镜头不属于当前章节"
             }
             val shot = record.toStoryboardShot().detachSourceTask()
+            val restoredSfxCue = record.sfxCue
+                .split("+")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(" + ") { token -> restoreAsset(token).ifBlank { token } }
             SnapshotShotRecord.fromShot(shot.copy(
                 id = shotIdMap.getOrPut(shot.id) { newId("shot") },
                 projectId = newProjectId,
@@ -511,7 +516,13 @@ internal fun ProjectBackupManager.remapEpisodeSnapshotsJson(
                 characterIds = shot.characterIds.mapNotNull { characterIdMap[it] },
                 sceneId = sceneIdMap[shot.sceneId].orEmpty(),
                 keyframeLocalPath = restoreAsset(shot.keyframeLocalPath)
-            ))
+            )).copy(
+                sfxCue = restoredSfxCue,
+                transitionType = record.transitionType,
+                trimStartMs = record.trimStartMs,
+                trimEndMs = record.trimEndMs,
+                audioOffsetMs = record.audioOffsetMs
+            )
         }
         snapshot.copy(id = newId("snap"), projectId = newProjectId, episodeId = episodeId, shots = shots)
     }

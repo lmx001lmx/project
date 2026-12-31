@@ -150,13 +150,6 @@ fun writePoseTemplateList(manifestFile: File, items: List<WebtoonPoseTemplate>) 
 
         val kept = items.take(MAX_POSE_TEMPLATES)
         val keptPaths = kept.mapNotNull { runCatching { File(it.imagePath).canonicalPath }.getOrNull() }.toSet()
-        // 删除被截断或被替换移出的旧图片，杜绝 images/pose_*.png 孤儿累积
-        (items.drop(MAX_POSE_TEMPLATES) + previous).forEach { entry ->
-            val canon = runCatching { File(entry.imagePath).canonicalPath }.getOrNull()
-            if (canon != null && canon !in keptPaths) {
-                deleteOwnedPoseImageIfSafe(manifestFile, entry.imagePath)
-            }
-        }
 
         val tmp = File(manifestFile.parentFile, ".${manifestFile.name}.${java.util.UUID.randomUUID()}.tmp")
         try {
@@ -173,6 +166,14 @@ fun writePoseTemplateList(manifestFile: File, items: List<WebtoonPoseTemplate>) 
         } catch (e: Exception) {
             runCatching { tmp.delete() }
             throw e
+        }
+
+        // 清单原子替换成功后再清理被截断或移出的旧图片，避免写入失败导致数据损坏
+        (items.drop(MAX_POSE_TEMPLATES) + previous).forEach { entry ->
+            val canon = runCatching { File(entry.imagePath).canonicalPath }.getOrNull()
+            if (canon != null && canon !in keptPaths) {
+                deleteOwnedPoseImageIfSafe(manifestFile, entry.imagePath)
+            }
         }
     }
 }
@@ -282,9 +283,14 @@ suspend fun DramaRepository.saveShotAsWebtoonPoseTemplate(
             preferredPreprocessor = preferredPreprocessor
         )
         val manifest = poseTemplateManifestFile(shot.projectId)
-        ProjectSidecarRegistry.withCanonicalPathLock(manifest) {
-            val existing = readPoseTemplateListUnlocked(manifest)
-            writePoseTemplateList(manifest, listOf(entry) + existing)
+        try {
+            ProjectSidecarRegistry.withCanonicalPathLock(manifest) {
+                val existing = readPoseTemplateListUnlocked(manifest)
+                writePoseTemplateList(manifest, listOf(entry) + existing)
+            }
+        } catch (t: Throwable) {
+            runCatching { copiedFile.delete() }
+            throw t
         }
         entry
     }
