@@ -16,10 +16,8 @@ import com.huangguo.drama.domain.model.ComfyUiConfig
 import com.huangguo.drama.domain.model.ComfyUiIpAdapterConfig
 import com.huangguo.drama.domain.model.ComfyUiRegionalConfig
 import com.huangguo.drama.domain.model.ComfyUiRegionalMode
-import com.huangguo.drama.domain.model.DetailInsertFocus
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
-import com.huangguo.drama.domain.model.ShotCameraAngle
 import com.huangguo.drama.domain.model.StoryboardShot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -83,7 +81,7 @@ class Batch2And3HardeningTest {
         val carryEntry = visibleEntry.copy(
             id = "carry_1",
             timestamp = 2_000L,
-            action = ActualCostLedgerAnalyzer.BUDGET_CARRY,
+            action = BUDGET_CARRY,
             amountCny = 1.5
         )
         val entries = listOf(visibleEntry, carryEntry)

@@ -947,7 +947,7 @@ suspend fun DramaRepository.batchApplyShotDirection(
         require(episodeId.isNotBlank() && targetIdSet.isNotEmpty()) { "请先选择要批量设置的同场分镜" }
         val reserved = mutableListOf<String>()
         val written = mutableListOf<Pair<StoryboardShot, ShotImageSettings>>()
-        lockedShotsMutex.withLock {
+        val appliedCount = lockedShotsMutex.withLock {
             val lockedIds = getLockedShotIds()
             val orderedTargets = dao.getEpisodeShots(episodeId)
                 .map { it.toDomain() }
@@ -1032,10 +1032,11 @@ suspend fun DramaRepository.batchApplyShotDirection(
             } finally {
                 reserved.forEach { activeShotImageActions.remove(it) }
             }
+            orderedTargets.size
         }
-        val skippedLocked = targetIdSet.size - orderedTargets.size
+        val skippedLocked = targetIdSet.size - appliedCount
         buildString {
-            append("已为 ${orderedTargets.size} 个同场分镜批量套用导演配置")
+            append("已为 $appliedCount 个同场分镜批量套用导演配置")
             if (applyWardrobeProgression) {
                 append(if (includeUndressingStages) "（含 7 阶褪衣递进）" else "（含仪态阶梯递进）")
             }

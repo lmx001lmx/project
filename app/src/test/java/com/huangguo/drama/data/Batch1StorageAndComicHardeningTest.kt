@@ -87,7 +87,8 @@ class Batch1StorageAndComicHardeningTest {
             store.publishOmnibus(
                 projectId = "proj_empty",
                 chapters = emptyList(),
-                files = emptyList()
+                files = emptyList(),
+                job = null
             )
         }
         assertTrue(result.exceptionOrNull() is IllegalArgumentException)
@@ -139,7 +140,10 @@ class Batch1StorageAndComicHardeningTest {
                 PromptPreset(
                     id = "custom_1",
                     name = "测试预设",
-                    category = PresetCategory.LIGHTING,
+                    category = PresetCategory.CINEMA_LIGHTING,
+                    lensSpec = "",
+                    lightingSpec = "",
+                    colorGradeSpec = "",
                     promptSuffix = "冷月逆光",
                     isBuiltIn = false
                 )
@@ -202,8 +206,8 @@ class Batch1StorageAndComicHardeningTest {
         val project = DramaProject(
             id = "proj_src",
             title = "归档完整性测试",
-            genre = DramaGenre.ROMANCE,
-            synopsis = "测试"
+            genre = DramaGenre.DOMINEERING_CEO,
+            logline = "测试"
         )
         val episode = Episode(
             id = "ep_1",
