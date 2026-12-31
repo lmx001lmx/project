@@ -38,9 +38,13 @@ fun ComicPanel.meetsQuality(gate: ComicQualityGate?, vision: AgentModelProfile?)
         isUsable()
     }
 
-fun ComicPanel.hasPassingScore(requireVision: Boolean, threshold: Int = ComicQualityGate.DEFAULT_PASS_THRESHOLD) =
-    qualityScore >= threshold && (qualityStatus == ComicQualityStatus.VISION_PASSED ||
-        (!requireVision && qualityStatus == ComicQualityStatus.LOCAL_ONLY))
+fun ComicPanel.hasPassingScore(requireVision: Boolean, threshold: Int = ComicQualityGate.DEFAULT_PASS_THRESHOLD): Boolean {
+    if (qualityScore < threshold) return false
+    if (qualityStatus == ComicQualityStatus.VISION_PASSED) return true
+    val localAccepted = qualityStatus == ComicQualityStatus.LOCAL_ONLY &&
+        (!requireVision || recheckResult?.manualReviewRequired == true)
+    return localAccepted
+}
 
 /** A local file check cannot supersede an unresolved visual review, even after a model is removed. */
 fun ComicPanel.needsVisionReview(threshold: Int = ComicQualityGate.DEFAULT_PASS_THRESHOLD): Boolean =
@@ -119,7 +123,8 @@ data class ComicPanelQualityReport(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val defectBoxes: List<VisionDefectBox> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val rubricScores: Map<String, Int> = emptyMap(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val observedStates: List<com.huangguo.drama.domain.model.CharacterSceneState> = emptyList(),
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val stateMismatches: List<String> = emptyList()
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val stateMismatches: List<String> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val manualReviewRequired: Boolean = false
 )
 
 fun ComicPanelQualityReport.primaryDefectCropHint(): String {
@@ -284,8 +289,9 @@ class ComicQualityGate(
             )
         }
 
-        val report = buildReportFromVision(panel, artStyle, visionResult)
+        val report = buildReportFromVision(panel, artStyle, visionResult, localMetrics, localStyleIssues)
         if (report.status == ComicQualityStatus.VISION_ERROR) return report.copy(localMetrics = localMetrics)
+        if (report.manualReviewRequired) return report
         val mergedIssues = (report.issues + localStyleIssues).distinct()
         val withRefs = if (comparison.isEmpty()) report else report.copy(summary = "对照 ${comparison.size} 张参考图 · ${report.summary}")
         val finalSummary = if (localStyleIssues.isNotEmpty()) {
@@ -465,13 +471,20 @@ class ComicQualityGate(
     private fun buildReportFromVision(
         panel: ComicPanel,
         artStyle: ComicArtStyle,
-        result: VisionInspectionResult
+        result: VisionInspectionResult,
+        localMetrics: ComicLocalStyleMetrics? = null,
+        localStyleIssues: List<String> = emptyList()
     ): ComicPanelQualityReport {
-        if (result.reviewError) return ComicPanelQualityReport(
-            panelId = panel.id, panelIndex = panel.panelIndex, passed = false, score = 0,
-            summary = result.summary, issues = result.issues, usedVisionBackend = true,
-            status = ComicQualityStatus.VISION_ERROR
-        )
+        if (result.reviewError) {
+            if (result.safetyRefusal && isAgnesOrAdultPanel(panel)) {
+                return buildSafetyRefusalLocalReport(panel, localMetrics, localStyleIssues)
+            }
+            return ComicPanelQualityReport(
+                panelId = panel.id, panelIndex = panel.panelIndex, passed = false, score = 0,
+                summary = result.summary, issues = result.issues, usedVisionBackend = true,
+                status = ComicQualityStatus.VISION_ERROR
+            )
+        }
         val normalizedScore = result.score.coerceIn(0, 100)
         val cleanedIssues = result.issues
             .map { it.trim() }
@@ -532,6 +545,41 @@ class ComicQualityGate(
             recommendedRepairAction = recommendedAction,
             defectBoxes = result.defectBoxes,
             rubricScores = result.rubricScores
+        )
+    }
+
+    private fun isAgnesOrAdultPanel(panel: ComicPanel): Boolean {
+        val model = panel.actualModelName.ifBlank { panel.modelOverride }.lowercase(Locale.ROOT)
+        if (model.contains("agnes")) return true
+        if (panel.routeReason == "SCENE_ADULT_DIRECT" || panel.routeReason == "MODERATION_FALLBACK") return true
+        return panel.director?.anyWardrobeSuppressesBase() == true
+    }
+
+    private fun buildSafetyRefusalLocalReport(
+        panel: ComicPanel,
+        localMetrics: ComicLocalStyleMetrics?,
+        localStyleIssues: List<String>
+    ): ComicPanelQualityReport {
+        val penalty = localStyleIssues.size * 10
+        val score = (LOCAL_FALLBACK_SCORE - penalty).coerceIn(0, 100)
+        val passed = score >= effectivePassThreshold
+        val summary = buildString {
+            append("视觉审核触发风控拒检，已降级为本地基础检查（待人工复核）")
+            if (localStyleIssues.isNotEmpty()) {
+                append(" · 定量提示：").append(localStyleIssues.joinToString("；"))
+            }
+        }
+        return ComicPanelQualityReport(
+            panelId = panel.id,
+            panelIndex = panel.panelIndex,
+            passed = passed,
+            score = score,
+            summary = summary,
+            issues = (localStyleIssues + "视觉审核触发风控拒检，建议人工复核").distinct(),
+            usedVisionBackend = true,
+            status = ComicQualityStatus.LOCAL_ONLY,
+            localMetrics = localMetrics,
+            manualReviewRequired = true
         )
     }
 

@@ -581,8 +581,12 @@ internal suspend fun DramaRepository.batchGenerateShotKeyframesImpl(
                 if (fallbackResolved != null) {
                     fallbackResolved
                 } else {
-                    val profile = shotSettings.profileId
-                    configs.getOrPut(profile) { configStore.imageConfigForShot(profile) }
+                    val key = if (shotSettings.profileId.isBlank() && hasUndressedShotLock(shotSettings)) {
+                        "__adult_direct__"
+                    } else {
+                        shotSettings.profileId
+                    }
+                    configs.getOrPut(key) { resolveShotImageConfigWithAdultDirect(shotSettings) }
                 }
             }
         }
@@ -594,7 +598,14 @@ internal suspend fun DramaRepository.batchGenerateShotKeyframesImpl(
     val maxConsecutiveFailures = configs.minOfOrNull { it.effectiveMaxConsecutiveFailures() }
         ?: ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
     return runBoundedShotKeyframes(shotIds, maxConcurrency, maxConsecutiveFailures) { shotId ->
-        generateShotKeyframeImpl(shotId, expectedConfig = routes.getValue(shotId).getOrThrow())
+        val routeCfg = routes.getValue(shotId).getOrThrow()
+        if (fallbackResolved != null) {
+            kotlinx.coroutines.withContext(ShotImageOverrideConfig(routeCfg)) {
+                generateShotKeyframeImpl(shotId, expectedConfig = routeCfg)
+            }
+        } else {
+            generateShotKeyframeImpl(shotId, expectedConfig = routeCfg)
+        }
     }
 }
 

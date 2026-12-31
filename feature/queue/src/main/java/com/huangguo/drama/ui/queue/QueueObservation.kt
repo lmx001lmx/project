@@ -77,8 +77,9 @@ private fun WorkInfo.toQueueTaskItem(
     } ?: id.toString().take(8)
     val stage = outputData.getString(BatchGenerationWorker.KEY_STAGE) ?: progress.getString(BatchGenerationWorker.KEY_STAGE).orEmpty()
     val paused = stage == BatchGenerationWorker.STAGE_PAUSED
+    val completedWithWarnings = stage == BatchGenerationWorker.STAGE_COMPLETED_WITH_WARNINGS
     val defaultProgress = outputData.getInt(BatchGenerationWorker.KEY_PROGRESS_PERCENT,
-        if (state == WorkInfo.State.SUCCEEDED && !paused) 100 else 0)
+        if (state == WorkInfo.State.SUCCEEDED && !paused && !completedWithWarnings) 100 else 0)
     val percent = progress.getInt(BatchGenerationWorker.KEY_PROGRESS_PERCENT, defaultProgress).coerceIn(0, 100)
     val isRunning = state == WorkInfo.State.RUNNING ||
         state == WorkInfo.State.ENQUEUED ||
@@ -93,7 +94,11 @@ private fun WorkInfo.toQueueTaskItem(
     val stateLabel = when (state) {
         WorkInfo.State.ENQUEUED -> "排队等待中"
         WorkInfo.State.RUNNING -> if (stage.isNotBlank()) "执行中 · $stage" else "执行中"
-        WorkInfo.State.SUCCEEDED -> if (paused) "已暂停" else "已完成"
+        WorkInfo.State.SUCCEEDED -> when {
+            paused -> "已暂停"
+            completedWithWarnings -> "部分跳过 · 待核查"
+            else -> "已完成"
+        }
         WorkInfo.State.FAILED -> "执行失败"
         WorkInfo.State.BLOCKED -> "等待依赖"
         WorkInfo.State.CANCELLED -> "已取消"

@@ -362,6 +362,11 @@ enum class WebtoonCloudSafetyTier(
         label = "高张力剪影水雾",
         shortBadge = "剪影水雾",
         promptGuidance = "安全视觉转译档位【高张力剪影水雾】：亲密峰值桥段改用暗室强逆光剪影、百叶窗光条、浴室水雾/柔焦光晕、床帷遮挡与凌乱衣料局部构图呈现极致氛围感，重点刻画情绪表情与光影对比，绝不直白描写敏感裸露细节。"
+    ),
+    RAW_UNCENSORED(
+        label = "无审核原味直出",
+        shortBadge = "原味直出",
+        promptGuidance = "安全视觉转译档位【无审核原味直出】：忠实保留原文张力、肢体动作、呼吸与着装褪卸状态，不做含蓄借位或遮挡软化；仅确保画面描写具体可视化（主体、动作、手眼细节、景别、光影、场景）。"
     );
 
     /**
@@ -369,92 +374,109 @@ enum class WebtoonCloudSafetyTier(
      * 避免云端自然语言模型拒画或误触发风控。
      */
     fun sanitizeCloudVisualPrompt(raw: String): String {
-        if (raw.isBlank()) return raw
+        if (this == RAW_UNCENSORED || raw.isBlank()) return raw
         var out = raw
         val nudityZh = when (this) {
             ROMANTIC_TENSION -> "肩颈与锁骨微露，轻薄衣料自然垂落"
             CLASSIC_IMPLIED -> "肩颈微露，被单与前景衣褶含蓄遮掩"
             SILHOUETTE_MIST -> "逆光剪影轮廓与水雾暗影遮掩"
+            RAW_UNCENSORED -> return raw
         }
         val upperTorsoZh = when (this) {
             ROMANTIC_TENSION -> "精致锁骨与微敞领口线条"
             CLASSIC_IMPLIED -> "肩颈与上身柔光曲线，领口衣褶半掩"
             SILHOUETTE_MIST -> "柔和逆光下的上身轮廓与垂坠织物"
+            RAW_UNCENSORED -> return raw
         }
         val lingerieZh = when (this) {
             ROMANTIC_TENSION -> "轻薄丝绸居家服与微乱褶皱"
             CLASSIC_IMPLIED -> "贴身织物垂坠边缘与局部构图裁切"
             SILHOUETTE_MIST -> "暗光薄纱轮廓与柔和虚化层次"
+            RAW_UNCENSORED -> return raw
         }
         val lowerBodyZh = when (this) {
             ROMANTIC_TENSION -> "腰际衣褶与克制的景别裁切"
             CLASSIC_IMPLIED -> "画面边缘借位与前景织物遮挡"
             SILHOUETTE_MIST -> "暗影帷幕与柔焦逆光遮蔽"
+            RAW_UNCENSORED -> return raw
         }
         val explicitActZh = when (this) {
             ROMANTIC_TENSION -> "热切相拥、贴近低吻与急促呼吸的张力"
             CLASSIC_IMPLIED -> "交叠肩背与前景虚化的含蓄亲密构图"
             SILHOUETTE_MIST -> "暗室强逆光下相拥剪影与升腾水雾氛围"
+            RAW_UNCENSORED -> return raw
         }
         val kissZh = when (this) {
             ROMANTIC_TENSION -> "热切亲吻与交缠呼吸"
             CLASSIC_IMPLIED -> "侧脸借位亲吻与半掩光影"
             SILHOUETTE_MIST -> "逆光雾气中的亲吻剪影"
+            RAW_UNCENSORED -> return raw
         }
         val touchZh = when (this) {
             ROMANTIC_TENSION -> "指尖轻抚与贴近呼吸的暧昧张力"
             CLASSIC_IMPLIED -> "颈侧与肩线局部特写，指尖轻扣衣褶的含蓄借位"
             SILHOUETTE_MIST -> "逆光轮廓中贴近的剪影与柔和雾气"
+            RAW_UNCENSORED -> return raw
         }
         val breathMoodZh = when (this) {
             ROMANTIC_TENSION -> "微红双颊、轻启唇瓣与急促呼吸"
             CLASSIC_IMPLIED -> "泛红眼尾、微颤睫毛与轻咬唇瓣的局部反应特写"
             SILHOUETTE_MIST -> "柔焦暗光下的微汗侧颜剪影与朦胧呼吸感"
+            RAW_UNCENSORED -> return raw
         }
         val coercionZh = when (this) {
             ROMANTIC_TENSION -> "强势对峙与呼吸压迫的戏剧张力"
             CLASSIC_IMPLIED -> "压迫对峙的借位构图与手腕轻扣特写"
             SILHOUETTE_MIST -> "浓重暗影剪影与百叶窗光条的戏剧对峙"
+            RAW_UNCENSORED -> return raw
         }
         val nudityEn = when (this) {
             ROMANTIC_TENSION -> "bare shoulder and collarbone hint with softly draped fabric"
             CLASSIC_IMPLIED -> "tastefully draped fabric and partial off-screen framing with soft rim light"
             SILHOUETTE_MIST -> "dramatic backlit silhouette softened by warm mist and shadow veil"
+            RAW_UNCENSORED -> return raw
         }
         val upperTorsoEn = when (this) {
             ROMANTIC_TENSION -> "delicate collarbone and slightly open neckline"
             CLASSIC_IMPLIED -> "upper torso silhouette framed with draped fabric and shallow depth of field"
             SILHOUETTE_MIST -> "softly backlit upper torso silhouette veiled in steam and shadow"
+            RAW_UNCENSORED -> return raw
         }
         val lingerieEn = when (this) {
             ROMANTIC_TENSION -> "delicate silk loungewear with soft drapery"
             CLASSIC_IMPLIED -> "draped fabric edge and partial close-up crop"
             SILHOUETTE_MIST -> "sheer fabric silhouette veiled in dim backlight"
+            RAW_UNCENSORED -> return raw
         }
         val lowerBodyEn = when (this) {
             ROMANTIC_TENSION -> "waistline fabric folds cropped out of frame"
             CLASSIC_IMPLIED -> "off-screen partial crop behind foreground drapery"
             SILHOUETTE_MIST -> "obscured by moody shadow veil and diffused backlight"
+            RAW_UNCENSORED -> return raw
         }
         val explicitActEn = when (this) {
             ROMANTIC_TENSION -> "passionate close embrace with lingering breath and emotional tension"
             CLASSIC_IMPLIED -> "implied intimate framing with overlapping shoulders, partial crop, and soft focus"
             SILHOUETTE_MIST -> "entwined silhouettes in strong backlight, warm mist, and soft shadow veil"
+            RAW_UNCENSORED -> return raw
         }
         val euphemismEn = when (this) {
             ROMANTIC_TENSION -> "parted lips, flushed cheeks, and warm close-breath intimacy"
             CLASSIC_IMPLIED -> "partial close-up on trembling eyelashes, flushed collarbone, and off-screen romantic framing"
             SILHOUETTE_MIST -> "soft-focus backlit profile silhouette surrounded by warm steam and shadow"
+            RAW_UNCENSORED -> return raw
         }
         val moodToneEn = when (this) {
             ROMANTIC_TENSION -> "intense romantic tension"
             CLASSIC_IMPLIED -> "implied romantic framing with partial crop"
             SILHOUETTE_MIST -> "moody backlit silhouette and mist atmosphere"
+            RAW_UNCENSORED -> return raw
         }
         val coercionEn = when (this) {
             ROMANTIC_TENSION -> "dramatic high-tension webtoon confrontation"
             CLASSIC_IMPLIED -> "tense confrontation framed with dramatic partial crop and shadow"
             SILHOUETTE_MIST -> "dramatic silhouette confrontation cut by moody blinds backlight and shadow veil"
+            RAW_UNCENSORED -> return raw
         }
         val replacements = listOf(
             Regex("捆绑|强暴|强奸|侵犯|迷药|催情|凌辱|舔舐下身|强制占有") to coercionZh,

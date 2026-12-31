@@ -302,17 +302,17 @@ fun ComicBibleSheet(
                             Text("控制编剧与云端生图将高张力桥段自动转译为含蓄借位/剪影水雾，减少审核拒图。",
                                 fontSize = 12.sp, color = HuangguoColors.TextMuted)
                             val options = listOf<WebtoonCloudSafetyTier?>(null) + WebtoonCloudSafetyTier.entries
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 options.forEach { tier ->
                                     val selected = state.cloudSafetyTier == tier
                                     val label = tier?.shortBadge ?: "关闭"
                                     OutlinedButton(
                                         onClick = { state = state.copy(cloudSafetyTier = tier) },
-                                        modifier = Modifier.weight(1f),
-                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                         colors = ButtonDefaults.outlinedButtonColors(
                                             containerColor = if (selected) HuangguoColors.MangoGold.copy(alpha = 0.2f) else Color.Transparent,
                                             contentColor = if (selected) HuangguoColors.MangoGold else HuangguoColors.TextMuted

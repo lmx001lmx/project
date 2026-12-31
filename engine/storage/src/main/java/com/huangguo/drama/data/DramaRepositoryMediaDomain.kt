@@ -7,12 +7,10 @@ import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
 import com.huangguo.drama.data.remote.BudgetReservation
-import com.huangguo.drama.data.remote.CloudImagePanelContext
 import com.huangguo.drama.data.remote.ComfyUiPanelContext
 import com.huangguo.drama.data.remote.ImageGenerationResult
 import com.huangguo.drama.data.remote.ModelSubmission
 import com.huangguo.drama.data.remote.isNaturalLanguageCloudModel
-import com.huangguo.drama.comic.ComicBibleStore
 import com.huangguo.drama.comic.ComicImageBinding
 import com.huangguo.drama.domain.ProductionCostEstimate
 import com.huangguo.drama.domain.ProductionCostEstimator
@@ -58,7 +56,7 @@ internal suspend fun DramaRepository.prepareShotImage(
     shot: StoryboardShot
 ): PreparedShotImage = withContext(Dispatchers.IO) {
     val settings = readShotImageSettings(shot)
-    val imgCfg = configStore.imageConfigForShot(settings.profileId)
+    val imgCfg = resolveShotImageConfigWithAdultDirect(settings)
     val project = dao.getProject(shot.projectId)?.toDomain() ?: error("项目不存在")
     val chars = dao.getCharacters(project.id).map { it.toDomain() }
     val scene = shot.sceneId.takeIf { it.isNotBlank() }?.let { dao.getScene(it)?.toDomain() }
@@ -221,174 +219,152 @@ suspend fun DramaRepository.generateShotKeyframeImpl(
     }
     val project = prepared.project
     val preview = prepared.preview
-    val refUrls = withContext(Dispatchers.IO) {
-        val sources = preview.settings.selectReferences(prepared.automaticReferences, preview.referenceLimit)
-        sources.map { path ->
-            if (imgCfg.usesLocalAssetUpload() || path.startsWith("https://", true) || path.startsWith("http://", true)) path
-            else {
-                val file = resolveExistingLocalFile(path) ?: error("分镜参考图缺失，请重新绑定")
-                uploadLocalImageToHost(file).getOrThrow().trim().also {
-                    require(it.startsWith("https://", true) || it.startsWith("http://", true)) { "分镜参考图上传失败，未提交生图" }
-                }
-            }
-        }.distinct()
-    }
+    val resolvedRefs = resolveShotReferencesWithHeadCrop(
+        project = project,
+        shot = shot,
+        settings = preview.settings,
+        imgCfg = imgCfg,
+        automaticReferences = prepared.automaticReferences,
+        referenceLimit = preview.referenceLimit
+    )
+    val refUrls = resolvedRefs.refUrls
     val estImageCost = estimateImageCallCostCny(imgCfg)
     val generated = try {
-        withMediaBudgetReservation(
-            projectId = project.id,
-            estimatedCostCny = estImageCost,
-            stageLabel = "分镜关键帧生图(${imgCfg.providerType.displayName})",
-            beforeDispatch = {
-                verifyMediaPlanImage(imgCfg, shotId)
-                check(configStore.imageConfigForShot(preview.settings.profileId).sameBillingRoute(imgCfg)) {
-                    "绘图模型已变化，请重新确认后生成"
-                }
-                check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
-                    "分镜已变化或锁定，已取消关键帧生成"
-                }
-            }
-        ) { charge ->
         val effectiveImgCfg = preview.settings.applyComfyOverrides(imgCfg)
         val controlNetPath = preview.settings.controlNetOverride?.referenceImagePath?.trim()?.takeIf(String::isNotEmpty)
         val effectiveSeed = preview.settings.seed ?: prepared.seed
         val effectiveAspectRatio = preview.settings.effectiveAspectRatio(project.aspectRatio)
-        val requestKeyframe: suspend () -> ImageGenerationResult = {
-            svc.generateKeyframe(
-                config = effectiveImgCfg,
-                prompt = preview.positivePrompt,
-                shotLabel = "镜#${shot.shotIndex} · ${shot.scale.label}",
-                outputName = "kf_${shot.id}_${System.currentTimeMillis()}",
-                accentColor = project.coverColorStart,
-                secondaryColor = project.coverColorEnd,
-                referenceImageUrls = refUrls,
-                aspectRatio = effectiveAspectRatio,
-                seed = effectiveSeed,
-                negativePrompt = preview.negativePrompt,
-                strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE,
-                denoise = preview.settings.denoiseStrength?.toDouble(),
-                controlNetImagePath = controlNetPath
-            )
+        val checkShotReady: suspend () -> Unit = {
+            check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
+                "分镜已变化或锁定，已取消关键帧生成"
+            }
         }
-        val result = if (effectiveImgCfg.providerType == ImageProviderType.COMFYUI) {
-            val (structuredPos, structuredNeg) = preview.settings.extractComfyStructuredTags(
-                shotCharacterCount = shot.characterIds.size.coerceAtLeast(1)
-            )
-            val allProjectChars = withContext(Dispatchers.IO) {
-                dao.getCharacters(project.id).map { it.toDomain() }
-            }
-            val shotChars = shot.characterIds.mapNotNull { cid -> allProjectChars.firstOrNull { it.id == cid } }
-            val isDual = shotChars.size >= 2
-            val regMode = if (isDual) {
-                when (preview.settings.spatialAnchor) {
-                    TwoShotSpatialAnchor.DOMINANT_TOP_RECEPTIVE_BOTTOM ->
-                        com.huangguo.drama.domain.model.ComfyUiRegionalMode.TOP_BOTTOM
-                    else -> if (preview.settings.twoShotStaging == TwoShotStaging.OVER_DOMINANT) {
-                        com.huangguo.drama.domain.model.ComfyUiRegionalMode.TOP_BOTTOM
-                    } else {
-                        com.huangguo.drama.domain.model.ComfyUiRegionalMode.LEFT_RIGHT
-                    }
-                }
-            } else null
-            val swapOrder = isDual && (
-                preview.settings.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_RIGHT_RECEPTIVE_LEFT ||
-                    (preview.settings.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_LEFT_RECEPTIVE_RIGHT &&
-                        preview.settings.dominantCharacterId.isNotBlank() &&
-                        preview.settings.dominantCharacterId == shotChars[1].id)
-            )
-            val charA = if (swapOrder) shotChars.getOrNull(1) else shotChars.getOrNull(0)
-            val charB = if (swapOrder) shotChars.getOrNull(0) else shotChars.getOrNull(1)
-            val wsA = charA?.let { preview.settings.characterWardrobeStates[it.name] ?: preview.settings.characterWardrobeStates[it.id] }
-                ?: preview.settings.wardrobeState
-            val wsB = charB?.let { preview.settings.characterWardrobeStates[it.name] ?: preview.settings.characterWardrobeStates[it.id] }
-                ?: preview.settings.wardrobeState
-            withContext(
-                ComfyUiPanelContext(
-                    panelIndex = (shot.shotIndex - 1).coerceAtLeast(0),
-                    characterNames = shotChars.map { it.name },
-                    filenamePrefix = "huangguo_shot",
-                    regionalSubjectAPrompt = if (isDual && charA != null) {
-                        listOf(charA.appearancePrompt.ifBlank { charA.name }, wsA.name.takeIf { it != "NEAT" }.orEmpty()).filter { it.isNotBlank() }.joinToString(", ")
-                    } else "",
-                    regionalSubjectBPrompt = if (isDual && charB != null) {
-                        listOf(charB.appearancePrompt.ifBlank { charB.name }, wsB.name.takeIf { it != "NEAT" }.orEmpty()).filter { it.isNotBlank() }.joinToString(", ")
-                    } else "",
-                    regionalModeOverride = regMode,
-                    regionalCharacterAImagePath = if (isDual) charA?.referenceImageUrl?.trim()?.takeIf(String::isNotEmpty) else null,
-                    regionalCharacterBImagePath = if (isDual) charB?.referenceImageUrl?.trim()?.takeIf(String::isNotEmpty) else null,
-                    structuredDirectorTags = structuredPos,
-                    structuredDirectorNegatives = structuredNeg,
-                    wardrobeState = preview.settings.wardrobeState.name
+        val runKeyframeWithConfig: suspend (
+            ImageModelConfig,
+            ResolvedShotReferences
+        ) -> ImageGenerationResult = { cfg, refs ->
+            val requestKeyframe: suspend () -> ImageGenerationResult = {
+                svc.generateKeyframe(
+                    config = cfg,
+                    prompt = preview.positivePrompt,
+                    shotLabel = "镜#${shot.shotIndex} · ${shot.scale.label}",
+                    outputName = "kf_${shot.id}_${System.currentTimeMillis()}",
+                    accentColor = project.coverColorStart,
+                    secondaryColor = project.coverColorEnd,
+                    referenceImageUrls = refs.refUrls,
+                    aspectRatio = effectiveAspectRatio,
+                    seed = effectiveSeed,
+                    negativePrompt = preview.negativePrompt,
+                    strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE,
+                    denoise = preview.settings.denoiseStrength?.toDouble(),
+                    controlNetImagePath = controlNetPath
                 )
-            ) { requestKeyframe() }
-        } else if (effectiveImgCfg.providerType == ImageProviderType.OPENAI_COMPAT) {
-            val allProjectChars = withContext(Dispatchers.IO) {
-                dao.getCharacters(project.id).map { it.toDomain() }
             }
-            val shotChars = shot.characterIds.mapNotNull { cid -> allProjectChars.firstOrNull { it.id == cid } }
-            val charBindings = refUrls.mapNotNull { url ->
-                val cleanUrl = url.trim()
-                val fileName = File(cleanUrl).name
-                val matchedChar = shotChars.firstOrNull { ch ->
-                    val ref = ch.referenceImageUrl.trim()
-                    cleanUrl.isNotEmpty() && ref.isNotEmpty() && (
-                        ref == cleanUrl ||
-                            (fileName.isNotBlank() && ref.endsWith(fileName))
-                        )
-                }
-                matchedChar?.let { ch ->
-                    val ws = preview.settings.characterWardrobeStates[ch.name]
-                        ?: preview.settings.characterWardrobeStates[ch.id]
-                        ?: preview.settings.wardrobeState
-                    ComicImageBinding.character(url, ch.name, preserveWardrobe = !ws.suppressesBaseWardrobe)
-                }
-            }
-            val wardrobeByName = buildMap {
-                preview.settings.characterWardrobeStates.forEach { (k, st) ->
-                    put(k, st.name)
-                    shotChars.firstOrNull { it.id == k }?.let { ch -> put(ch.name, st.name) }
-                }
-            }
-            val safetyTier = runCatching {
-                ComicBibleStore(sidecarRootDir).loadBible(project.id)?.cloudSafetyTier
-            }.getOrNull()
-            withContext(
-                CloudImagePanelContext(
-                    wardrobeState = preview.settings.wardrobeState.name,
-                    characterWardrobeStates = wardrobeByName,
-                    bindings = charBindings,
-                    cloudSafetyTier = safetyTier,
-                    compactPromptForNl = isNaturalLanguageCloudModel(imgCfg.modelName, imgCfg.modelFamily),
-                    modelFamily = imgCfg.modelFamily
+            if (cfg.providerType == ImageProviderType.COMFYUI) {
+                val (structuredPos, structuredNeg) = preview.settings.extractComfyStructuredTags(
+                    shotCharacterCount = shot.characterIds.size.coerceAtLeast(1)
                 )
-            ) { requestKeyframe() }
-        } else {
-            requestKeyframe()
+                val allProjectChars = withContext(Dispatchers.IO) { dao.getCharacters(project.id).map { it.toDomain() } }
+                val shotChars = shot.characterIds.mapNotNull { cid -> allProjectChars.firstOrNull { it.id == cid } }
+                val isDual = shotChars.size >= 2
+                val regMode = if (isDual) {
+                    if (preview.settings.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_TOP_RECEPTIVE_BOTTOM ||
+                        preview.settings.twoShotStaging == TwoShotStaging.OVER_DOMINANT
+                    ) com.huangguo.drama.domain.model.ComfyUiRegionalMode.TOP_BOTTOM
+                    else com.huangguo.drama.domain.model.ComfyUiRegionalMode.LEFT_RIGHT
+                } else null
+                val swapOrder = isDual && (
+                    preview.settings.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_RIGHT_RECEPTIVE_LEFT ||
+                        (preview.settings.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_LEFT_RECEPTIVE_RIGHT &&
+                            preview.settings.dominantCharacterId == shotChars[1].id)
+                    )
+                val charA = if (swapOrder) shotChars.getOrNull(1) else shotChars.getOrNull(0)
+                val charB = if (swapOrder) shotChars.getOrNull(0) else shotChars.getOrNull(1)
+                val wsA = charA?.let { preview.settings.characterWardrobeStates[it.name] ?: preview.settings.characterWardrobeStates[it.id] }
+                    ?: preview.settings.wardrobeState
+                val wsB = charB?.let { preview.settings.characterWardrobeStates[it.name] ?: preview.settings.characterWardrobeStates[it.id] }
+                    ?: preview.settings.wardrobeState
+                withContext(
+                    ComfyUiPanelContext(
+                        panelIndex = (shot.shotIndex - 1).coerceAtLeast(0),
+                        characterNames = shotChars.map { it.name },
+                        filenamePrefix = "huangguo_shot",
+                        regionalSubjectAPrompt = if (isDual && charA != null) {
+                            listOf(charA.appearancePrompt.ifBlank { charA.name }, wsA.name.takeIf { it != "NEAT" }.orEmpty()).filter { it.isNotBlank() }.joinToString(", ")
+                        } else "",
+                        regionalSubjectBPrompt = if (isDual && charB != null) {
+                            listOf(charB.appearancePrompt.ifBlank { charB.name }, wsB.name.takeIf { it != "NEAT" }.orEmpty()).filter { it.isNotBlank() }.joinToString(", ")
+                        } else "",
+                        regionalModeOverride = regMode,
+                        regionalCharacterAImagePath = if (isDual) charA?.referenceImageUrl?.trim()?.takeIf(String::isNotEmpty) else null,
+                        regionalCharacterBImagePath = if (isDual) charB?.referenceImageUrl?.trim()?.takeIf(String::isNotEmpty) else null,
+                        structuredDirectorTags = structuredPos,
+                        structuredDirectorNegatives = structuredNeg,
+                        wardrobeState = preview.settings.wardrobeState.name
+                    )
+                ) { requestKeyframe() }
+            } else {
+                withShotCloudContext(project, shot, preview.settings, cfg, refs.bindings) { requestKeyframe() }
+            }
         }
-        if (result.usedRemote && estImageCost > 0.0) {
-            charge(
-                ActualCostLedgerEntry(
-                    id = UUID.randomUUID().toString(),
-                    timestamp = System.currentTimeMillis(),
-                    shotId = shot.id,
-                    providerId = imgCfg.providerType.id,
-                    providerName = imgCfg.providerType.displayName,
-                    modelName = imgCfg.modelName,
-                    action = "IMAGE_KEYFRAME",
-                    durationSeconds = 0,
-                    amountCny = estImageCost,
-                    outcome = "SUCCEEDED",
-                    costBasis = "provider_rate_estimate",
-                    stage = "IMAGE",
+        executeWithShotModerationFallback(
+            primaryConfig = imgCfg,
+            project = project,
+            shot = shot,
+            stageLabel = "分镜关键帧生图(${imgCfg.providerType.displayName})",
+            action = "IMAGE_KEYFRAME",
+            beforeFallbackDispatch = checkShotReady,
+            primaryBlock = {
+                withMediaBudgetReservation(
                     projectId = project.id,
-                    episodeId = shot.episodeId,
-                    quantity = 1.0,
-                    unit = "image"
+                    estimatedCostCny = estImageCost,
+                    stageLabel = "分镜关键帧生图(${imgCfg.providerType.displayName})",
+                    beforeDispatch = {
+                        verifyMediaPlanImage(imgCfg, shotId)
+                        check(resolveShotImageConfigWithAdultDirect(preview.settings).sameBillingRoute(imgCfg)) {
+                            "绘图模型已变化，请重新确认后生成"
+                        }
+                        checkShotReady()
+                    }
+                ) { charge ->
+                    val result = runKeyframeWithConfig(effectiveImgCfg, resolvedRefs)
+                    if (result.usedRemote && estImageCost > 0.0) {
+                        charge(
+                            ActualCostLedgerEntry(
+                                id = UUID.randomUUID().toString(),
+                                timestamp = System.currentTimeMillis(),
+                                shotId = shot.id,
+                                providerId = imgCfg.providerType.id,
+                                providerName = imgCfg.providerType.displayName,
+                                modelName = imgCfg.modelName,
+                                action = "IMAGE_KEYFRAME",
+                                durationSeconds = 0,
+                                amountCny = estImageCost,
+                                outcome = "SUCCEEDED",
+                                costBasis = "provider_rate_estimate",
+                                stage = "IMAGE",
+                                projectId = project.id,
+                                episodeId = shot.episodeId,
+                                quantity = 1.0,
+                                unit = "image"
+                            )
+                        )
+                    }
+                    result
+                }
+            },
+            fallbackBlock = { fbCfg ->
+                val fbRefs = resolveShotReferencesWithHeadCrop(
+                    project = project,
+                    shot = shot,
+                    settings = preview.settings,
+                    imgCfg = fbCfg,
+                    automaticReferences = prepared.automaticReferences,
+                    referenceLimit = fbCfg.effectiveReferenceLimit()
                 )
-            )
-        }
-        result
-        }
+                runKeyframeWithConfig(fbCfg, fbRefs)
+            }
+        )
     } catch (ce: CancellationException) {
         throw ce
     } catch (err: Throwable) {
@@ -790,55 +766,78 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
         .coerceIn(0.15f, 0.95f)
         .toDouble()
     val generated = try {
-        withMediaBudgetReservation(
-            projectId = prepared.project.id,
-            estimatedCostCny = estImageCost,
-            stageLabel = "分镜局部修图(${imgCfg.providerType.displayName})",
-            beforeDispatch = {
-                check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
-                    "分镜已变化或锁定，已取消局部修图"
-                }
-            }
-        ) { charge ->
         val effectiveSeed = prepared.preview.settings.seed ?: prepared.seed
         val effectiveAspectRatio = prepared.preview.settings.effectiveAspectRatio(prepared.project.aspectRatio)
-        val result = svc.editPanelRegion(
-            config = effectiveImgCfg,
-            originalReferenceUrl = originalRef,
-            maskReferenceUrl = maskRefUrl,
-            editInstruction = cleanInstruction,
-            outputName = "kf_repair_${shot.id}_${System.currentTimeMillis()}",
-            aspectRatio = effectiveAspectRatio,
-            seed = effectiveSeed,
-            negativePrompt = prepared.preview.negativePrompt,
-            originalImageFile = localOriginal,
-            maskImageFile = localMask,
-            denoise = effectiveDenoise
-        )
-        if (result.usedRemote && estImageCost > 0.0) {
-            charge(
-                ActualCostLedgerEntry(
-                    id = UUID.randomUUID().toString(),
-                    timestamp = System.currentTimeMillis(),
-                    shotId = shot.id,
-                    providerId = imgCfg.providerType.id,
-                    providerName = imgCfg.providerType.displayName,
-                    modelName = imgCfg.modelName,
-                    action = "IMAGE_KEYFRAME_REPAIR",
-                    durationSeconds = 0,
-                    amountCny = estImageCost,
-                    outcome = "SUCCEEDED",
-                    costBasis = "provider_rate_estimate",
-                    stage = "IMAGE",
-                    projectId = prepared.project.id,
-                    episodeId = shot.episodeId,
-                    quantity = 1.0,
-                    unit = "image"
+        val checkShotReady: suspend () -> Unit = {
+            check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
+                "分镜已变化或锁定，已取消局部修图"
+            }
+        }
+        val runRepair: suspend (ImageModelConfig, String, String?) -> ImageGenerationResult = { cfg, origRef, maskRef ->
+            withShotCloudContext(prepared.project, shot, prepared.preview.settings, cfg, emptyList()) {
+                svc.editPanelRegion(
+                    config = cfg,
+                    originalReferenceUrl = origRef,
+                    maskReferenceUrl = maskRef,
+                    editInstruction = cleanInstruction,
+                    outputName = "kf_repair_${shot.id}_${System.currentTimeMillis()}",
+                    aspectRatio = effectiveAspectRatio,
+                    seed = effectiveSeed,
+                    negativePrompt = prepared.preview.negativePrompt,
+                    originalImageFile = localOriginal,
+                    maskImageFile = localMask,
+                    denoise = effectiveDenoise
                 )
-            )
+            }
         }
-        result
-        }
+        executeWithShotModerationFallback(
+            primaryConfig = imgCfg,
+            project = prepared.project,
+            shot = shot,
+            stageLabel = "分镜局部修图(${imgCfg.providerType.displayName})",
+            action = "IMAGE_KEYFRAME_REPAIR",
+            beforeFallbackDispatch = checkShotReady,
+            primaryBlock = {
+                withMediaBudgetReservation(
+                    projectId = prepared.project.id,
+                    estimatedCostCny = estImageCost,
+                    stageLabel = "分镜局部修图(${imgCfg.providerType.displayName})",
+                    beforeDispatch = checkShotReady
+                ) { charge ->
+                    val result = runRepair(effectiveImgCfg, originalRef, maskRefUrl)
+                    if (result.usedRemote && estImageCost > 0.0) {
+                        charge(
+                            ActualCostLedgerEntry(
+                                id = UUID.randomUUID().toString(),
+                                timestamp = System.currentTimeMillis(),
+                                shotId = shot.id,
+                                providerId = imgCfg.providerType.id,
+                                providerName = imgCfg.providerType.displayName,
+                                modelName = imgCfg.modelName,
+                                action = "IMAGE_KEYFRAME_REPAIR",
+                                durationSeconds = 0,
+                                amountCny = estImageCost,
+                                outcome = "SUCCEEDED",
+                                costBasis = "provider_rate_estimate",
+                                stage = "IMAGE",
+                                projectId = prepared.project.id,
+                                episodeId = shot.episodeId,
+                                quantity = 1.0,
+                                unit = "image"
+                            )
+                        )
+                    }
+                    result
+                }
+            },
+            fallbackBlock = { fbCfg ->
+                val fbOrigRef = uploadFileForShotConfig(localOriginal, fbCfg, "原图上传图床失败，无法提交兜底局部修图")
+                val fbMaskRef = localMask?.let { m ->
+                    runCatching { uploadFileForShotConfig(m, fbCfg, "蒙版上传图床失败") }.getOrNull()
+                }
+                runRepair(fbCfg, fbOrigRef, fbMaskRef)
+            }
+        )
     } finally {
         if (localMask != null && localMask.name.startsWith("shot_mask_")) {
             runCatching { localMask.delete() }
@@ -893,77 +892,118 @@ internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl(
     }
     val project = prepared.project
     val preview = prepared.preview
-    val refUrls = withContext(Dispatchers.IO) {
-        val sources = preview.settings.selectReferences(prepared.automaticReferences, preview.referenceLimit)
-        sources.map { path ->
-            if (imgCfg.usesLocalAssetUpload() || path.startsWith("https://", true) || path.startsWith("http://", true)) path
-            else {
-                val file = resolveExistingLocalFile(path) ?: error("分镜参考图缺失，请重新绑定")
-                uploadLocalImageToHost(file).getOrThrow().trim().also {
-                    require(it.startsWith("https://", true) || it.startsWith("http://", true)) { "分镜参考图上传失败，未提交连抽" }
-                }
-            }
-        }.distinct()
-    }
+    val resolvedRefs = resolveShotReferencesWithHeadCrop(
+        project = project,
+        shot = shot,
+        settings = preview.settings,
+        imgCfg = imgCfg,
+        automaticReferences = prepared.automaticReferences,
+        referenceLimit = preview.referenceLimit,
+        uploadErrorMessage = "分镜参考图上传失败，未提交连抽"
+    )
     val effectiveImgCfg = preview.settings.applyComfyOverrides(imgCfg)
     val controlNetPath = preview.settings.controlNetOverride?.referenceImagePath?.trim()?.takeIf(String::isNotEmpty)
     val effectiveAspectRatio = preview.settings.effectiveAspectRatio(project.aspectRatio)
     val baseSeed = preview.settings.seed ?: prepared.seed ?: (kotlin.math.abs(System.nanoTime() % 2_000_000_000L).coerceAtLeast(1L))
     val estSingleCost = estimateImageCallCostCny(imgCfg)
+    val checkShotReady: suspend () -> Unit = {
+        check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
+            "分镜已变化或锁定，已取消后续连抽"
+        }
+    }
 
     val producedPaths = mutableListOf<String>()
+    var cachedFallbackRefs: Pair<String, ResolvedShotReferences>? = null
     try {
         for (idx in 0 until drawCount) {
             val drawSeed = baseSeed + idx
-            val generated = withMediaBudgetReservation(
-                projectId = project.id,
-                estimatedCostCny = estSingleCost,
+            val generated = executeWithShotModerationFallback(
+                primaryConfig = imgCfg,
+                project = project,
+                shot = shot,
                 stageLabel = "分镜连抽 ${idx + 1}/$drawCount(${imgCfg.providerType.displayName})",
-                beforeDispatch = {
-                    check(dao.getShot(shotId)?.toDomain() == shot && !isShotLocked(shotId)) {
-                        "分镜已变化或锁定，已取消后续连抽"
+                action = "IMAGE_KEYFRAME_CANDIDATE",
+                beforeFallbackDispatch = checkShotReady,
+                primaryBlock = {
+                    withMediaBudgetReservation(
+                        projectId = project.id,
+                        estimatedCostCny = estSingleCost,
+                        stageLabel = "分镜连抽 ${idx + 1}/$drawCount(${imgCfg.providerType.displayName})",
+                        beforeDispatch = checkShotReady
+                    ) { charge ->
+                        val result = withShotCloudContext(project, shot, preview.settings, effectiveImgCfg, resolvedRefs.bindings) {
+                            svc.generateKeyframe(
+                                config = effectiveImgCfg,
+                                prompt = preview.positivePrompt,
+                                shotLabel = "镜#${shot.shotIndex} · 候选${idx + 1}",
+                                outputName = "kf_${shot.id}_c${idx + 1}_${System.currentTimeMillis()}",
+                                accentColor = project.coverColorStart,
+                                secondaryColor = project.coverColorEnd,
+                                referenceImageUrls = resolvedRefs.refUrls,
+                                aspectRatio = effectiveAspectRatio,
+                                seed = drawSeed,
+                                negativePrompt = preview.negativePrompt,
+                                strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE,
+                                denoise = preview.settings.denoiseStrength?.toDouble(),
+                                controlNetImagePath = controlNetPath
+                            )
+                        }
+                        if (result.usedRemote && estSingleCost > 0.0) {
+                            charge(
+                                ActualCostLedgerEntry(
+                                    id = UUID.randomUUID().toString(),
+                                    timestamp = System.currentTimeMillis(),
+                                    shotId = shot.id,
+                                    providerId = imgCfg.providerType.id,
+                                    providerName = imgCfg.providerType.displayName,
+                                    modelName = imgCfg.modelName,
+                                    action = "IMAGE_KEYFRAME_CANDIDATE",
+                                    durationSeconds = 0,
+                                    amountCny = estSingleCost,
+                                    outcome = "SUCCEEDED",
+                                    costBasis = "provider_rate_estimate",
+                                    stage = "IMAGE",
+                                    projectId = project.id,
+                                    episodeId = shot.episodeId,
+                                    quantity = 1.0,
+                                    unit = "image"
+                                )
+                            )
+                        }
+                        result
+                    }
+                },
+                fallbackBlock = { fbCfg ->
+                    val cacheKey = "${fbCfg.modelName}|${fbCfg.usesLocalAssetUpload()}|${fbCfg.effectiveReferenceLimit()}"
+                    val fbRefs = cachedFallbackRefs?.takeIf { it.first == cacheKey }?.second
+                        ?: resolveShotReferencesWithHeadCrop(
+                            project = project,
+                            shot = shot,
+                            settings = preview.settings,
+                            imgCfg = fbCfg,
+                            automaticReferences = prepared.automaticReferences,
+                            referenceLimit = fbCfg.effectiveReferenceLimit(),
+                            uploadErrorMessage = "分镜参考图上传失败，未提交兜底连抽"
+                        ).also { cachedFallbackRefs = cacheKey to it }
+                    withShotCloudContext(project, shot, preview.settings, fbCfg, fbRefs.bindings) {
+                        svc.generateKeyframe(
+                            config = fbCfg,
+                            prompt = preview.positivePrompt,
+                            shotLabel = "镜#${shot.shotIndex} · 候选${idx + 1}",
+                            outputName = "kf_${shot.id}_c${idx + 1}_${System.currentTimeMillis()}",
+                            accentColor = project.coverColorStart,
+                            secondaryColor = project.coverColorEnd,
+                            referenceImageUrls = fbRefs.refUrls,
+                            aspectRatio = effectiveAspectRatio,
+                            seed = drawSeed,
+                            negativePrompt = preview.negativePrompt,
+                            strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE,
+                            denoise = preview.settings.denoiseStrength?.toDouble(),
+                            controlNetImagePath = controlNetPath
+                        )
                     }
                 }
-            ) { charge ->
-                val result = svc.generateKeyframe(
-                    config = effectiveImgCfg,
-                    prompt = preview.positivePrompt,
-                    shotLabel = "镜#${shot.shotIndex} · 候选${idx + 1}",
-                    outputName = "kf_${shot.id}_c${idx + 1}_${System.currentTimeMillis()}",
-                    accentColor = project.coverColorStart,
-                    secondaryColor = project.coverColorEnd,
-                    referenceImageUrls = refUrls,
-                    aspectRatio = effectiveAspectRatio,
-                    seed = drawSeed,
-                    negativePrompt = preview.negativePrompt,
-                    strictReferences = preview.mode == ShotImageMode.IMAGE_TO_IMAGE,
-                    denoise = preview.settings.denoiseStrength?.toDouble(),
-                    controlNetImagePath = controlNetPath
-                )
-                if (result.usedRemote && estSingleCost > 0.0) {
-                    charge(
-                        ActualCostLedgerEntry(
-                            id = UUID.randomUUID().toString(),
-                            timestamp = System.currentTimeMillis(),
-                            shotId = shot.id,
-                            providerId = imgCfg.providerType.id,
-                            providerName = imgCfg.providerType.displayName,
-                            modelName = imgCfg.modelName,
-                            action = "IMAGE_KEYFRAME_CANDIDATE",
-                            durationSeconds = 0,
-                            amountCny = estSingleCost,
-                            outcome = "SUCCEEDED",
-                            costBasis = "provider_rate_estimate",
-                            stage = "IMAGE",
-                            projectId = project.id,
-                            episodeId = shot.episodeId,
-                            quantity = 1.0,
-                            unit = "image"
-                        )
-                    )
-                }
-                result
-            }
+            )
             producedPaths += generated.localFile.absolutePath
         }
     } catch (err: Throwable) {

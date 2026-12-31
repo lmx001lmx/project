@@ -879,4 +879,52 @@ class WebtoonDualModelAuditFixesTest {
         assertTrue(directives.contains("关系站位(林夏×江叙)"))
         assertTrue(formatRelationshipVisualDirectives(cards, listOf("林夏")).isEmpty())
     }
+
+    @Test
+    fun batch1AuditP0_rawTierAgnesRewriterAndVisionSafetyRefusalFlag() {
+        val raw = "nude breasts straddling moaning 全裸酥胸喘息摩挲"
+        assertEquals(raw, WebtoonCloudSafetyTier.RAW_UNCENSORED.sanitizeCloudVisualPrompt(raw))
+
+        val shot = StoryboardShot(
+            id = "s-agnes",
+            episodeId = "e1",
+            projectId = "p1",
+            shotIndex = 0,
+            scale = ShotScale.CU,
+            visualPrompt = "两人贴近低吻"
+        )
+        val ctx = com.huangguo.drama.data.remote.ShotRewriteContext(
+            projectTitle = "测试",
+            episodeTitle = "ep1",
+            previousShot = null,
+            currentShot = shot,
+            nextShot = null,
+            characterNotes = ""
+        )
+        val agnesPrompt = com.huangguo.drama.data.remote.SingleShotAiRewriter.buildRewritePrompt(
+            context = ctx,
+            preset = com.huangguo.drama.data.remote.ShotRewritePreset.TOPTOON_TENSION,
+            targetModelName = "agnes-image-2.5-flash",
+            cloudSafetyTier = WebtoonCloudSafetyTier.SILHOUETTE_MIST
+        )
+        val agnesSlow = com.huangguo.drama.data.remote.SingleShotAiRewriter.buildSlowMotionExpandPrompt(
+            context = ctx,
+            beatCount = 3,
+            targetModelName = "agnes-image-2.5-flash",
+            cloudSafetyTier = WebtoonCloudSafetyTier.SILHOUETTE_MIST
+        )
+        val sunburstPrompt = com.huangguo.drama.data.remote.SingleShotAiRewriter.buildRewritePrompt(
+            context = ctx,
+            preset = com.huangguo.drama.data.remote.ShotRewritePreset.TOPTOON_TENSION,
+            targetModelName = "gpt-image-2.6-sunburst",
+            cloudSafetyTier = WebtoonCloudSafetyTier.SILHOUETTE_MIST
+        )
+        assertFalse(agnesPrompt.contains("安全视觉转译档位"))
+        assertFalse(agnesSlow.contains("云端视觉安全档位"))
+        assertTrue(sunburstPrompt.contains("安全视觉转译档位"))
+
+        val client = NovelAgentClient()
+        assertTrue(client.parseVisionInspectionResult("I'm sorry, I can't assist with evaluating this sensitive image.").safetyRefusal)
+        assertFalse(client.parseVisionInspectionResult("{}").safetyRefusal)
+    }
 }

@@ -572,7 +572,11 @@ fun ComicPanelEditorDialog(
                                             else "AI 视觉质检通过 · ${panel.qualityScore} 分"
                                         ComicQualityStatus.VISION_FAILED -> "AI 视觉质检未通过 · ${panel.qualityScore} 分"
                                         ComicQualityStatus.VISION_ERROR -> "AI 视觉质检异常"
-                                        ComicQualityStatus.LOCAL_ONLY -> "本地基础校验 · ${panel.qualityScore} 分"
+                                        ComicQualityStatus.LOCAL_ONLY -> if (panel.recheckResult?.manualReviewRequired == true) {
+                                            "仅本地 · 待人工复核 · ${panel.qualityScore} 分"
+                                        } else {
+                                            "本地基础校验 · ${panel.qualityScore} 分"
+                                        }
                                         ComicQualityStatus.NOT_CHECKED -> "质检状态"
                                     },
                                     color = if (panel.hasPassingScore(requireVision = true)) {

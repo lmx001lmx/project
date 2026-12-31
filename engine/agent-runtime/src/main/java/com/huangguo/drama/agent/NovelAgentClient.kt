@@ -1725,7 +1725,8 @@ class NovelAgentClient(
                     summary = VISION_SAFETY_REFUSAL_SUMMARY,
                     issues = issues,
                     rawResponse = rawContent,
-                    reviewError = true
+                    reviewError = true,
+                    safetyRefusal = true
                 )
             }
             return VisionInspectionResult(false, 0, "视觉审核判定无效，请人工复核", issues, rawContent, reviewError = true)

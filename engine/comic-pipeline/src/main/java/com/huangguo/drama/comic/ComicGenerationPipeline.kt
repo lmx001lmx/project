@@ -1966,9 +1966,13 @@ class ComicGenerationPipeline(
                     error.rethrowComicStop()
                     if (paidImageSaved) throw error
                     if (error.isDeterministicImageRejection()) {
-                        return panel.failed(error.message ?: "生图请求被拒绝")
+                        return panel.failed(error.message ?: "生图请求被拒绝").copy(
+                            actualModelName = effectiveConfig?.modelName.orEmpty()
+                        )
                     }
-                    if (attempt == attempts) return panel.failed(error.message ?: "生图失败")
+                    if (attempt == attempts) return panel.failed(error.message ?: "生图失败").copy(
+                        actualModelName = effectiveConfig?.modelName.orEmpty()
+                    )
                     delay(RETRY_BACKOFF_BASE_MS * attempt)
                 }
             }
@@ -2205,7 +2209,9 @@ class ComicGenerationPipeline(
             return if (report.passed) checked else checked.failed(report.summary)
         }
         if (report.passed) return evaluated
-        if (!heal || report.status == ComicQualityStatus.VISION_ERROR) return evaluated.failed(report.summary)
+        if (!heal || report.status == ComicQualityStatus.VISION_ERROR || report.manualReviewRequired) {
+            return evaluated.failed(report.summary)
+        }
         val repair = ComicRepair.prompt(first, report)
         val firstFile = File(first.imagePath)
         val autoRegionEdit = if (regionEdit == null &&

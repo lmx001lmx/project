@@ -29,6 +29,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.huangguo.drama.data.EngineRuntimeBridge
 import com.huangguo.drama.data.EngineStorageHost
+import com.huangguo.drama.agent.ImageExecutionOverrideConfig
 import com.huangguo.drama.agent.AgentModelSlot
 import com.huangguo.drama.agent.ComicCallBudget
 import com.huangguo.drama.comic.ComicBatchCoordinator
@@ -547,6 +548,7 @@ class BatchGenerationWorker(
 
         const val STAGE_RUNNING = "running"
         const val STAGE_COMPLETED = "completed"
+        const val STAGE_COMPLETED_WITH_WARNINGS = "completed_with_warnings"
         const val STAGE_PAUSED = "paused"
         const val STAGE_TIMEOUT_CHECKPOINT = "已接近 Android 15 后台保活 5.5 小时上限，已保存断点等待自动续跑"
         const val MAX_RETRY_ATTEMPTS = 2
@@ -825,9 +827,14 @@ class BatchGenerationWorker(
         val pipeline = app.comicGenerationPipeline
         val slotStore = app.agentModelSlotStore
         val primaryImageConfig = repository.resolveImageConfigForProject(projectId)
-        val imageConfig = if (preferFallbackModel) {
-            repository.resolveFallbackImageConfig(primaryImageConfig) ?: primaryImageConfig
-        } else primaryImageConfig
+        val fallbackImageConfig = if (preferFallbackModel) {
+            repository.resolveFallbackImageConfig(primaryImageConfig)
+                ?.takeIf { !it.sameBillingRoute(primaryImageConfig) }
+        } else null
+        val imageConfig = fallbackImageConfig ?: primaryImageConfig
+        val executionOverride = if (preferFallbackModel && fallbackImageConfig != null) {
+            ImageExecutionOverrideConfig(fallbackImageConfig)
+        } else null
         val imageCost = repository.estimateImageCallCostCny(imageConfig)
         val scriptSlot = slotStore.resolveProfileWithApiKey(AgentModelSlot.SCRIPT)
             ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
@@ -880,7 +887,12 @@ class BatchGenerationWorker(
 
         return try {
             val budget = ComicCallBudget(repository, projectId, { !isStopped })
-            withContext(budget + costs + batchContext) {
+            val batchCtx = if (executionOverride != null) {
+                budget + costs + batchContext + executionOverride
+            } else {
+                budget + costs + batchContext
+            }
+            withContext(batchCtx) {
                     budget.verify()
                     repository.requireProductionAllowed(projectId)
                     val allChars = repository.observeCharacters(projectId).first().filter { it.projectId == projectId }
@@ -1034,19 +1046,35 @@ class BatchGenerationWorker(
                                 val hasConfiguredFallback = runCatching {
                                     repository.resolveFallbackImageConfig(imageConfig)
                                 }.getOrNull()?.let { fb -> !fb.sameBillingRoute(imageConfig) } == true
+                                val rerunOnFallback = preferFallbackModel && fallbackImageConfig != null
+                                val fallbackRefusedPanels = moderationPanels.filter { panel ->
+                                    panel.routeReason == "MODERATION_FALLBACK" ||
+                                        panel.routeReason == "SCENE_ADULT_DIRECT" ||
+                                        (rerunOnFallback && panel.modelOverride.isBlank())
+                                }
+                                val primaryOnlyRefusedPanels = moderationPanels.filterNot { it in fallbackRefusedPanels }
                                 when {
-                                    moderationPanels.isNotEmpty() && hasConfiguredFallback -> {
-                                        val warn = "第${input.chapterNumber}话有 ${moderationPanels.size} 格主模型与兜底模型均被审核拦截，已跳过避免重复扣费"
+                                    nonModerationFailedPanels.isNotEmpty() -> throw err
+                                    hasConfiguredFallback && primaryOnlyRefusedPanels.isNotEmpty() -> throw err
+                                    fallbackRefusedPanels.isNotEmpty() && (hasConfiguredFallback || rerunOnFallback) -> {
+                                        val usedDirect = fallbackRefusedPanels.all { it.routeReason == "SCENE_ADULT_DIRECT" }
+                                        val detail = when {
+                                            rerunOnFallback -> "兜底模型重跑仍被审核拦截"
+                                            usedDirect -> "无审核兜底直连模型仍被审核拦截"
+                                            else -> "主模型与兜底模型均被审核拦截"
+                                        }
+                                        val warn = "第${input.chapterNumber}话有 ${fallbackRefusedPanels.size} 格${detail}，已跳过并保留断点清单"
                                         moderationWarnings += warn
-                                        comicLogger.warning("漫画批处理双模型审核拦截跳过：project=$projectId, chapter=${input.chapterId}, panels=${moderationPanels.map { it.id }}")
+                                        comicLogger.warning("漫画批处理审核拦截跳过：project=$projectId, chapter=${input.chapterId}, detail=$detail, panels=${fallbackRefusedPanels.map { "${it.id}(${it.routeReason})" }}")
                                         reportStage(warn)
-                                        if (nonModerationFailedPanels.isNotEmpty()) throw err
                                         null
                                     }
                                     moderationPanels.isNotEmpty() -> {
                                         val safetyTier = runCatching {
                                             ComicBibleStore(comicStore.rootFilesDir).loadBible(projectId)?.cloudSafetyTier
-                                        }.getOrNull() ?: WebtoonCloudSafetyTier.SILHOUETTE_MIST
+                                        }.getOrNull()
+                                            ?.takeUnless { it == WebtoonCloudSafetyTier.RAW_UNCENSORED }
+                                            ?: WebtoonCloudSafetyTier.SILHOUETTE_MIST
                                         var workingChapter = currentChapter
                                         var anyStillRefused = false
                                         var nonModerationFailure: Exception? = null
@@ -1091,7 +1119,7 @@ class BatchGenerationWorker(
                                                     val reason = retriedPanel?.let {
                                                         it.failureReason.ifBlank { it.errorMessage }
                                                     }.orEmpty()
-                                                    if (retriedPanel != null && (isModerationRefusalMessage(reason) || reason.isBlank())) {
+                                                    if (retriedPanel != null && isModerationRefusalMessage(reason)) {
                                                         anyStillRefused = true
                                                         val warn = "第${input.chapterNumber}话第${panel.panelIndex + 1}格改写重试后仍被审核拦截，已跳过"
                                                         moderationWarnings += warn
@@ -1246,28 +1274,34 @@ class BatchGenerationWorker(
                             )
                         )
                     } else {
-                        if (checkpointStore.deleteIfNotPaused(workName)) {
-                            ComicBatchCoordinator.removeFinishedManifest(canonicalManifest, batchId)
-                        }
-                        Result.success(
-                            if (moderationWarnings.isEmpty()) {
+                        if (moderationWarnings.isEmpty()) {
+                            if (checkpointStore.deleteIfNotPaused(workName)) {
+                                ComicBatchCoordinator.removeFinishedManifest(canonicalManifest, batchId)
+                            }
+                            Result.success(
                                 workDataOf(
                                     KEY_PROJECT_ID to projectId,
                                     KEY_STAGE to STAGE_COMPLETED,
                                     KEY_PROGRESS_PERCENT to 100,
                                     KEY_OK_COUNT to batchProgress.completedChapters
                                 )
-                            } else {
+                            )
+                        } else {
+                            val partialPct = ((batchProgress.completedChapters.toFloat() / total.toFloat()) * 100f)
+                                .toInt()
+                                .coerceIn(0, 99)
+                            Result.success(
                                 workDataOf(
                                     KEY_PROJECT_ID to projectId,
-                                    KEY_STAGE to STAGE_COMPLETED,
-                                    KEY_PROGRESS_PERCENT to 100,
+                                    KEY_WORK_NAME to workName,
+                                    KEY_STAGE to STAGE_COMPLETED_WITH_WARNINGS,
+                                    KEY_PROGRESS_PERCENT to partialPct,
                                     KEY_OK_COUNT to batchProgress.completedChapters,
                                     KEY_FAIL_COUNT to moderationWarnings.size,
-                                    KEY_STATUS_MESSAGE to "已完成（含 ${moderationWarnings.size} 处审核拦截跳过：${moderationWarnings.take(3).joinToString("；")}）"
+                                    KEY_STATUS_MESSAGE to "部分完成（含 ${moderationWarnings.size} 处审核拦截跳过，已保留断点：${moderationWarnings.take(3).joinToString("；")}）"
                                 )
-                            }
-                        )
+                            )
+                        }
                     }
             }
         } catch (ce: CancellationException) {

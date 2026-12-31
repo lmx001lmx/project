@@ -495,4 +495,67 @@ class ComicQualityGateTest {
         )
         assertTrue("Expected no issues for intentional high-key page, got: $brightIssues", brightIssues.isEmpty())
     }
+
+    @Test
+    fun inspectPanel_safetyRefusalOnAgnesDegradesToLocalOnlyManualReview() = runBlocking {
+        val validImage = createValidImageFile("agnes_refusal.png", 2048)
+        val backend = FakeAgentLlmBackend { _, _, _, _ ->
+            VisionInspectionResult(
+                passed = false,
+                score = 0,
+                summary = "视觉审核触发云端风控拒答",
+                reviewError = true,
+                safetyRefusal = true
+            )
+        }
+        val gate = ComicQualityGate(llmBackend = backend)
+        val agnesPanel = samplePanel(id = "p-agnes", index = 0, imagePath = validImage.absolutePath)
+            .copy(actualModelName = "agnes-image-2.5-flash")
+        val agnesReport = gate.inspectPanel(
+            panel = agnesPanel,
+            artStyle = ComicArtStyle.MANHWA_PAINTED,
+            visionProfile = testVisionProfile(),
+            apiKey = "sk-test"
+        )
+        assertEquals(ComicQualityStatus.LOCAL_ONLY, agnesReport.status)
+        assertTrue(agnesReport.manualReviewRequired)
+        assertTrue(agnesReport.passed)
+        assertEquals(ComicQualityGate.LOCAL_FALLBACK_SCORE, agnesReport.score)
+        val evaluated = agnesPanel.copy(
+            qualityStatus = agnesReport.status,
+            qualityScore = agnesReport.score,
+            recheckResult = agnesReport
+        )
+        assertTrue(evaluated.hasPassingScore(requireVision = true))
+        assertFalse(evaluated.needsVisionReview())
+
+        val normalPanel = samplePanel(id = "p-normal", index = 1, imagePath = validImage.absolutePath)
+            .copy(actualModelName = "gpt-image-2.6-sunburst")
+        val normalReport = gate.inspectPanel(
+            panel = normalPanel,
+            artStyle = ComicArtStyle.MANHWA_PAINTED,
+            visionProfile = testVisionProfile(),
+            apiKey = "sk-test"
+        )
+        assertEquals(ComicQualityStatus.VISION_ERROR, normalReport.status)
+        assertFalse(normalReport.manualReviewRequired)
+
+        val outageBackend = FakeAgentLlmBackend { _, _, _, _ ->
+            VisionInspectionResult(
+                passed = false,
+                score = 0,
+                summary = "视觉审核判定无效",
+                reviewError = true,
+                safetyRefusal = false
+            )
+        }
+        val outageReport = ComicQualityGate(llmBackend = outageBackend).inspectPanel(
+            panel = agnesPanel,
+            artStyle = ComicArtStyle.MANHWA_PAINTED,
+            visionProfile = testVisionProfile(),
+            apiKey = "sk-test"
+        )
+        assertEquals(ComicQualityStatus.VISION_ERROR, outageReport.status)
+        assertFalse(outageReport.manualReviewRequired)
+    }
 }

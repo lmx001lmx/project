@@ -14,6 +14,7 @@ import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.huangguo.drama.agent.AgentExecutionConfig
+import com.huangguo.drama.agent.ImageExecutionOverrideConfig
 import com.huangguo.drama.agent.AgentConfigBackup
 import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.supportsSlot
@@ -265,6 +266,7 @@ class SecureConfigStore(
     }.flowOn(Dispatchers.IO)
 
     val imageConfigFlow: Flow<ImageModelConfig> = combine(safeDataFlow, boundAgentRegistryFlow) { prefs, slotBinding ->
+        currentCoroutineContext()[ImageExecutionOverrideConfig]?.let { return@combine it.image }
         val execution = currentCoroutineContext()[AgentExecutionConfig]
         val fallback = decodeOrDefault(prefs[imageConfigKey], ImageModelConfig())
         if (execution != null) return@combine execution.selectedImage
@@ -312,6 +314,51 @@ class SecureConfigStore(
         return runCatching { slots.resolveShotProfile(profile, fallback) }
             .getOrNull()
             ?.takeIf { it.providerType != ImageProviderType.LOCAL_KEYFRAME && it.isReadyForRemote() }
+    }
+
+    /**
+     * 按项目级模型路由从模型库原子解析完整的生图档案（网关、Key、modelFamily、画质/直传/参考图上限），
+     * 避免只替换 modelName 导致异构中转站 401/404 与参数串漏。
+     */
+    suspend fun resolveImageConfigForProjectRouting(
+        routing: com.huangguo.drama.data.ProjectModelRoutingConfig,
+        fallback: ImageModelConfig
+    ): ImageModelConfig {
+        val provider = routing.imageProviderId.trim()
+        val model = routing.imageModelName.trim()
+        if (provider.isEmpty() && model.isEmpty()) return fallback
+        if (provider == ImageProviderType.LOCAL_KEYFRAME.id) return routing.resolveImage(fallback)
+        val slots = agentSlots ?: return routing.resolveImage(fallback)
+        slots.awaitBootstrap()
+        val candidateProfiles = slots.registryState.value.profiles
+            .filter { it.supportsSlot(AgentModelSlot.IMAGE) }
+            .filter { profile ->
+                provider.isEmpty() || providerIdForAgentKind(profile.providerKind) == provider
+            }
+        val matched = if (model.isNotEmpty()) {
+            candidateProfiles.singleOrNull { it.id == model || it.name.trim() == model }
+                ?: candidateProfiles.singleOrNull {
+                    it.modelName.trim().equals(model, ignoreCase = true) && it.modelName.isNotBlank()
+                }
+        } else if (provider.isNotEmpty()) {
+            candidateProfiles.singleOrNull()
+        } else {
+            null
+        }
+        return routing.resolveImage(fallback) { _, _ ->
+            matched?.let { profile ->
+                runCatching { slots.resolveShotProfile(profile.id, fallback) }
+                    .getOrNull()
+                    ?.takeIf { it.providerType == ImageProviderType.LOCAL_KEYFRAME || it.isReadyForRemote() }
+            }
+        }
+    }
+
+    private fun providerIdForAgentKind(kind: com.huangguo.drama.agent.AgentProviderKind): String = when (kind) {
+        com.huangguo.drama.agent.AgentProviderKind.LOCAL_BUILTIN -> ImageProviderType.LOCAL_KEYFRAME.id
+        com.huangguo.drama.agent.AgentProviderKind.DASHSCOPE_WANX -> ImageProviderType.DASHSCOPE_WANX_IMG.id
+        com.huangguo.drama.agent.AgentProviderKind.COMFYUI -> ImageProviderType.COMFYUI.id
+        else -> ImageProviderType.OPENAI_COMPAT.id
     }
 
     private fun applyModelNameOnlyOverride(base: ImageModelConfig, modelOverride: String): ImageModelConfig {

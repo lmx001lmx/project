@@ -19,6 +19,13 @@ class AgentExecutionConfig(
     val selectedImage = image ?: ImageModelConfig()
 }
 
+/** 仅在批次兜底重跑协程内覆盖项目级生图路由，不干扰编剧/导演模型上下文。 */
+class ImageExecutionOverrideConfig(
+    val image: ImageModelConfig
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ImageExecutionOverrideConfig>
+}
+
 fun JsonObjectBuilder.putOpenAiGenerationOptions(profile: AgentModelProfile) {
     val reasoning = profile.usesReasoningChatProtocol
     if (!reasoning) put("temperature", profile.temperature.coerceIn(0.0, 2.0))

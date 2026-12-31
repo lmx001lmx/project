@@ -87,6 +87,39 @@ class ProjectModelRoutingUiTest {
         assertEquals(ImageModelConfig(size = global.size), local.resolveImage(global))
         assertTrue(runCatching { pinned.resolveImage(global.copy(apiKey = "")) }.isFailure)
         assertTrue(runCatching { pinned.copy(imageProviderId = ImageProviderType.DASHSCOPE_WANX_IMG.id).resolveImage(global) }.isFailure)
+
+        val sunburst = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            baseUrl = "https://sunburst.example/v1",
+            apiKey = "sun-key",
+            modelName = "gpt-image-2.6-sunburst",
+            modelFamily = com.huangguo.drama.domain.model.ImageModelFamily.GPT_IMAGE_26_SUNBURST,
+            quality = "high",
+            outputFormat = "png",
+            inputFidelity = "high"
+        )
+        val agnesRoute = defaults.copy(
+            imageProviderId = ImageProviderType.OPENAI_COMPAT.id,
+            imageModelName = "agnes-image-2.5-flash"
+        )
+        val degraded = agnesRoute.resolveImage(sunburst)
+        assertEquals("agnes-image-2.5-flash", degraded.modelName)
+        assertEquals(com.huangguo.drama.domain.model.ImageModelFamily.AUTO, degraded.modelFamily)
+        assertEquals("", degraded.quality)
+        assertEquals("", degraded.outputFormat)
+        assertEquals("", degraded.inputFidelity)
+
+        val agnesProfile = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            baseUrl = "https://agnes.example/v1",
+            apiKey = "agnes-key",
+            modelName = "agnes-image-2.5-flash",
+            modelFamily = com.huangguo.drama.domain.model.ImageModelFamily.AGNES_IMAGE_25_FLASH
+        )
+        val resolvedProfile = agnesRoute.resolveImage(sunburst) { providerId, modelName ->
+            if (providerId == ImageProviderType.OPENAI_COMPAT.id && modelName == "agnes-image-2.5-flash") agnesProfile else null
+        }
+        assertEquals(agnesProfile, resolvedProfile)
     }
 
     @Test

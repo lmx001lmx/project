@@ -3,6 +3,7 @@ package com.huangguo.drama.data
 import android.content.Context
 import com.huangguo.drama.data.local.ProjectSidecarRegistry
 import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.ImageModelFamily
 import com.huangguo.drama.domain.model.ImageProviderType
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -47,7 +48,32 @@ data class ProjectModelRoutingConfig(
             else -> error("项目指定的生图服务不可用，请在模型中心配置该服务或修改项目路由")
         }
         val model = imageModelName.trim()
-        return if (model.isEmpty() || provider == ImageProviderType.LOCAL_KEYFRAME.id) config else config.copy(modelName = model)
+        if (model.isEmpty() || provider == ImageProviderType.LOCAL_KEYFRAME.id) return config
+        val changedModel = !model.equals(config.modelName.trim(), ignoreCase = true)
+        val nextFamily = if (changedModel) ImageModelFamily.AUTO else config.modelFamily
+        val next = config.copy(modelName = model, modelFamily = nextFamily)
+        val leavingGptImage = config.gptImageGeneration() != null && next.gptImageGeneration() == null
+        return if (leavingGptImage) {
+            next.copy(quality = "", outputFormat = "", inputFidelity = "")
+        } else {
+            next
+        }
+    }
+
+    /**
+     * 优先按项目路由的 (imageProviderId, imageModelName) 从绘图模型库解析完整档案（含网关、API Key、画质、直传/图床、并发上限），
+     * 避免把主力模型（如 Sunburst）的中转站与专属参数串漏给兜底模型（如 Agnes）。
+     */
+    fun resolveImage(
+        global: ImageModelConfig,
+        resolveMatchingProfile: (providerId: String, modelName: String) -> ImageModelConfig?
+    ): ImageModelConfig {
+        val provider = imageProviderId.trim()
+        val model = imageModelName.trim()
+        if (provider.isEmpty() && model.isEmpty()) return global
+        if (provider == ImageProviderType.LOCAL_KEYFRAME.id) return resolveImage(global)
+        resolveMatchingProfile(provider, model)?.let { return it }
+        return resolveImage(global)
     }
 
     fun hasComicOverride(): Boolean =

@@ -88,7 +88,11 @@ internal suspend fun DramaRepository.resolveLlmConfigForProjectCoreImpl(projectI
 }
 
 internal suspend fun DramaRepository.resolveImageConfigForProjectCoreImpl(projectId: String): ImageModelConfig {
-    return configStore.getImageConfig()
+    val override = kotlinx.coroutines.currentCoroutineContext()[com.huangguo.drama.agent.ImageExecutionOverrideConfig]
+    if (override != null) return override.image
+    val base = configStore.getImageConfig()
+    val routing = projectModelRoutingStore.getRouting(projectId) ?: return base
+    return configStore.resolveImageConfigForProjectRouting(routing, base)
 }
 
 internal suspend fun DramaRepository.resolveImageConfigForPanelOverrideCoreImpl(modelOverride: String, fallback: ImageModelConfig): ImageModelConfig {

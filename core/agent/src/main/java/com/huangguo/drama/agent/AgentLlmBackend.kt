@@ -70,7 +70,8 @@ data class VisionInspectionResult(
     val rawResponse: String = "",
     val reviewError: Boolean = false,
     val defectBoxes: List<VisionDefectBox> = emptyList(),
-    val rubricScores: Map<String, Int> = emptyMap()
+    val rubricScores: Map<String, Int> = emptyMap(),
+    val safetyRefusal: Boolean = false
 )
 
 @Serializable

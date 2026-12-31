@@ -230,8 +230,10 @@ internal fun ShotImageEditorDialog(
                     val isNlCloudModelNow = preview.modelName.lowercase().let {
                         it.contains("sunburst") || it.contains("gpt-image") || it.contains("agnes")
                     }
+                    val isAgnesModelNow = preview.modelName.lowercase().contains("agnes")
                     val routeBadgeText = when {
-                        hasUndressedLockNow -> "褪衣态 · 优先直连无审核 Agnes（已启用纯头照）"
+                        hasUndressedLockNow && isAgnesModelNow -> "褪衣态 · 已直连无审核 Agnes（纯头照）"
+                        hasUndressedLockNow -> "褪衣态 · 主力模型遇拒自动回退 Agnes（纯头照）"
                         isNlCloudModelNow -> "主力路由 · 云端自然语言净化已开启"
                         else -> "常规路由"
                     }
@@ -244,8 +246,12 @@ internal fun ShotImageEditorDialog(
                             color = HuangguoColors.TextSecondary, fontSize = 12.sp,
                             modifier = Modifier.weight(1f, fill = false))
                         Text(
-                            text = if (hasUndressedLockNow) "Agnes直连" else "主力模型",
-                            color = if (hasUndressedLockNow) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
+                            text = when {
+                                isAgnesModelNow -> "Agnes直连"
+                                hasUndressedLockNow -> "遇拒回退"
+                                else -> "主力模型"
+                            },
+                            color = if (isAgnesModelNow || hasUndressedLockNow) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier

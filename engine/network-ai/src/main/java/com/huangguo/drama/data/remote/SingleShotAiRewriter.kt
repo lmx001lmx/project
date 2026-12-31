@@ -671,7 +671,7 @@ class SingleShotAiRewriter(
                 if (arcHint.isNotEmpty()) {
                     add("- 张力阶梯约束：$arcHint")
                 }
-                if (cloudSafetyTier != null && isNaturalLanguageCloudModel(targetModelName)) {
+                if (cloudSafetyTier != null && isNaturalLanguageCloudModel(targetModelName) && !isAgnesImageModel(targetModelName)) {
                     add("- 云端视觉安全档位（${targetModelName.trim()}）：${cloudSafetyTier.promptGuidance}")
                 }
             }
@@ -914,7 +914,7 @@ class SingleShotAiRewriter(
                 if (context.wardrobeState != WardrobeDishevelment.NEAT) add("衣着状态锁=${context.wardrobeState.name}(${context.wardrobeState.label}，严禁回退 NEAT)")
                 if (context.povMode != ShotPovMode.NONE) add("视角=${context.povMode.label}")
                 if (context.tensionArcGuidance.isNotBlank()) add("张力约束=${context.tensionArcGuidance.trim()}")
-                if (cloudSafetyTier != null && isNaturalLanguageCloudModel(targetModelName)) {
+                if (cloudSafetyTier != null && isNaturalLanguageCloudModel(targetModelName) && !isAgnesImageModel(targetModelName)) {
                     add("云端视觉安全档位(${targetModelName.trim()})=${cloudSafetyTier.promptGuidance}")
                 }
             }.takeIf { it.isNotEmpty() }?.let { "\n导演 V2 锁定上下文：${it.joinToString("；")}" }.orEmpty()
@@ -1163,7 +1163,7 @@ class SingleShotAiRewriter(
             cloudSafetyTier: WebtoonCloudSafetyTier?
         ): String {
             if (cloudSafetyTier == null || visualPrompt.isBlank()) return visualPrompt
-            if (!isNaturalLanguageCloudModel(targetModelName)) return visualPrompt
+            if (!isNaturalLanguageCloudModel(targetModelName) || isAgnesImageModel(targetModelName)) return visualPrompt
             return cloudSafetyTier.sanitizeCloudVisualPrompt(visualPrompt)
         }
 
