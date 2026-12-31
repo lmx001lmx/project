@@ -385,6 +385,32 @@ private fun encodeDashScopeEditDataUrl(file: File): String {
     return "data:$mime;base64,$encoded"
 }
 
+private fun buildDashScopeWanxEditBodyJson(
+    model: String,
+    prompt: String,
+    baseImageDataUrl: String,
+    maskImageDataUrl: String,
+    cleanNegative: String,
+    seed: Long?
+): String = buildJsonObject {
+    put("model", model)
+    put("input", buildJsonObject {
+        put("function", "description_edit_with_mask")
+        put("prompt", prompt)
+        put("base_image_url", baseImageDataUrl)
+        put("mask_image_url", maskImageDataUrl)
+        if (cleanNegative.isNotEmpty()) {
+            put("negative_prompt", cleanNegative)
+        }
+    })
+    put("parameters", buildJsonObject {
+        put("n", 1)
+        if (seed != null) {
+            put("seed", seed)
+        }
+    })
+}.toString()
+
 internal suspend fun ImageGenerationService.generateViaDashScopeWanxEdit(
     config: ImageModelConfig,
     prompt: String,
@@ -414,24 +440,9 @@ internal suspend fun ImageGenerationService.generateViaDashScopeWanxEdit(
         }.getOrNull()
     } ?: throw MaskEditUnsupportedException("无法读取局部重绘原图或蒙版文件")
 
-    val bodyJson = buildJsonObject {
-        put("model", model)
-        put("input", buildJsonObject {
-            put("function", "description_edit_with_mask")
-            put("prompt", prompt)
-            put("base_image_url", baseImageDataUrl)
-            put("mask_image_url", maskImageDataUrl)
-            if (cleanNegative.isNotEmpty()) {
-                put("negative_prompt", cleanNegative)
-            }
-        })
-        put("parameters", buildJsonObject {
-            put("n", 1)
-            if (seed != null) {
-                put("seed", seed)
-            }
-        })
-    }.toString()
+    val bodyJson = buildDashScopeWanxEditBodyJson(
+        model, prompt, baseImageDataUrl, maskImageDataUrl, cleanNegative, seed
+    )
 
     val authHeader = "Bearer ${config.apiKey.trim()}"
     val submitHeaders = mapOf(

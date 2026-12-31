@@ -2774,7 +2774,7 @@ class ComicGenerationPipeline(
             bindings: List<ComicImageBinding>
         ): String = ComicPipelineMediaHelpers.buildCloudDualCharacterSpatialBinding(panel = panel, bindings = bindings)
 
-        internal fun applyPipelineReferenceBudget(
+        private fun applyPipelineReferenceBudget(
             rawBindings: List<ComicImageBinding>,
             bible: ComicBibleState?,
             config: ImageModelConfig?
