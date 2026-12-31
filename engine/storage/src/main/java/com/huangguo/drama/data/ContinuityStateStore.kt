@@ -195,7 +195,7 @@ class ContinuityStateStore(private val baseDir: File) {
     )
 
     private fun ContinuityEntry.covers(episode: Int): Boolean =
-        startEpisodeIndex <= episode && (endEpisodeIndex == null || episode <= endEpisodeIndex)
+        startEpisodeIndex <= episode && (endEpisodeIndex?.let { episode <= it } ?: true)
 
     /** Keep each observation, including a return to an earlier state. Only auto ranges may shrink. */
     private fun reconcileAutoRanges(
@@ -424,7 +424,7 @@ class ContinuityStateStore(private val baseDir: File) {
         val activeInEpisode = listEntries(projectId).filter { entry ->
             entry.isActive &&
                 entry.startEpisodeIndex <= episodeIndex &&
-                (entry.endEpisodeIndex == null || episodeIndex <= entry.endEpisodeIndex)
+                (entry.endEpisodeIndex?.let { episodeIndex <= it } ?: true)
         }
 
         val normalizedSubjects = involvedSubjects
@@ -510,7 +510,7 @@ class ContinuityStateStore(private val baseDir: File) {
                     subjectName = entry.subjectName
                 )
             }
-            if (entry.endEpisodeIndex != null && entry.startEpisodeIndex > entry.endEpisodeIndex) {
+            if (entry.endEpisodeIndex?.let { entry.startEpisodeIndex > it } == true) {
                 warnings += ContinuityWarning(
                     severity = SEVERITY_ERROR,
                     title = "集数区间倒置",
@@ -532,12 +532,13 @@ class ContinuityStateStore(private val baseDir: File) {
                         category = entry.category,
                         subjectName = entry.subjectName
                     )
-                } else if (entry.endEpisodeIndex != null && entry.endEpisodeIndex > maxEpisodeNumber) {
+                } else if (entry.endEpisodeIndex?.let { it > maxEpisodeNumber } == true) {
+                    val overEnd = entry.endEpisodeIndex ?: maxEpisodeNumber
                     warnings += ContinuityWarning(
                         severity = SEVERITY_WARNING,
                         title = "结束集数超出当前剧集范围",
                         detail = "「${entry.subjectName} - ${entry.category.displayName}」结束于第${entry.endEpisodeIndex}集，超过当前项目总集数 ($maxEpisodeNumber)。",
-                        episodeIndex = entry.endEpisodeIndex,
+                        episodeIndex = overEnd,
                         entryId = entry.id,
                         category = entry.category,
                         subjectName = entry.subjectName
@@ -549,7 +550,7 @@ class ContinuityStateStore(private val baseDir: File) {
         val validActiveEntries = entries.filter { entry ->
             entry.isActive &&
                 entry.startEpisodeIndex > 0 &&
-                (entry.endEpisodeIndex == null || entry.startEpisodeIndex <= entry.endEpisodeIndex)
+                (entry.endEpisodeIndex?.let { entry.startEpisodeIndex <= it } ?: true)
         }
         if (validActiveEntries.size < 2) {
             return warnings
@@ -585,7 +586,7 @@ class ContinuityStateStore(private val baseDir: File) {
         for (epIndex in episodeIndicesToCheck) {
             val activeAtEpisode = validActiveEntries.filter { entry ->
                 entry.category != ContinuityCategory.PROP && entry.startEpisodeIndex <= epIndex &&
-                    (entry.endEpisodeIndex == null || epIndex <= entry.endEpisodeIndex)
+                    (entry.endEpisodeIndex?.let { epIndex <= it } ?: true)
             }
 
             val grouped = activeAtEpisode.groupBy { entry ->

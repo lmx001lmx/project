@@ -55,7 +55,7 @@ internal suspend fun <T> DramaRepository.withScriptExecutionConfig(block: suspen
     if (currentCoroutineContext()[com.huangguo.drama.agent.AgentExecutionConfig] != null) {
         return block()
     }
-    val slots = (appContext?.applicationContext as? com.huangguo.drama.HuangguoApp)?.agentModelSlotStore
+    val slots = ((appContext?.applicationContext as? EngineStorageHost) ?: EngineRuntimeBridge.storageHost)?.agentModelSlotStore
         ?: return block()
     return slots.withScriptExecutionConfig(configStore) { block() }
 }

@@ -26,8 +26,6 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
 
-/** Explicit generation mode for a storyboard shot; text-to-image and image-to-image never share prompts. */
-@Serializable
 private fun directoryKey(id: String) = UUID.nameUUIDFromBytes(id.toByteArray()).toString()
 private fun DramaRepository.imageSettingsDir(projectId: String) =
     File(sidecarRootDir, "shot_image_inputs/${directoryKey(projectId)}")

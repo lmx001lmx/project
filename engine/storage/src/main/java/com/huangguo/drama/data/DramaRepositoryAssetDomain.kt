@@ -201,8 +201,8 @@ suspend fun DramaRepository.saveCharacterVariant(variant: com.huangguo.drama.dat
         withCharacterVariantMutation(variant.projectId) {
             runInRoomTransaction {
                 check(dao.getCharacter(variant.characterId)?.projectId == variant.projectId) { "角色已删除或不属于当前项目" }
-                require(variant.startEpisodeIndex > 0 && (variant.endEpisodeIndex == null ||
-                    variant.endEpisodeIndex >= variant.startEpisodeIndex)) { "话数范围无效" }
+                require(variant.startEpisodeIndex > 0 &&
+                    (variant.endEpisodeIndex?.let { it >= variant.startEpisodeIndex } ?: true)) { "话数范围无效" }
                 require(variant.boundShotIds.all { dao.getShot(it)?.projectId == variant.projectId }) { "绑定的分镜已删除或不属于当前项目" }
                 val store = CharacterVariantStore(sidecarRootDir)
                 val existing = store.variantsForMutation(variant.projectId).find { it.id == variant.id }

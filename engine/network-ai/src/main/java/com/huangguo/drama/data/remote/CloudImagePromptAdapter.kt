@@ -111,7 +111,7 @@ internal fun isAgnesImageModel(
  * 将条漫/分镜画幅映射到 Agnes Image 2.5 Flash 原生支持的 `ratio` 枚举值，
  * 避免因缺少 `ratio` 参数或非标准 WxH 静默回退为 1:1 方形构图。
  */
-internal fun resolveAgnesRatioParam(aspectRatio: String?, effectiveSize: String): String {
+fun resolveAgnesRatioParam(aspectRatio: String?, effectiveSize: String): String {
     val raw = aspectRatio?.trim().orEmpty()
     when (raw) {
         "1:1", "3:4", "4:3", "16:9", "9:16", "2:3", "3:2", "21:9" -> return raw
@@ -143,7 +143,7 @@ internal fun resolveAgnesRatioParam(aspectRatio: String?, effectiveSize: String)
 /**
  * 将像素尺寸映射为 Agnes Image 2.5 Flash 推荐档位（1K/2K/3K/4K），与 `ratio` 配合使用。
  */
-internal fun resolveAgnesSizeTier(size: String): String {
+fun resolveAgnesSizeTier(size: String): String {
     val upper = size.trim().uppercase()
     if (upper in setOf("1K", "2K", "3K", "4K")) return upper
     val dims = Regex("""(\d{1,5})\s*[xX×*]\s*(\d{1,5})""").find(upper) ?: return "2K"
