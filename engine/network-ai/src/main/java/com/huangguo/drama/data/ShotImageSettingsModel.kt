@@ -5,7 +5,11 @@ import com.huangguo.drama.domain.model.WebtoonActionBeat
 import com.huangguo.drama.domain.model.WebtoonCompositeLayout
 import com.huangguo.drama.domain.model.WebtoonEyeLine
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
+import com.huangguo.drama.comic.ComicExporter
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import java.io.File
 
 enum class ShotImageMode(val label: String) {
     TEXT_TO_IMAGE("文生图"),
