@@ -27,7 +27,7 @@ class RemoteErrorClassifierTest {
             assertEquals("Expected moderation for: $message", BatchGenerationWorker.ERROR_CATEGORY_MODERATION, category)
             assertFalse("Moderation refusal should not be retryable: $message", retryable)
 
-            val adapterErr = AdapterException(provider = "test", httpCode = 400, message = message)
+            val adapterErr = AdapterException(httpCode = 400, message = message)
             val classified = adapterErr.classifyRemoteError()
             assertEquals(RemoteErrorCategory.MODERATION_BLOCKED, classified.category)
             assertTrue(classified.isModerationRefusal)
