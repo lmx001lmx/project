@@ -64,10 +64,10 @@ object RemoteErrorClassifier {
 
     private const val MAX_CAUSE_DEPTH = 6
 
-    private val HTTP_401_403_REGEX = Regex("(?<!\\d)(401|403)(?!\\d)")
-    private val HTTP_402_REGEX = Regex("(?<!\\d)402(?!\\d)")
-    private val HTTP_429_REGEX = Regex("(?<!\\d)429(?!\\d)")
-    private val HTTP_5XX_REGEX = Regex("(?<!\\d)5\\d{2}(?!\\d)")
+    private val HTTP_401_403_REGEX = Regex("(?:http|status|code|error|err|响应|状态码)[\\s:=(\\[_-]*(401|403)(?![\\dxX]|ms|px|kb|mb|gb|s\\b)", RegexOption.IGNORE_CASE)
+    private val HTTP_402_REGEX = Regex("(?:http|status|code|error|err|响应|状态码)[\\s:=(\\[_-]*402(?![\\dxX]|ms|px|kb|mb|gb|s\\b)", RegexOption.IGNORE_CASE)
+    private val HTTP_429_REGEX = Regex("(?:http|status|code|error|err|响应|状态码)[\\s:=(\\[_-]*429(?![\\dxX]|ms|px|kb|mb|gb|s\\b)", RegexOption.IGNORE_CASE)
+    private val HTTP_5XX_REGEX = Regex("(?:http|status|code|error|err|响应|状态码)[\\s:=(\\[_-]*5\\d{2}(?![\\dxX]|ms|px|kb|mb|gb|s\\b)", RegexOption.IGNORE_CASE)
 
     /**
      * 合并 ImageGenerationFailureGate、ScriptResponseGuard、NovelAgentClient 与 BatchGenerationWorker

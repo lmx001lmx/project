@@ -1030,12 +1030,14 @@ object ComfyUiWorkflowBuilder {
                     appliedFeatures += "IP-Adapter($substitutedIpCount)"
                 } else {
                     val upstreamLoad = findUpstreamLoadImage(nodes, existingIpa.inputs["image"])
-                    if (upstreamLoad != null) {
+                    if (upstreamLoad != null && ipImages.isNotEmpty()) {
                         upstreamLoad.inputs["image"] = JsonPrimitive(ipImages.first())
                         if (ipImages.size > 1) {
                             notices += "自定义 IP-Adapter 模板仅替换首张上游 LoadImage（共传入 ${ipImages.size} 张）"
                         }
                         appliedFeatures += "IP-Adapter(1)"
+                    } else if (ipImages.isEmpty()) {
+                        notices += "自定义 IP-Adapter 节点无可用全局参考图，已跳过参考图替换"
                     } else {
                         notices += "自定义 IP-Adapter 节点未找到上游 LoadImage，已跳过参考图替换"
                     }

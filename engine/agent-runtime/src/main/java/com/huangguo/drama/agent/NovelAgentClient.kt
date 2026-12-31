@@ -775,9 +775,9 @@ class NovelAgentClient(
                     submission?.begin(call.request())
                     call.awaitResponse { res ->
                     if (res.request.method != "POST") throw IOException("模型请求被重定向为非提交请求，已停止重试")
+                    submission?.received(res.code)
                     RawHttpResponse(res.code, res.isSuccessful, res.body?.boundedText().orEmpty(), res.header("Retry-After"))
                 } }
-                submission?.received(response.code)
                 if (response.isSuccessful) {
                     return@withContext response.body
                 }

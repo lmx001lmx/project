@@ -310,7 +310,7 @@ suspend fun importExternalDocument(
             )
         }
         "md", "markdown" -> repository.importNovelMarkdownAsProject(
-            rawText = NovelChapterParser.decodeTextBytes(file.readBytes()),
+            rawText = readBoundedMarkdownText(file),
             defaultTitle = document.title,
             genre = DramaGenre.NOVEL_GENERAL,
             aspectRatio = ComicAspectRatio.PORTRAIT_3_4.ratio
@@ -320,4 +320,50 @@ suspend fun importExternalDocument(
             ComicAspectRatio.PORTRAIT_3_4.ratio, activeProviderId
         )
     }.getOrThrow()
+}
+
+private fun hasBytesPrefix(bytes: ByteArray, vararg prefix: Int): Boolean {
+    if (bytes.size < prefix.size) return false
+    for (i in prefix.indices) {
+        if (bytes[i] != prefix[i].toByte()) return false
+    }
+    return true
+}
+
+private fun readBoundedMarkdownText(file: File): String {
+    val sample = ByteArray(minOf(file.length().coerceAtLeast(0L), 64L * 1024L).toInt())
+    if (sample.isNotEmpty()) {
+        file.inputStream().use { input ->
+            var offset = 0
+            while (offset < sample.size) {
+                val n = input.read(sample, offset, sample.size - offset)
+                if (n <= 0) break
+                offset += n
+            }
+        }
+    }
+    val charset = when {
+        hasBytesPrefix(sample, 0xEF, 0xBB, 0xBF) -> Charsets.UTF_8
+        hasBytesPrefix(sample, 0xFF, 0xFE) -> Charsets.UTF_16LE
+        hasBytesPrefix(sample, 0xFE, 0xFF) -> Charsets.UTF_16BE
+        else -> {
+            val decodedUtf8 = runCatching {
+                Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(sample))
+            }.isSuccess
+            if (decodedUtf8) Charsets.UTF_8 else java.nio.charset.Charset.forName("GB18030")
+        }
+    }
+    val sb = StringBuilder(file.length().coerceAtMost(4L * 1024L * 1024L).toInt().coerceAtLeast(1024))
+    file.bufferedReader(charset).use { reader ->
+        val buf = CharArray(8192)
+        while (true) {
+            val read = reader.read(buf)
+            if (read <= 0) break
+            sb.append(buf, 0, read)
+        }
+    }
+    return sb.toString().removePrefix("\uFEFF")
 }

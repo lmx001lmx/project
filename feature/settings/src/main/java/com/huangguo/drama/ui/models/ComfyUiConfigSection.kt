@@ -101,6 +101,10 @@ internal fun ComfyUiConfigSection(
         if (config.workflowJson.isBlank()) null else ComfyUiWorkflowBuilder.inspectWorkflow(config.workflowJson)
     }
 
+    val latestConfig by androidx.compose.runtime.rememberUpdatedState(config)
+    val latestOnChange by androidx.compose.runtime.rememberUpdatedState(onChange)
+    val latestOnNotice by androidx.compose.runtime.rememberUpdatedState(onNotice)
+
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -128,10 +132,10 @@ internal fun ComfyUiConfigSection(
                 }
             }
             imported.onSuccess { (raw, fileName, summary) ->
-                onChange(config.copy(workflowJson = raw, workflowName = fileName))
-                onNotice("工作流已导入：${summary.describe()}")
+                latestOnChange(latestConfig.copy(workflowJson = raw, workflowName = fileName))
+                latestOnNotice("工作流已导入：${summary.describe()}")
             }.onFailure { err ->
-                onNotice("工作流导入失败：${err.message ?: "请检查 API 格式 JSON"}")
+                latestOnNotice("工作流导入失败：${err.message ?: "请检查 API 格式 JSON"}")
             }
         }
     }

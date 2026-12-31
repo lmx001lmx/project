@@ -2687,7 +2687,7 @@ class ComicGenerationPipeline(
             imageConfig: ImageModelConfig,
             referenceImageUploader: (suspend (File) -> String?)? = null,
             seed: Long? = null
-        ): ComicPanelImageGenerator = ComicPipelineMediaHelpers.createImageServicePanelGenerator(imageGenerationService = imageGenerationService, imageConfig = imageConfig, referenceImageUploader = referenceImageUploader)
+        ): ComicPanelImageGenerator = ComicPipelineMediaHelpers.createImageServicePanelGenerator(imageGenerationService = imageGenerationService, imageConfig = imageConfig, referenceImageUploader = referenceImageUploader, seed = seed)
 
         fun createSeededImageServicePanelGenerator(
             imageGenerationService: ImageGenerationService,

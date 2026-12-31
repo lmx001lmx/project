@@ -887,8 +887,9 @@ internal fun LlmScriptGenerator.sanitizeFidelityPatchesImpl(
         if (patch.targetShotId !in validShotIds ||
             (action == "UPDATE_SHOT" && patch.targetShotId in lockedShotIds) ||
             resolvedEpisodeId != episodeId ||
-            patch.narration.isNotBlank() || !validCharIds.containsAll(patch.characterIds)
+            patch.narration.isNotBlank()
         ) return@mapNotNull null
+        val sanitizedCharIds = patch.characterIds.filter { it in validCharIds }
         val line = patch.dialogue.trim()
         val candidate = if (patch.sourceStart != null) {
             candidates.singleOrNull { item ->
@@ -905,7 +906,7 @@ internal fun LlmScriptGenerator.sanitizeFidelityPatchesImpl(
         } ?: return@mapNotNull null
         if (!used.add(candidate.start)) return@mapNotNull null
         patch.copy(action = action, dialogue = "「${candidate.text}」", sourceStart = candidate.start,
-            episodeId = episodeId, characterIds = listOfNotNull(candidate.speakerId).ifEmpty { patch.characterIds })
+            episodeId = episodeId, characterIds = listOfNotNull(candidate.speakerId?.takeIf { it in validCharIds }).ifEmpty { sanitizedCharIds })
     }.sortedBy { it.sourceStart }
 }
 

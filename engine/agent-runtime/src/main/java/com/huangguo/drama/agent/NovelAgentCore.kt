@@ -920,8 +920,9 @@ class NovelAgentCore(
                             }
 
                             if (resumed == null && repo != null) {
+                                val reconciledCost = reconcileDirectorTurnCostCny(estimate, turnResult.usage)
                                 updateAndPersistForGeneration(runGen) { state ->
-                                    state.copy(spentCny = (state.spentCny + estimate).coerceAtMost(Double.MAX_VALUE))
+                                    state.copy(spentCny = (state.spentCny + reconciledCost).coerceAtMost(Double.MAX_VALUE))
                                 }
                             }
 
@@ -986,7 +987,6 @@ class NovelAgentCore(
                             }
 
                             val currentTurnSignature = normalizedToolCalls.map { it.name to it.argumentsJson.trim() }
-                            var turnHadFailure = false
                             var pausedForApproval: AgentApprovalRequest? = null
 
                             for (call in normalizedToolCalls) {
@@ -1082,7 +1082,6 @@ class NovelAgentCore(
                                         consecutiveFailures = 0
                                         lastFailureDetail = ""
                                     } else {
-                                        turnHadFailure = true
                                         consecutiveFailures++
                                         lastFailureDetail = execResult.summary.ifBlank { "工具 ${call.name} 执行失败" }
                                     }
@@ -1205,7 +1204,7 @@ class NovelAgentCore(
                                 return@launch
                             }
 
-                            if (resumed == null && !turnHadFailure && currentTurnSignature.isNotEmpty()) {
+                            if (resumed == null && currentTurnSignature.isNotEmpty()) {
                                 val canonicalSig = canonicalizeTurnSignature(currentTurnSignature)
                                 recentToolTurnSignatures.addLast(canonicalSig)
                                 while (recentToolTurnSignatures.size > MAX_RECENT_TOOL_SIGNATURES) {
@@ -1217,10 +1216,10 @@ class NovelAgentCore(
                                     lastToolTurnSignature = canonicalSig
                                     consecutiveIdenticalToolTurns = 1
                                 }
-                                val alternatingCycle = detectAlternatingToolCycle(recentToolTurnSignatures)
-                                if (consecutiveIdenticalToolTurns >= MAX_CONSECUTIVE_IDENTICAL_TOOL_TURNS || alternatingCycle) {
-                                    val reason = if (alternatingCycle) {
-                                        "检测到交替重复调用相同工具循环（A-B-A-B）且无进展，已自动暂停以防死循环"
+                                val repeatingCycle = detectAlternatingToolCycle(recentToolTurnSignatures)
+                                if (consecutiveIdenticalToolTurns >= MAX_CONSECUTIVE_IDENTICAL_TOOL_TURNS || repeatingCycle) {
+                                    val reason = if (repeatingCycle) {
+                                        "检测到周期性重复调用相同工具循环且无进展，已自动暂停以防死循环"
                                     } else {
                                         "检测到连续 $consecutiveIdenticalToolTurns 轮重复调用相同工具且无进展，已自动暂停以防死循环"
                                     }
@@ -1231,7 +1230,7 @@ class NovelAgentCore(
                                     )
                                     return@launch
                                 }
-                            } else {
+                            } else if (resumed == null) {
                                 lastToolTurnSignature = null
                                 consecutiveIdenticalToolTurns = 0
                                 recentToolTurnSignatures.clear()
@@ -1838,14 +1837,24 @@ class NovelAgentCore(
             else -> el
         }
 
+        fun reconcileDirectorTurnCostCny(estimateCny: Double, usage: AgentTokenUsage?): Double {
+            if (usage == null) return estimateCny
+            val totalTokens = usage.totalTokens.takeIf { it > 0 }
+                ?: (usage.promptTokens.coerceAtLeast(0) + usage.completionTokens.coerceAtLeast(0))
+            if (totalTokens <= 0) return estimateCny
+            // 按实际 token 用量（约 1 token ≈ 3 字符）折算并保留最低单次计量下限
+            return estimateModelRequestCny(totalTokens * 3)
+        }
+
         fun detectAlternatingToolCycle(history: List<List<Pair<String, String>>>): Boolean {
-            if (history.size < 4) return false
             val n = history.size
-            val a1 = history[n - 4]
-            val b1 = history[n - 3]
-            val a2 = history[n - 2]
-            val b2 = history[n - 1]
-            return a1 != b1 && a1 == a2 && b1 == b2
+            for (period in 2..4) {
+                if (n < period * 2) continue
+                val tailA = history.subList(n - period * 2, n - period)
+                val tailB = history.subList(n - period, n)
+                if (tailA == tailB && tailA.toSet().size > 1) return true
+            }
+            return false
         }
         const val MAX_CONSECUTIVE_FAILURES = 4
         const val MAX_CONSECUTIVE_IDENTICAL_TOOL_TURNS = 6

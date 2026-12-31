@@ -466,7 +466,8 @@ internal fun StoryboardPipelineTab(
             busy = wave8Busy,
             lockedShotIds = lockedShotIds,
             onDismiss = { showBatchSceneDirectorDialog = false },
-            onApply = { copyFromId, lighting, aspect, chainPrev, applyProgression ->
+            onApply = applyHandler@{ copyFromId, lighting, aspect, chainPrev, applyProgression ->
+                if (wave8Busy) return@applyHandler
                 wave8Busy = true
                 scope.launch {
                     try {
@@ -495,7 +496,8 @@ internal fun StoryboardPipelineTab(
                 }
             },
             onApplyWithUndressing = wave8Actions.onBatchApplySceneDirectionWithUndress?.let { applyUndress ->
-                { copyFromId, lighting, aspect, chainPrev, applyProgression, includeUndressing ->
+                undressHandler@{ copyFromId, lighting, aspect, chainPrev, applyProgression, includeUndressing ->
+                    if (wave8Busy) return@undressHandler
                     wave8Busy = true
                     scope.launch {
                         try {
@@ -526,7 +528,8 @@ internal fun StoryboardPipelineTab(
                 }
             },
             onBatchRefineFaces = wave8Actions.onBatchRefineShotFaces?.let { batchRefiner ->
-                {
+                refineBatchHandler@{
+                    if (wave8Busy) return@refineBatchHandler
                     wave8Busy = true
                     scope.launch {
                         try {
@@ -1055,7 +1058,8 @@ internal fun StoryboardPipelineTab(
                                     }
                                 },
                                 onQuickSwitchCandidate = wave8Actions.onRestoreKeyframeVersion?.let { restorer ->
-                                    { path ->
+                                    switchHandler@{ path ->
+                                        if (wave8Busy) return@switchHandler
                                         wave8Busy = true
                                         scope.launch {
                                             try {
@@ -1070,7 +1074,8 @@ internal fun StoryboardPipelineTab(
                                     }
                                 },
                                 onQuickRefineFace = wave8Actions.onRefineShotFace?.let { refiner ->
-                                    {
+                                    refineHandler@{
+                                        if (wave8Busy) return@refineHandler
                                         wave8Busy = true
                                         scope.launch {
                                             try {
@@ -1086,7 +1091,8 @@ internal fun StoryboardPipelineTab(
                                 },
                                 onQuickRegenerate = { onGenerateKeyframe(shot.id) },
                                 onQuickInsertEmotionAfter = wave8Actions.onInsertEmotionBeatAfter?.let { inserter ->
-                                    {
+                                    insertHandler@{
+                                        if (wave8Busy) return@insertHandler
                                         wave8Busy = true
                                         scope.launch {
                                             try {

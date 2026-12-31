@@ -255,9 +255,10 @@ internal fun ShotAdvancedActionsAndDrawersSection(
             canMergeNext = fullIndex in 0 until shots.lastIndex &&
                 shot.id !in lockedShotIds &&
                 shots[fullIndex + 1].id !in lockedShotIds,
-            onSplitShot = { id ->
+            onSplitShot = splitHandler@{ id ->
+                if (wave8Busy) return@splitHandler
+                onWave8BusyChange(true)
                 scope.launch {
-                    onWave8BusyChange(true)
                     try {
                         wave8Actions.onSplitShot(id)
                             .onSuccess { onStatusMessage("分镜已拆分为 2 个镜头") }
@@ -267,11 +268,12 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                     }
                 }
             },
-            onMergeWithNext = { id ->
+            onMergeWithNext = mergeHandler@{ id ->
+                if (wave8Busy) return@mergeHandler
                 val nextShot = shots.getOrNull(fullIndex + 1)
                 if (nextShot != null) {
+                    onWave8BusyChange(true)
                     scope.launch {
-                        onWave8BusyChange(true)
                         try {
                             wave8Actions.onMergeWithNextShot(id, nextShot.id)
                                 .onSuccess { onStatusMessage("已与下一分镜合并") }

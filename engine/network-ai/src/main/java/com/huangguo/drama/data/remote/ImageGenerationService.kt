@@ -846,7 +846,8 @@ class ImageGenerationService(
                             originalImageFile = localOriginal!!,
                             maskImageFile = localMask!!,
                             seed = seed,
-                            negativePrompt = negativePrompt
+                            negativePrompt = negativePrompt,
+                            budget = budget
                         )
                         ImageProviderType.COMFYUI -> generateViaComfyUi(
                             config = effectiveConfig,

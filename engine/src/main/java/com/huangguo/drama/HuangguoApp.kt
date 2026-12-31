@@ -129,9 +129,7 @@ class HuangguoApp : Application(), ImageLoaderFactory, EngineWorkerHost {
     override fun onCreate() {
         super.onCreate()
         instance = this
-        EngineRuntimeBridge.storageHost = this
         EngineRuntimeBridge.batchWorkScheduler = BatchGenerationScheduler
-        EngineWorkerBridge.host = this
         installUncaughtCrashLogger()
 
         database = DramaDatabase.build(this)
@@ -383,6 +381,8 @@ class HuangguoApp : Application(), ImageLoaderFactory, EngineWorkerHost {
             budgetRepository = repository,
             skillCatalogProvider = { agentSkillStore.buildActiveSkillsCatalogPrompt() }
         )
+        EngineRuntimeBridge.storageHost = this
+        EngineWorkerBridge.host = this
         val initialAgentSessionId = novelAgentCore.sessionState.value.sessionId
         appScope.launch { novelAgentCore.observeApprovalPolicy() }
         appScope.launch {

@@ -130,18 +130,16 @@ suspend fun DramaRepository.applySingleShotRewrite(
         }
     }
     if (!sfxText.isNullOrBlank() || !extraBubbles.isNullOrEmpty() || !innerMonologue.isNullOrBlank() || proposal != null) {
-        runCatching {
-            val prevSettings = readShotImageSettings(saved)
-            val mergedSettings = ShotSettingsMapper.mergeProposal(
-                base = prevSettings,
-                proposal = proposal,
-                innerMonologue = innerMonologue,
-                sfxText = sfxText,
-                extraBubbles = extraBubbles
-            )
-            if (mergedSettings != prevSettings) {
-                writeShotImageSettings(saved, mergedSettings)
-            }
+        val prevSettings = readShotImageSettings(saved)
+        val mergedSettings = ShotSettingsMapper.mergeProposal(
+            base = prevSettings,
+            proposal = proposal,
+            innerMonologue = innerMonologue,
+            sfxText = sfxText,
+            extraBubbles = extraBubbles
+        )
+        if (mergedSettings != prevSettings) {
+            writeShotImageSettings(saved, mergedSettings)
         }
     }
     undoRedoManager.recordEdit(edit)
@@ -206,7 +204,7 @@ suspend fun DramaRepository.applySlowMotionExpansion(
                 beat = beats[beatIdx],
                 beatIndex = beatIdx
             )
-            runCatching { writeShotImageSettings(newShot, mergedSettings) }
+            writeShotImageSettings(newShot, mergedSettings)
         }
     }
     expandedShots

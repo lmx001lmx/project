@@ -159,7 +159,15 @@ fun ProjectStudioScreen(
     imageMaxConcurrency: Int = 2,
     imageMaxConsecutiveFailures: Int = 4
 ) {
-    val scope = rememberCoroutineScope()
+    val parentScope = rememberCoroutineScope()
+    val scope = remember(project.id, parentScope) {
+        kotlinx.coroutines.CoroutineScope(
+            parentScope.coroutineContext + kotlinx.coroutines.SupervisorJob(parentScope.coroutineContext[kotlinx.coroutines.Job])
+        )
+    }
+    androidx.compose.runtime.DisposableEffect(scope) {
+        onDispose { scope.coroutineContext[kotlinx.coroutines.Job]?.cancel() }
+    }
     var studioExporting by remember(project.id) { mutableStateOf(false) }
     var selectedTab by rememberSaveable(project.id) { mutableIntStateOf(2) }
     val tabs = listOf("剧本拆解", "设定与画风", "剧本分镜", "漫画成稿")

@@ -118,11 +118,11 @@ internal suspend fun ImageGenerationService.generateViaComfyUi(
         val tempDownload: File? = if (isRemote) {
             downloadComfyTempReference(clean)
         } else null
-        val rawLocalFile = tempDownload ?: File(clean.removePrefix("file://"))
-        val localFile = if (cropFaceOnly && rawLocalFile.isFile && rawLocalFile.length() > 0L) {
-            cropCharacterHeadPortrait(rawLocalFile)?.also { tempCrops += it } ?: rawLocalFile
-        } else rawLocalFile
         return try {
+            val rawLocalFile = tempDownload ?: File(clean.removePrefix("file://"))
+            val localFile = if (cropFaceOnly && rawLocalFile.isFile && rawLocalFile.length() > 0L) {
+                cropCharacterHeadPortrait(rawLocalFile)?.also { tempCrops += it } ?: rawLocalFile
+            } else rawLocalFile
             if (!localFile.isFile || localFile.length() == 0L) return null
             val uploaded = comfyClient.uploadImage(config, localFile).wireImageName()
             uploadedCache[cacheKey] = uploaded
@@ -371,7 +371,8 @@ internal suspend fun ImageGenerationService.generateViaDashScopeWanxEdit(
     originalImageFile: File,
     maskImageFile: File,
     seed: Long? = null,
-    negativePrompt: String = ""
+    negativePrompt: String = "",
+    budget: PaidRetryBudget? = null
 ): GeneratedKeyframeResult {
     val root = support.stripPathSuffix(
         config.baseUrl.ifBlank { ImageProviderType.DASHSCOPE_WANX_IMG.defaultBaseUrl },
@@ -438,7 +439,7 @@ internal suspend fun ImageGenerationService.generateViaDashScopeWanxEdit(
         "X-DashScope-Async" to "enable"
     )
     val maxRetries = config.effectiveMaxRetries()
-    val submitBudget = PaidRetryBudget(maxRetries)
+    val submitBudget = budget ?: PaidRetryBudget(maxRetries)
     val submitResp = try {
         postImageSubmissionWithRetry(
             config = config,
@@ -453,8 +454,10 @@ internal suspend fun ImageGenerationService.generateViaDashScopeWanxEdit(
         throw AdapterException(0, "通义万相局部重绘接口地址无效: ${redactSensitiveText(e.message ?: submitEndpoint)}")
     }
     if (!submitResp.isSuccessful) {
-        if (submitResp.code in listOf(400, 404, 405, 422, 501)) {
-            throw MaskEditUnsupportedException(support.extractErrorMessage(submitResp))
+        val errMsg = support.extractErrorMessage(submitResp)
+        val isModeration = isImageModerationRefusal(submitResp.body) || isImageModerationRefusal(errMsg)
+        if (submitResp.code in listOf(400, 404, 405, 422, 501) && !isModeration && submitBudget.tryConsume()) {
+            throw MaskEditUnsupportedException(errMsg)
         }
         throw AdapterException(
             submitResp.code,

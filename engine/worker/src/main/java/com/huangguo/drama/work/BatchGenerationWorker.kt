@@ -1271,7 +1271,7 @@ class BatchGenerationWorker(
                     }
             }
         } catch (ce: CancellationException) {
-            if (checkpointStore.load(workName)?.lastStage == STAGE_TIMEOUT_CHECKPOINT) {
+            if (!isStopped && checkpointStore.load(workName)?.lastStage == STAGE_TIMEOUT_CHECKPOINT) {
                 return Result.retry()
             }
             throw ce

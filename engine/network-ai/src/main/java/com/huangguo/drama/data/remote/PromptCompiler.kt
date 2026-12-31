@@ -671,7 +671,7 @@ object PromptCompiler {
         }
         parts += subject
 
-        val isFacelessDetailInsert = detailInsertFocus != DetailInsertFocus.NONE
+        val isFacelessDetailInsert = detailInsertFocus != DetailInsertFocus.NONE || cameraAngle == ShotCameraAngle.DETAIL_INSERT
         val suppressedCostumeCharIds = primaryCharacters
             .filter { resolveEffectiveWardrobeState(it, wardrobeState, characterWardrobeStates).suppressesBaseWardrobe }
             .mapTo(mutableSetOf()) { it.id }

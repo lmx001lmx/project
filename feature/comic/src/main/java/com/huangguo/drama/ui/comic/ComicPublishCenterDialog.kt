@@ -167,10 +167,14 @@ fun ComicPublishCenterDialog(
     val projectKey = chapters.firstOrNull()?.projectId.orEmpty()
     val selectionKey = chapters.map { it.projectId to it.id }
     val formState = remember(projectTitle, selectionKey) {
-        ComicPublicationFormState(projectTitle, chapters).apply {
-            if (projectKey.isNotBlank()) {
-                ComicPublishPreferencesStore.load(context.filesDir, projectKey)?.let(::applySavedPreferences)
+        ComicPublicationFormState(projectTitle, chapters)
+    }
+    androidx.compose.runtime.LaunchedEffect(projectKey, formState) {
+        if (projectKey.isNotBlank()) {
+            val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ComicPublishPreferencesStore.load(context.filesDir, projectKey)
             }
+            saved?.let(formState::applySavedPreferences)
         }
     }
     var importPolicy by remember(projectTitle, selectionKey) { mutableStateOf(ComicImportConflictPolicy.SAVE_AS_NEW_VERSION) }

@@ -215,12 +215,13 @@ object ActualCostLedgerAnalyzer {
             val stageKey = resolveStage(entry)
             val modelKey = resolveModelKey(entry)
 
+            val visible = entry.isVisibleCostDetail
             projectAgg.getOrPut(projectKey) { MutableAgg(projectLabel) }
-                .add(isSucceeded, amount, duration)
+                .add(isSucceeded, amount, duration, countEntry = visible)
             episodeAgg.getOrPut(projectKey to episodeKey) { MutableAgg(episodeLabel) }
-                .add(isSucceeded, amount, duration)
+                .add(isSucceeded, amount, duration, countEntry = visible)
             providerAgg.getOrPut(providerKey) { MutableAgg(providerLabel) }
-                .add(isSucceeded, amount, duration)
+                .add(isSucceeded, amount, duration, countEntry = visible)
             stageAmounts[stageKey] = (stageAmounts[stageKey] ?: 0.0) + amount
             modelAmounts[modelKey] = (modelAmounts[modelKey] ?: 0.0) + amount
         }
@@ -261,7 +262,7 @@ object ActualCostLedgerAnalyzer {
             val modelKey = resolveModelKey(entry)
             val modelLabel = entry.modelName.trim().ifBlank { "未知模型" }
             modelAgg.getOrPut(modelKey) { MutableAgg(modelLabel) }
-                .add(isSucceeded, amount, duration)
+                .add(isSucceeded, amount, duration, countEntry = entry.isVisibleCostDetail)
         }
         return modelAgg.toSummaries()
     }
@@ -289,7 +290,7 @@ object ActualCostLedgerAnalyzer {
             val modelLabel = entry.modelName.trim().ifBlank { "未知模型" }
             val bucket = grouped.getOrPut(episodeKey) { linkedMapOf() }
             bucket.getOrPut(modelKey) { MutableAgg(modelLabel) }
-                .add(isSucceeded, amount, duration)
+                .add(isSucceeded, amount, duration, countEntry = entry.isVisibleCostDetail)
         }
         return grouped.mapValues { (_, modelAgg) -> modelAgg.toSummaries() }
     }
@@ -415,9 +416,11 @@ object ActualCostLedgerAnalyzer {
         var amountCny = 0.0
         var durationSeconds = 0
 
-        fun add(succeeded: Boolean, amount: Double, duration: Int) {
-            entryCount++
-            if (succeeded) succeededCount++ else rejectedCount++
+        fun add(succeeded: Boolean, amount: Double, duration: Int, countEntry: Boolean = true) {
+            if (countEntry) {
+                entryCount++
+                if (succeeded) succeededCount++ else rejectedCount++
+            }
             amountCny += amount
             durationSeconds += duration
         }

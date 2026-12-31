@@ -212,19 +212,21 @@ internal object ComicDependencyChainPlanner {
         if (ordered.isEmpty()) return emptyList()
         val chains = mutableListOf<MutableList<ComicPanel>>()
         val sceneChainByKey = mutableMapOf<String, MutableList<ComicPanel>>()
-        ordered.forEach { panel ->
+        var prevChain: MutableList<ComicPanel>? = null
+        ordered.forEachIndexed { index, panel ->
             val sceneKey = panel.sceneName.trim().lowercase(Locale.ROOT)
-            val currentChain = chains.lastOrNull()
-            val prev = currentChain?.last()
+            val prev = if (index > 0) ordered[index - 1] else null
             val existingSceneChain = if (harmonizeSameSceneTone && sceneKey.isNotEmpty()) {
                 sceneChainByKey[sceneKey]
             } else null
+            val carriesPrev = prev != null && com.huangguo.drama.comic.shouldCarryPreviousPanelReference(prev, panel)
             val targetChain = when {
+                carriesPrev && prevChain != null -> prevChain!!
                 existingSceneChain != null -> existingSceneChain
-                prev != null && com.huangguo.drama.comic.shouldCarryPreviousPanelReference(prev, panel) -> currentChain
                 else -> mutableListOf<ComicPanel>().also { chains += it }
             }
             targetChain += panel
+            prevChain = targetChain
             if (harmonizeSameSceneTone && sceneKey.isNotEmpty() && sceneKey !in sceneChainByKey) {
                 sceneChainByKey[sceneKey] = targetChain
             }
