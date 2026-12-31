@@ -2720,7 +2720,7 @@ class ComicGenerationPipeline(
             RegexOption.IGNORE_CASE
         )
 
-        internal fun pickPrimaryStyleAnchorForAgnes(
+        private fun pickPrimaryStyleAnchorForAgnes(
             chapterPanels: List<ComicPanel>,
             currentPanel: ComicPanel,
             fallbackModelLower: String

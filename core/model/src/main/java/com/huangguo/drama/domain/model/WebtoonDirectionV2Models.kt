@@ -458,7 +458,7 @@ enum class WebtoonCloudSafetyTier(
         }
         val replacements = listOf(
             Regex("捆绑|强暴|强奸|侵犯|迷药|催情|凌辱|舔舐下身|强制占有") to coercionZh,
-            Regex("全裸|赤裸|赤身裸体|光着身子|一丝不挂|裸体|裸露|光裸|褪尽衣物?|褪尽|衣衫尽褪|赤身|脱光|脱得精光") to nudityZh,
+            Regex("全裸|赤裸|赤身裸体|光着身子|一丝不挂|裸体|裸露|光裸|已?褪去衣物|褪尽衣物?|褪尽|衣衫尽褪|赤身|脱光|脱得精光") to nudityZh,
             Regex("胸部暴露|胸口暴露|丰满胸脯|挺翘双乳|胸部|乳房|酥胸|双峰|乳沟|乳头|乳晕") to upperTorsoZh,
             Regex("蕾丝内衣|情趣内衣|透视内衣|半透明内衣|透视装|丁字裤|撩起裙摆|掀裙|裙底") to lingerieZh,
             Regex("隐私部位|臀部裸露|翘臀裸露|露臀|下体|私处|性器|肉棒|阴部|阴茎|阴道|花穴|密处") to lowerBodyZh,

@@ -364,6 +364,27 @@ internal suspend fun ImageGenerationService.generateViaDashScopeWanx(
     )
 }
 
+private fun encodeDashScopeEditDataUrl(file: File): String {
+    val maxDataUrlBytes = 10L * 1024L * 1024L
+    val mime = imageUploadMime(file)
+    require(file.isFile && file.length() in 1..maxDataUrlBytes) { "局绘图片为空或超过 10 MB Base64 安全上限" }
+    val bytes = file.inputStream().use { input ->
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            total += count
+            require(total <= maxDataUrlBytes) { "局绘图片超过 10 MB Base64 安全上限" }
+            output.write(buffer, 0, count)
+        }
+        output.toByteArray()
+    }
+    val encoded = Base64.getEncoder().encodeToString(bytes)
+    return "data:$mime;base64,$encoded"
+}
+
 internal suspend fun ImageGenerationService.generateViaDashScopeWanxEdit(
     config: ImageModelConfig,
     prompt: String,
@@ -387,30 +408,9 @@ internal suspend fun ImageGenerationService.generateViaDashScopeWanxEdit(
     }
     val cleanNegative = negativePrompt.trim()
 
-    fun encodeDataUrl(file: File): String {
-        val maxDataUrlBytes = 10L * 1024L * 1024L
-        val mime = imageUploadMime(file)
-        require(file.isFile && file.length() in 1..maxDataUrlBytes) { "局绘图片为空或超过 10 MB Base64 安全上限" }
-        val bytes = file.inputStream().use { input ->
-            val output = java.io.ByteArrayOutputStream()
-            val buffer = ByteArray(64 * 1024)
-            var total = 0L
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                total += count
-                require(total <= maxDataUrlBytes) { "局绘图片超过 10 MB Base64 安全上限" }
-                output.write(buffer, 0, count)
-            }
-            output.toByteArray()
-        }
-        val encoded = Base64.getEncoder().encodeToString(bytes)
-        return "data:$mime;base64,$encoded"
-    }
-
     val (baseImageDataUrl, maskImageDataUrl) = withContext(Dispatchers.IO) {
         runCatching {
-            encodeDataUrl(originalImageFile) to encodeDataUrl(maskImageFile)
+            encodeDashScopeEditDataUrl(originalImageFile) to encodeDashScopeEditDataUrl(maskImageFile)
         }.getOrNull()
     } ?: throw MaskEditUnsupportedException("无法读取局部重绘原图或蒙版文件")
 

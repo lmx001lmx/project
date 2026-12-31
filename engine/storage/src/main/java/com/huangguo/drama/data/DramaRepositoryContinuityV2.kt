@@ -384,6 +384,58 @@ suspend fun DramaRepository.saveCharacterContinuityProfile(
     }
 }
 
+private data class SilentBreathingTrimPlan(
+    val dbUpdates: List<StoryboardShot>,
+    val sidecarUpdates: List<Pair<StoryboardShot, ShotImageSettings>>,
+    val trimmedCount: Int
+)
+
+private fun applySilentBreathingSettings(prev: ShotImageSettings): ShotImageSettings =
+    prev.copy(
+        panelRhythm = if (prev.panelRhythm == WebtoonPanelRhythm.STANDARD) {
+            WebtoonPanelRhythm.LONG_EMOTION
+        } else {
+            prev.panelRhythm
+        },
+        gutterTransition = if (prev.gutterTransition == WebtoonGutterTransition.DEFAULT) {
+            WebtoonGutterTransition.BREATHING_WHITE
+        } else {
+            prev.gutterTransition
+        }
+    )
+
+private fun buildSilentBreathingTrimPlan(
+    shots: List<StoryboardShot>,
+    suggestionById: Map<String, SilentBreathingCandidate>,
+    settingsById: Map<String, ShotImageSettings>,
+    now: Long
+): SilentBreathingTrimPlan {
+    val dbUpdates = mutableListOf<StoryboardShot>()
+    val sidecarUpdates = mutableListOf<Pair<StoryboardShot, ShotImageSettings>>()
+    var trimmedCount = 0
+    for (shot in shots) {
+        val cand = suggestionById[shot.id] ?: continue
+        if (shot.hasActiveShotWork()) continue
+        val nextDialogue = if (cand.clearDialogue) "" else shot.dialogue
+        val nextNarration = if (cand.clearNarration) "" else shot.narration
+        val updatedShot = shot.copy(
+            dialogue = nextDialogue,
+            narration = nextNarration,
+            updatedAt = now
+        )
+        val prevSettings = settingsById[shot.id] ?: ShotImageSettings()
+        val updatedSettings = applySilentBreathingSettings(prevSettings)
+        if (updatedShot.dialogue != shot.dialogue || updatedShot.narration != shot.narration) {
+            dbUpdates += updatedShot
+        }
+        if (updatedSettings != prevSettings) {
+            sidecarUpdates += updatedShot to updatedSettings
+        }
+        trimmedCount++
+    }
+    return SilentBreathingTrimPlan(dbUpdates, sidecarUpdates, trimmedCount)
+}
+
 /**
  * 一键静默化精简呼吸格：仅清理 `WebtoonRhythmAuditor.buildSilentBreathingSuggestions`
  * 判定安全的短旁白/短叹词反应格，自动跳过已锁定分镜与长段核心对白，并将格高设为长留白。
@@ -405,53 +457,23 @@ suspend fun DramaRepository.applySilentBreathingTrim(
                         cand.shotId !in lockedIds && (allowFilter.isEmpty() || cand.shotId in allowFilter)
                     }
                 if (suggestions.isEmpty()) return@withLock 0
-                val suggestionById = suggestions.associateBy { it.shotId }
-                val now = System.currentTimeMillis()
-                val dbUpdates = mutableListOf<StoryboardShot>()
-                val sidecarUpdates = mutableListOf<Pair<StoryboardShot, ShotImageSettings>>()
-                var trimmedCount = 0
-                for (shot in shots) {
-                    val cand = suggestionById[shot.id] ?: continue
-                    if (shot.hasActiveShotWork()) continue
-                    val nextDialogue = if (cand.clearDialogue) "" else shot.dialogue
-                    val nextNarration = if (cand.clearNarration) "" else shot.narration
-                    val updatedShot = shot.copy(
-                        dialogue = nextDialogue,
-                        narration = nextNarration,
-                        updatedAt = now
-                    )
-                    val prevSettings = settingsById[shot.id] ?: ShotImageSettings()
-                    val updatedSettings = prevSettings.copy(
-                        panelRhythm = if (prevSettings.panelRhythm == WebtoonPanelRhythm.STANDARD) {
-                            WebtoonPanelRhythm.LONG_EMOTION
-                        } else {
-                            prevSettings.panelRhythm
-                        },
-                        gutterTransition = if (prevSettings.gutterTransition == WebtoonGutterTransition.DEFAULT) {
-                            WebtoonGutterTransition.BREATHING_WHITE
-                        } else {
-                            prevSettings.gutterTransition
-                        }
-                    )
-                    if (updatedShot.dialogue != shot.dialogue || updatedShot.narration != shot.narration) {
-                        dbUpdates += updatedShot
-                    }
-                    if (updatedSettings != prevSettings) {
-                        sidecarUpdates += updatedShot to updatedSettings
-                    }
-                    trimmedCount++
-                }
-                if (trimmedCount == 0) return@withLock 0
+                val plan = buildSilentBreathingTrimPlan(
+                    shots = shots,
+                    suggestionById = suggestions.associateBy { it.shotId },
+                    settingsById = settingsById,
+                    now = System.currentTimeMillis()
+                )
+                if (plan.trimmedCount == 0) return@withLock 0
                 runInRoomTransaction {
-                    if (dbUpdates.isNotEmpty()) {
-                        dao.upsertShots(dbUpdates.map { it.toEntity() })
+                    if (plan.dbUpdates.isNotEmpty()) {
+                        dao.upsertShots(plan.dbUpdates.map { it.toEntity() })
                     }
                     dao.invalidateEpisodeExport(episodeId)
                 }
-                sidecarUpdates.forEach { (shot, updatedSettings) ->
+                plan.sidecarUpdates.forEach { (shot, updatedSettings) ->
                     writeShotImageSettings(shot, updatedSettings)
                 }
-                trimmedCount
+                plan.trimmedCount
             }
         }
     }

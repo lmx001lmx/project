@@ -565,27 +565,7 @@ object ProjectSidecarRegistry {
             if (!dir.exists() || !dir.isDirectory) continue
 
             if (descriptor.id == ID_WEBTOON_POSE_TEMPLATES) {
-                val activeTokens = normalizedActiveIds
-                    .map { com.huangguo.drama.data.sanitizePoseTemplateProjectId(it) }
-                    .toSet()
-                dir.listFiles().orEmpty()
-                    .filter { it.isDirectory && !it.name.startsWith(".") }
-                    .sortedBy { it.name }
-                    .forEach { projDir ->
-                        val manifest = File(projDir, com.huangguo.drama.data.POSE_TEMPLATE_MANIFEST)
-                        if (manifest.isFile) scannedCount++
-                        if (projDir.name !in activeTokens) {
-                            val totalBytes = projDir.walkTopDown()
-                                .filter { it.isFile }
-                                .sumOf { it.length().coerceAtLeast(0L) }
-                            orphaned += OrphanedSidecarEntry(
-                                storeId = descriptor.id,
-                                file = if (manifest.isFile) manifest else projDir,
-                                inferredProjectId = projDir.name.ifBlank { null },
-                                sizeBytes = totalBytes
-                            )
-                        }
-                    }
+                scannedCount += auditWebtoonPoseTemplateOrphans(descriptor, dir, normalizedActiveIds, orphaned)
                 continue
             }
 
@@ -811,4 +791,35 @@ object ProjectSidecarRegistry {
             throw e
         }
     }
+}
+
+private fun auditWebtoonPoseTemplateOrphans(
+    descriptor: SidecarStoreDescriptor,
+    dir: File,
+    normalizedActiveIds: Set<String>,
+    orphaned: MutableList<OrphanedSidecarEntry>
+): Int {
+    var scannedCount = 0
+    val activeTokens = normalizedActiveIds
+        .map { com.huangguo.drama.data.sanitizePoseTemplateProjectId(it) }
+        .toSet()
+    dir.listFiles().orEmpty()
+        .filter { it.isDirectory && !it.name.startsWith(".") }
+        .sortedBy { it.name }
+        .forEach { projDir ->
+            val manifest = File(projDir, com.huangguo.drama.data.POSE_TEMPLATE_MANIFEST)
+            if (manifest.isFile) scannedCount++
+            if (projDir.name !in activeTokens) {
+                val totalBytes = projDir.walkTopDown()
+                    .filter { it.isFile }
+                    .sumOf { it.length().coerceAtLeast(0L) }
+                orphaned += OrphanedSidecarEntry(
+                    storeId = descriptor.id,
+                    file = if (manifest.isFile) manifest else projDir,
+                    inferredProjectId = projDir.name.ifBlank { null },
+                    sizeBytes = totalBytes
+                )
+            }
+        }
+    return scannedCount
 }

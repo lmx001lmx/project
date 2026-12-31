@@ -234,7 +234,7 @@ object ActualCostLedgerAnalyzer {
             .associate { it.key to it.value }
 
         return ActualCostLedgerSummary(
-            entryCount = payments.size,
+            entryCount = succeeded + rejected,
             succeededCount = succeeded,
             rejectedCount = rejected,
             totalAmountCny = totalAmount,

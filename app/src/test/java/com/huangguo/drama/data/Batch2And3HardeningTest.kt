@@ -147,7 +147,8 @@ class Batch2And3HardeningTest {
                 ipAdapterIdentityImageNames = emptyList(),
                 regionalSubjectAPrompt = "1boy",
                 regionalSubjectBPrompt = "1girl",
-                regionalCharacterAIpImageName = "char_a.png"
+                regionalCharacterAIpImageName = "char_a.png",
+                regionalCharacterBIpImageName = "char_b.png"
             )
         )
         assertTrue(compiled.notices.any { it.contains("无可用全局参考图") })
