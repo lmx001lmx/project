@@ -161,9 +161,10 @@ suspend fun postImageSubmissionWithRetry(
     var attempt = 0
     while (true) {
         coroutineContext.ensureActive()
-        limiter.acquire(config.rpmBucketKey.ifBlank { config.providerType.id }, config.rpmLimit)
+        val routeBucketKey = config.rpmBucketKey.ifBlank { config.providerType.id }
+        limiter.acquire(routeBucketKey, config.rpmLimit)
         val resp = try {
-            circuitBreaker.withProviderRequest(config.providerType.id, support, block)
+            circuitBreaker.withProviderRequest(routeBucketKey, support, block)
         } catch (ce: CancellationException) {
             throw ce
         } catch (ioe: IOException) {
@@ -341,8 +342,10 @@ class ImageGenerationService(
                                     safetyTier = turnaroundCloudCtx?.cloudSafetyTier,
                                     modelFamily = effectiveFamily
                                 )
-                            } else {
+                            } else if (!isAgnesImageModel(effectiveConfig.modelName, effectiveFamily)) {
                                 turnaroundCloudCtx?.cloudSafetyTier?.sanitizeCloudVisualPrompt(prompt) ?: prompt
+                            } else {
+                                prompt
                             }
                         } else {
                             prompt

@@ -128,7 +128,7 @@ internal suspend fun ImageGenerationService.submitImage(
         coroutineContext.ensureActive()
         val url = reader.resolve(resp, outputFile)
         if (url.isNotBlank()) downloadImageToFile(url, outputFile, config.effectiveMaxRetries())
-        else ensureImageMatchesPathExtension(outputFile)
+        ensureImageMatchesPathExtension(outputFile)
         GeneratedKeyframeResult(localFile = outputFile, remoteUrl = url, usedRemote = true)
     } finally {
         staged.delete()
@@ -197,6 +197,10 @@ private suspend fun ImageGenerationService.uploadImageEdit(
         }
         val omitSeed = config.usesLocalAssetUpload() || config.gptImageGeneration() != null || config.isAgnes25Flash()
         if (seed != null && !omitSeed) form.addFormDataPart("seed", seed.toString())
+        val normalizedCropHeadOnlyPaths = cropHeadOnlyPaths
+            .map { it.trim().removePrefix("file://") }
+            .filter { it.isNotEmpty() }
+            .toSet()
         val field = if (effectivePaths.size > 1) "image[]" else "image"
         effectivePaths.forEachIndexed { index, path ->
             val rawFile = if (isValidHttpUrl(path)) {
@@ -205,7 +209,8 @@ private suspend fun ImageGenerationService.uploadImageEdit(
             if (!rawFile.isFile || rawFile.length() == 0L) {
                 throw AdapterException(0, "第 ${index + 1} 张参考图文件不存在或为空，无法直传 /images/edits")
             }
-            val file = if (path.trim() in cropHeadOnlyPaths && rawFile.isFile && rawFile.length() > 0L) {
+            val normalizedPath = path.trim().removePrefix("file://")
+            val file = if (normalizedPath in normalizedCropHeadOnlyPaths && rawFile.isFile && rawFile.length() > 0L) {
                 cropCharacterHeadPortrait(rawFile)?.also { downloads += it } ?: rawFile
             } else {
                 rawFile
