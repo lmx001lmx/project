@@ -1031,7 +1031,7 @@ class LlmScriptGenerator(
         sourceText: String,
         budgetGate: (suspend (estimatedCostCny: Double, label: String) -> Unit)? = null,
         existingCharacters: List<CharacterAsset> = emptyList()
-    ): Result<StoryBibleExtraction> = extractStoryBibleWithNamesImpl(config = config, title = title, genre = genre, sampledNovelText = sampledNovelText, sourceText = sourceText, budgetGate = budgetGate)
+    ): Result<StoryBibleExtraction> = extractStoryBibleWithNamesImpl(config = config, title = title, genre = genre, sampledNovelText = sampledNovelText, sourceText = sourceText, budgetGate = budgetGate, existingCharacters = existingCharacters)
 
     internal fun localStoryExcerpt(text: String): String = localStoryExcerptImpl(text = text)
 
