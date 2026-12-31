@@ -21,9 +21,14 @@ internal object LlmJsonPayloads {
         if (raw.isEmpty()) return ""
         var cleaned = THINK_BLOCK_REGEX.replace(raw, "")
         val openThink = cleaned.indexOf("<think", ignoreCase = true)
-        val orphanThinkClose = cleaned.lastIndexOf("</think>", ignoreCase = true)
-        if (openThink >= 0 && orphanThinkClose > openThink) {
-            cleaned = cleaned.substring(orphanThinkClose + "</think>".length)
+        if (openThink >= 0) {
+            val orphanThinkClose = cleaned.lastIndexOf("</think>", ignoreCase = true)
+            cleaned = if (orphanThinkClose > openThink) {
+                cleaned.substring(0, openThink) + cleaned.substring(orphanThinkClose + "</think>".length)
+            } else {
+                // Unclosed <think> block (truncated mid-thought): drop the trailing reasoning fragment.
+                cleaned.substring(0, openThink)
+            }
         }
         return cleaned.trim()
     }
@@ -137,33 +142,7 @@ internal object LlmJsonPayloads {
 
         // Collect completed container boundaries ('}' / ']') outside strings so we salvage only
         // complete objects/arrays and never fabricate half-truncated string values or empty stubs.
-        val cutPoints = mutableListOf<Int>()
-        var depth = 0
-        var inString = false
-        var escaped = false
-        for (i in clean.indices) {
-            val ch = clean[i]
-            if (inString) {
-                if (escaped) {
-                    escaped = false
-                } else if (ch == '\\') {
-                    escaped = true
-                } else if (ch == '"') {
-                    inString = false
-                }
-                continue
-            }
-            when (ch) {
-                '"' -> inString = true
-                '{', '[' -> depth++
-                '}', ']' -> {
-                    // In {episodes:[{shots:[{...}]}]} only a closed shot is evidence
-                    // of progress. Never synthesize a shot after closing its sourceIds.
-                    if (!completeShotsOnly || (ch == '}' && depth == 5)) cutPoints.add(i + 1)
-                    depth--
-                }
-            }
-        }
+        val cutPoints = collectRepairCutPoints(clean, completeShotsOnly)
 
         val maxBacktrackSteps = 64
         var steps = 0
@@ -178,6 +157,60 @@ internal object LlmJsonPayloads {
             }
         }
         return null
+    }
+
+    private fun collectRepairCutPoints(clean: String, completeShotsOnly: Boolean): List<Int> {
+        val cutPoints = mutableListOf<Int>()
+        val containers = ArrayDeque<String>()
+        var lastKey = ""
+        var expectingKey = false
+        var i = 0
+        while (i < clean.length) {
+            when (val ch = clean[i]) {
+                '"' -> {
+                    val endQuote = findClosingQuote(clean, i + 1)
+                    if (endQuote < 0) break
+                    if (expectingKey) lastKey = clean.substring(i + 1, endQuote)
+                    expectingKey = false
+                    i = endQuote
+                }
+                ':' -> expectingKey = false
+                ',' -> expectingKey = containers.lastOrNull() == "{"
+                '{' -> {
+                    containers.addLast("{")
+                    expectingKey = true
+                }
+                '[' -> {
+                    val isShotArray = lastKey.equals("shots", ignoreCase = true) || containers.isEmpty()
+                    containers.addLast(if (isShotArray) "[shots" else "[")
+                    lastKey = ""
+                    expectingKey = false
+                }
+                '}', ']' -> {
+                    val closed = containers.removeLastOrNull()
+                    val isShot = ch == '}' && closed == "{" && containers.lastOrNull() == "[shots"
+                    if (!completeShotsOnly || isShot) cutPoints.add(i + 1)
+                    expectingKey = false
+                }
+            }
+            i++
+        }
+        return cutPoints
+    }
+
+    private fun findClosingQuote(text: String, startIndex: Int): Int {
+        var escaped = false
+        for (idx in startIndex until text.length) {
+            val ch = text[idx]
+            if (escaped) {
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == '"') {
+                return idx
+            }
+        }
+        return -1
     }
 
     private fun closeOpenJsonPrefix(prefix: String): String? {

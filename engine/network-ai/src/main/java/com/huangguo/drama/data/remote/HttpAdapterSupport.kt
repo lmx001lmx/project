@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
@@ -328,7 +329,11 @@ class HttpAdapterSupport(
     ): HttpCallResult = withContext(Dispatchers.IO) {
         val parsedBody = JsonPathExtractor.parseOrNull(bodyJson) as? JsonObject
             ?: return@withContext postJson(url, bodyJson, headers, sameOriginOnly, timeoutSec)
-        val streamBody = JsonObject(parsedBody + ("stream" to JsonPrimitive(true))).toString()
+        val streamBody = if (protocol == ScriptChatProtocol.GEMINI) {
+            bodyJson
+        } else {
+            JsonObject(parsedBody + ("stream" to JsonPrimitive(true))).toString()
+        }
         val credentials = SecretRedactor.credentials(headers)
         val job = coroutineContext[Job]
         withRedactedErrors(*credentials) {
@@ -447,6 +452,9 @@ class HttpAdapterSupport(
                                     else -> ""
                                 }
                             }
+                            ScriptChatProtocol.GEMINI -> extractGeminiSseChunk(obj) { reason ->
+                                if (reason.isNotBlank()) finishReason = reason
+                            }
                             else -> {
                                 val first = (obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
                                 val reason = first?.get("finish_reason") as? JsonPrimitive
@@ -483,6 +491,19 @@ class HttpAdapterSupport(
                             })
                         })
                     }
+                    ScriptChatProtocol.GEMINI -> buildJsonObject {
+                        put("candidates", buildJsonArray {
+                            add(buildJsonObject {
+                                if (finishReason.isNotBlank()) put("finishReason", finishReason)
+                                put("content", buildJsonObject {
+                                    put("role", "model")
+                                    put("parts", buildJsonArray {
+                                        add(buildJsonObject { put("text", assembled.toString()) })
+                                    })
+                                })
+                            })
+                        })
+                    }
                     else -> buildJsonObject {
                         put("choices", buildJsonArray {
                             add(buildJsonObject {
@@ -504,6 +525,28 @@ class HttpAdapterSupport(
                 )
             }
         }
+    }
+
+    private fun extractGeminiSseChunk(obj: JsonObject, onFinishReason: (String) -> Unit): String {
+        val blockReason = (obj["promptFeedback"] as? JsonObject)
+            ?.get("blockReason")
+            ?.let { it as? JsonPrimitive }
+            ?.contentOrNull
+            ?.trim()
+            .orEmpty()
+        if (blockReason.isNotEmpty()) {
+            onFinishReason(blockReason)
+            return ""
+        }
+        val first = (obj["candidates"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return ""
+        val reason = (first["finishReason"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        if (reason.isNotEmpty()) onFinishReason(reason)
+        val parts = (first["content"] as? JsonObject)?.get("parts") as? JsonArray ?: return ""
+        return parts.mapNotNull { element ->
+            val part = element as? JsonObject ?: return@mapNotNull null
+            if ((part["thought"] as? JsonPrimitive)?.booleanOrNull == true) return@mapNotNull null
+            (part["text"] as? JsonPrimitive)?.contentOrNull
+        }.joinToString("")
     }
 
     suspend fun get(

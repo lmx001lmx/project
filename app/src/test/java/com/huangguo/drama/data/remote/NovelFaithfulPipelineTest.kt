@@ -162,7 +162,7 @@ class NovelFaithfulPipelineTest {
     }
     @Test
     fun `chapter shots use one budget across five requests`() = runTest {
-        val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
+        val config = LlmModelConfig(modelName = "short-window", baseUrl = server.url("/v1").toString(), apiKey = "mock")
         repeat(5) { enqueueScript("""{"episodes":[{"shots":[{"sourceIds":${ids(1)},"visualPrompt":"江畔"}]}]}""") }
         val text = "雨".repeat(9500)
         generator.adaptNovelChapterFaithfully(config, widescreenNovelProject, 1, "雨", text, targetShotCount = 8)
@@ -266,7 +266,7 @@ class NovelFaithfulPipelineTest {
 
     @Test
     fun `budget pause reuses validated chunks after reopening and clears completed checkpoint`() = runTest {
-        val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "private-key")
+        val config = LlmModelConfig(modelName = "short-window", baseUrl = server.url("/v1").toString(), apiKey = "private-key")
         val text = "前段江畔旧雨。".repeat(200) + "\n" + "后段山间清风。".repeat(200)
         fun response(name: String): MockResponse {
             val payload = """{"storyMemorySummary":"记忆$name","characters":[{"name":"林掌柜"}],"scenes":[{"name":"河堤"}],"episodes":[{"shots":[{"sourceIds":${ids(200)},"visualPrompt":"画面$name","characterName":"林掌柜","sceneName":"河堤"}]}]}"""
@@ -486,7 +486,7 @@ class NovelFaithfulPipelineTest {
 
     @Test
     fun `ordinary cancellation persists validated chunk before next paid request and write failure blocks continuation`() = runTest {
-        val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "private-key")
+        val config = LlmModelConfig(modelName = "short-window", baseUrl = server.url("/v1").toString(), apiKey = "private-key")
         val text = "前段江畔旧雨。".repeat(200) + "\n" + "后段山间清风。".repeat(200)
         fun response(name: String): MockResponse {
             val payload = """{"storyMemorySummary":"记忆$name","characters":[{"name":"林掌柜"}],"scenes":[{"name":"河堤"}],"episodes":[{"shots":[{"sourceIds":${ids(200)},"visualPrompt":"画面$name","characterName":"林掌柜","sceneName":"河堤"}]}]}"""

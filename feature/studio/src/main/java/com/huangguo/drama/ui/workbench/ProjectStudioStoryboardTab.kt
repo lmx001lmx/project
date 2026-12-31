@@ -96,6 +96,7 @@ internal fun ProjectStudioStoryboardTabHost(
         onSelectEpisode = selectEpisode,
         episodeProgressById = episodeProgressById,
         shots = episodeShots,
+        projectShots = allShots,
         characters = characters,
         busyShotActions = session.busyShotActions,
         onSaveShot = onSaveShot,
@@ -374,9 +375,9 @@ internal fun ProjectStudioStoryboardTabHost(
             shotModels = wave8Actions.shotModels?.let { models ->
                 models.copy(
                     chapterRevision = modelRevision,
-                    selectChapter = { episodeId, ids, locked, profileId ->
+                    selectChapter = { episodeId, ids, locked, profileId, preserveAgnes ->
                         try {
-                            models.selectChapter(episodeId, ids, locked, profileId)
+                            models.selectChapter(episodeId, ids, locked, profileId, preserveAgnes)
                         } finally {
                             // Shot settings live outside Room. Refresh visible cards and invalidate the estimate.
                             modelRevision++

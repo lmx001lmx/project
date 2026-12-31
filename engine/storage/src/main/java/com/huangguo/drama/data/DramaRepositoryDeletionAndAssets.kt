@@ -502,6 +502,7 @@ internal suspend fun DramaRepository.saveShotEditableFieldsCoreImpl(shot: Storyb
         emotionMood = shot.emotionMood,
         sceneId = shot.sceneId,
         providerId = if (canChangeProvider) shot.providerId else current.providerId,
+        modelName = if (sameVersion && shot.keyframeLocalPath != current.keyframeLocalPath) "" else current.modelName,
         keyframeLocalPath = if (sameVersion) shot.keyframeLocalPath else current.keyframeLocalPath,
         updatedAt = System.currentTimeMillis()
     )

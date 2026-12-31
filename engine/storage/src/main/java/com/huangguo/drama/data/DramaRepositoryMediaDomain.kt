@@ -56,7 +56,7 @@ internal suspend fun DramaRepository.prepareShotImage(
     shot: StoryboardShot
 ): PreparedShotImage = withContext(Dispatchers.IO) {
     val settings = readShotImageSettings(shot)
-    val imgCfg = resolveShotImageConfigWithAdultDirect(settings)
+    val imgCfg = resolveShotImageConfig(shot, settings)
     val project = dao.getProject(shot.projectId)?.toDomain() ?: error("项目不存在")
     val chars = dao.getCharacters(project.id).map { it.toDomain() }
     val scene = shot.sceneId.takeIf { it.isNotBlank() }?.let { dao.getScene(it)?.toDomain() }
@@ -323,7 +323,8 @@ suspend fun DramaRepository.generateShotKeyframeImpl(
                     stageLabel = "分镜关键帧生图(${imgCfg.providerType.displayName})",
                     beforeDispatch = {
                         verifyMediaPlanImage(imgCfg, shotId)
-                        check(resolveShotImageConfigWithAdultDirect(preview.settings).sameBillingRoute(imgCfg)) {
+                        check(readShotImageSettings(shot) == preview.settings &&
+                            resolveShotImageConfig(shot, preview.settings).sameBillingRoute(imgCfg)) {
                             "绘图模型已变化，请重新确认后生成"
                         }
                         checkShotReady()
@@ -402,6 +403,7 @@ suspend fun DramaRepository.generateShotKeyframeImpl(
             }
         }
         val updated = latest.copy(
+            modelName = generated.modelName,
             keyframeLocalPath = generated.localFile.absolutePath,
             status = ShotStatus.COMPLETED,
             progressPercent = 100,
@@ -613,7 +615,7 @@ suspend fun <T> DramaRepository.withMediaBudgetReservation(
         reservation?.let { BudgetLedgerCoordinator.markRejected(it) }
     }) { retry ->
         if (deferred && !retry) reservation = reserve()
-        if (retry || deferred) beforeDispatch()
+        beforeDispatch()
         requireProductionAllowed(projectId)
         reservation?.let { BudgetLedgerCoordinator.beginDispatch(it) }
     }
@@ -753,21 +755,16 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
             }
         }
     }
-    val localMask = maskLocalPath?.trim()?.takeIf(String::isNotEmpty)?.let { resolveExistingLocalFile(it) }
-    val maskRefUrl = if (localMask != null) {
-        if (imgCfg.usesLocalAssetUpload()) {
-            localMask.absolutePath
-        } else {
-            uploadLocalImageToHost(localMask).getOrNull()?.trim()
-                ?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
-        }
-    } else null
+    val localMask = maskLocalPath?.trim()?.takeIf(String::isNotEmpty)?.let {
+        resolveExistingLocalFile(it) ?: error("蒙版文件不存在，已取消局部修图")
+    }
     val effectiveImgCfg = prepared.preview.settings.applyComfyOverrides(imgCfg)
     val estImageCost = estimateImageCallCostCny(imgCfg)
     val effectiveDenoise = (denoiseStrength ?: prepared.preview.settings.denoiseStrength ?: 0.55f)
         .coerceIn(0.15f, 0.95f)
         .toDouble()
     val generated = try {
+        val maskRefUrl = localMask?.let { uploadFileForShotConfig(it, imgCfg, "蒙版上传失败，已取消局部修图") }
         val effectiveSeed = prepared.preview.settings.seed ?: prepared.seed
         val effectiveAspectRatio = prepared.preview.settings.effectiveAspectRatio(prepared.project.aspectRatio)
         val checkShotReady: suspend () -> Unit = {
@@ -806,7 +803,14 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
                     projectId = prepared.project.id,
                     estimatedCostCny = estImageCost,
                     stageLabel = "分镜局部修图(${imgCfg.providerType.displayName})",
-                    beforeDispatch = checkShotReady
+                    beforeDispatch = {
+                        checkShotReady()
+                        verifyMediaPlanImage(imgCfg, shotId)
+                        check(readShotImageSettings(shot) == prepared.preview.settings &&
+                            resolveShotImageConfig(shot, prepared.preview.settings).sameBillingRoute(imgCfg)) {
+                            "绘图模型或分镜设置已变化，请重新确认"
+                        }
+                    }
                 ) { charge ->
                     val result = runRepair(effectiveImgCfg, originalRef, maskRefUrl)
                     if (result.usedRemote && estImageCost > 0.0) {
@@ -837,7 +841,7 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
             fallbackBlock = { fbCfg ->
                 val fbOrigRef = uploadFileForShotConfig(localOriginal, fbCfg, "原图上传图床失败，无法提交兜底局部修图")
                 val fbMaskRef = localMask?.let { m ->
-                    runCatching { uploadFileForShotConfig(m, fbCfg, "蒙版上传图床失败") }.getOrNull()
+                    uploadFileForShotConfig(m, fbCfg, "蒙版上传图床失败，已取消局部修图")
                 }
                 runRepair(fbCfg, fbOrigRef, fbMaskRef)
             }
@@ -855,6 +859,7 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
                 "局部修复期间分镜已修改、锁定或生成中，已放弃覆盖"
             }
             val nextShot = latest.copy(
+                modelName = generated.modelName,
                 keyframeLocalPath = generated.localFile.absolutePath,
                 status = ShotStatus.COMPLETED,
                 progressPercent = 100,
@@ -917,6 +922,7 @@ internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl(
     }
 
     val producedPaths = mutableListOf<String>()
+    var activeModel = ""
     var cachedFallbackRefs: Pair<String, ResolvedShotReferences>? = null
     try {
         for (idx in 0 until drawCount) {
@@ -935,7 +941,14 @@ internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl(
                         projectId = project.id,
                         estimatedCostCny = estSingleCost,
                         stageLabel = "分镜连抽 ${idx + 1}/$drawCount(${imgCfg.providerType.displayName})",
-                        beforeDispatch = checkShotReady
+                        beforeDispatch = {
+                            checkShotReady()
+                            verifyMediaPlanImage(imgCfg, shotId)
+                            check(readShotImageSettings(shot) == preview.settings &&
+                                resolveShotImageConfig(shot, preview.settings).sameBillingRoute(imgCfg)) {
+                                "绘图模型或分镜设置已变化，请重新确认"
+                            }
+                        }
                     ) { charge ->
                         val result = withShotCloudContext(project, shot, preview.settings, effectiveImgCfg, resolvedRefs.bindings) {
                             svc.generateKeyframe(
@@ -1010,6 +1023,7 @@ internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl(
                     }
                 }
             )
+            if (producedPaths.isEmpty()) activeModel = generated.modelName
             producedPaths += generated.localFile.absolutePath
         }
     } catch (err: Throwable) {
@@ -1039,6 +1053,7 @@ internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl(
                 "连抽期间分镜已变化、锁定或生成中，已放弃覆盖"
             }
             val updatedShot = latest.copy(
+                modelName = activeModel,
                 keyframeLocalPath = newActive,
                 status = ShotStatus.COMPLETED,
                 progressPercent = 100,

@@ -1,6 +1,7 @@
 package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.agent.anthropicOutputLimit
+import com.huangguo.drama.agent.geminiOutputLimit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -34,6 +35,37 @@ class SharedResponsePolicyTest {
         val result = LlmJsonPayloads.extractJsonPayloadWithStatus(response)
         assertTrue(result.wasTruncatedRepaired)
         assertEquals("""[{"panels":[{"visual_prompt":"雨夜"}]}]""", result.json)
+    }
+
+    @Test
+    fun shotRecoveryKeepsOnlyCompleteShotsAcrossRootShapes() {
+        val shot = """{"visualPrompt":"雨夜","extraBubbles":[{"text":"等等"}]}"""
+        val truncated = """[$shot,{"extraBubbles":[{"text":"截断前"}],"visualPrompt":"未完成"""
+        for ((start, end) in listOf("" to "", "{\"shots\":" to "}", "{\"episodes\":[{\"shots\":" to "}]}")) {
+            val result = LlmJsonPayloads.extractJsonPayloadWithStatus(start + truncated, completeShotsOnly = true)
+            assertTrue(result.wasTruncatedRepaired)
+            val parsed = Json.parseToJsonElement(result.json)
+            assertEquals(Json.parseToJsonElement("$start[$shot]$end"), parsed)
+            assertEquals(Json.parseToJsonElement("""{"episodes":[{"shots":[$shot]}]}"""), storyboardRoot(parsed, 1))
+        }
+        assertEquals(shot, LlmJsonPayloads.extractJsonPayload("$shot<think>未完成的思考"))
+    }
+
+    @Test
+    fun chapterWrapperRetainsEpisodeNumberAndRefusalAndCannotSatisfyMultiEpisodeRequests() {
+        val payload = Json.parseToJsonElement("""{"episodeNumber":37,"refusal":"policy","shots":[{"visualPrompt":"示例"}]}""")
+        val normalized = storyboardRoot(payload, 1)
+        assertTrue(normalized.getValue("episodes").toString().contains("\"episodeNumber\":37"))
+        assertTrue(runCatching { checkStoryboardPayload(normalized, creative = false) }.isFailure)
+        assertTrue(runCatching { storyboardRoot(payload, 2) }.isFailure)
+    }
+
+    @Test
+    fun geminiReservesThinkingBudgetWithinTheProviderLimit() {
+        assertEquals(28600, scriptMaxTokensForTarget(55))
+        assertEquals(32696, geminiOutputLimit(28600, 4096))
+        assertEquals(65536, geminiOutputLimit(60000, 24576))
+        assertEquals(0, geminiOutputLimit(0, null))
     }
 
     @Test

@@ -4,6 +4,7 @@ import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.DramaRepository
 import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.data.readShotImageSettings
+import com.huangguo.drama.data.resolveShotImageConfig
 import com.huangguo.drama.data.MediaGenerationPlan
 import com.huangguo.drama.data.characterVariantStores
 import com.huangguo.drama.data.continuityCandidateDirs
@@ -1252,11 +1253,11 @@ class RepositoryNovelToolExecutor(
         fun shotOverrides() = shots.associate { it.id to repository.readShotImageSettings(it) }
             .filterValues { it != ShotImageSettings() }
         val overrides = shotOverrides()
-        val profiles = overrides.filterValues { it.profileId.isNotEmpty() }
-        val configs = profiles.values.map { it.profileId }.distinct().associateWith {
-            repository.configStore.imageConfigForShot(it)
+        val configs = shots.associate { shot ->
+            shot.id to repository.resolveShotImageConfig(shot, overrides[shot.id] ?: ShotImageSettings())
         }
-        val shotImages = profiles.mapValues { configs.getValue(it.value.profileId) }
+        // Keep paid task identities stable when every shot still uses the project default.
+        val shotImages = configs.filterValues { it != image }
         suspend fun inputs(): String {
             check(!repository.isProjectTrashed(projectId)) { "项目已移入回收站，已取消生成" }
             val project = checkNotNull(repository.observeProject(projectId).first()) { "项目已删除" }
@@ -1282,14 +1283,16 @@ class RepositoryNovelToolExecutor(
         val defaultImage = image.takeIf { shots.isEmpty() || shotImages.size < shots.size }
         val baseScope = operationScope(projectId, json.encodeToString(shots), original, routing.toString(),
             json.encodeToString(defaultImage?.copy(apiKey = "")))
-        val scope = if (configs.isEmpty()) baseScope else operationScope(baseScope,
-            json.encodeToString(configs.mapValues { it.value.copy(apiKey = "") }))
+        val scope = if (shotImages.isEmpty()) baseScope else operationScope(baseScope,
+            json.encodeToString(shotImages.mapValues { it.value.copy(apiKey = "") }))
+        val shotsById = shots.associateBy { it.id }
         scope to MediaGenerationPlan(shots, defaultImage, routing, shotImages) {
             withContext(Dispatchers.IO) {
                 verifyAssets()
                 check((defaultImage == null || repository.resolveImageConfigForProject(projectId).sameBillingRoute(defaultImage)) &&
                     shotOverrides() == overrides && configs.all { (id, config) ->
-                        repository.configStore.imageConfigForShot(id).sameBillingRoute(config)
+                        repository.resolveShotImageConfig(shotsById.getValue(id), overrides[id] ?: ShotImageSettings())
+                            .sameBillingRoute(config)
                     } && inputs() == original) {
                     "生成输入、锁定状态或绘图模型已变化，请重新核对生成任务"
                 }

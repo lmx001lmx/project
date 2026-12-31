@@ -126,7 +126,8 @@ data class BackgroundJobSpec(
     val comicManifestPath: String = "",
     val comicRouteDigest: String = "",
     // A legacy project-scoped work name must not change when its ledger receives a persistent ID.
-    val legacyComicLedgerId: String = ""
+    val legacyComicLedgerId: String = "",
+    val preferFallbackModel: Boolean = false
 ) {
 
     val ledgerId: String get() = batchId.ifBlank { legacyComicLedgerId }
@@ -167,6 +168,7 @@ data class BackgroundJobSpec(
         add("$TAG_PREFIX_MAX_CONCURRENCY${maxConcurrency.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY)}")
         if (comicManifestPath.isNotEmpty()) add("$TAG_PREFIX_COMIC_MANIFEST$comicManifestPath")
         if (comicRouteDigest.isNotBlank()) add("$TAG_PREFIX_COMIC_ROUTES$comicRouteDigest")
+        if (preferFallbackModel) add(TAG_PREFER_FALLBACK_MODEL)
     }
 
     companion object {
@@ -179,6 +181,7 @@ data class BackgroundJobSpec(
         const val TAG_PREFIX_COMIC_MANIFEST = "hg_comic_manifest="
         private const val TAG_PREFIX_COMIC_ROUTES = "hg_comic_routes="
         private const val TAG_PREFIX_COMIC_LEDGER = "hg_comic_ledger="
+        const val TAG_PREFER_FALLBACK_MODEL = "hg_prefer_fallback"
         const val TAG_EXPLICIT_SCOPE = "hg_explicit_scope"
         private const val TAG_PREFIX_SCOPE_HASH = "hg_scope_sha256="
 
@@ -275,7 +278,8 @@ data class BackgroundJobSpec(
                 targetShotCount = value(TAG_PREFIX_TARGET_SHOT_COUNT)?.toIntOrNull()?.coerceAtLeast(1) ?: 8,
                 maxConcurrency = value(TAG_PREFIX_MAX_CONCURRENCY)?.toIntOrNull()?.coerceIn(1, MAX_BATCH_ADAPT_CONCURRENCY) ?: 1,
                 comicManifestPath = value(TAG_PREFIX_COMIC_MANIFEST).orEmpty(),
-                comicRouteDigest = value(TAG_PREFIX_COMIC_ROUTES).orEmpty()
+                comicRouteDigest = value(TAG_PREFIX_COMIC_ROUTES).orEmpty(),
+                preferFallbackModel = TAG_PREFER_FALLBACK_MODEL in tags
             )
         }
     }
@@ -516,13 +520,20 @@ object BatchGenerationScheduler : BatchWorkSchedulerPort {
         val manager = WorkManager.getInstance(context)
         val active = withContext(Dispatchers.IO) { manager.getWorkInfosByTag(cleanName).get().filterNot { it.state.isFinished } }
         if (active.isEmpty()) return null
+        val queuedFallback = active.mapNotNull { BackgroundJobSpec.fromTags(it.tags) }
+            .firstOrNull { it.preferFallbackModel } ?: fallbackSpec?.takeIf { it.preferFallbackModel }
+        val preferFallback = queuedFallback != null
         var previous: WorkerCheckpoint? = null
         val updated = store.update(cleanName) { existing ->
             previous = existing
             // A queued comic resume has not consumed the pause yet. Invalidate its version before cancellation.
             if (existing?.paused == true) return@update existing.takeIf { it.mode == BatchGenerationWorker.MODE_BATCH_COMIC }
+                ?.copy(preferFallbackModel = existing.preferFallbackModel || preferFallback,
+                    comicRouteDigest = queuedFallback?.comicRouteDigest ?: existing.comicRouteDigest)
             when {
                 existing != null -> existing.copy(
+                    preferFallbackModel = existing.preferFallbackModel || preferFallback,
+                    comicRouteDigest = queuedFallback?.comicRouteDigest ?: existing.comicRouteDigest,
                     paused = true,
                     lastStage = "已手动暂停并保存断点",
                     updatedAtMs = System.currentTimeMillis(),
@@ -542,8 +553,10 @@ object BatchGenerationScheduler : BatchWorkSchedulerPort {
                     enableAutoLipSync = fallbackSpec.enableAutoLipSync,
                     maxBudgetCny = fallbackSpec.maxBudgetCny,
                     targetShotCount = fallbackSpec.targetShotCount.coerceAtLeast(1),
+                    maxConcurrency = fallbackSpec.maxConcurrency,
+                    preferFallbackModel = preferFallback,
                     comicManifestPath = fallbackSpec.comicManifestPath,
-                    comicRouteDigest = fallbackSpec.comicRouteDigest,
+                    comicRouteDigest = queuedFallback?.comicRouteDigest ?: fallbackSpec.comicRouteDigest,
                     batchId = fallbackSpec.ledgerId,
                     pauseReason = WorkerCheckpoint.PAUSE_REASON_MANUAL,
                     pauseRefillable = false
@@ -657,6 +670,22 @@ object BatchGenerationScheduler : BatchWorkSchedulerPort {
         }
     }
 
+    private suspend fun approvedFallbackRoutes(context: Context, meta: ComicBatchJobMetadata): String {
+        val app = checkNotNull((context.applicationContext ?: context) as? EngineWorkerHost) { "无法读取漫画模型配置" }
+        val repository = checkNotNull(app.getRepositoryOrNull()) { "无法读取项目模型配置" }
+        val slots = app.agentModelSlotStore
+        return slots.withExecutionConfig(repository.configStore) {
+            val primary = repository.resolveImageConfigForProject(meta.projectId)
+            val fallback = checkNotNull(repository.resolveFallbackImageConfig(primary)?.takeIf { !it.sameBillingRoute(primary) }) {
+                "兜底绘图模型不可用或与主模型相同，请先检查配置"
+            }
+            fun slot(key: AgentModelSlot) = slots.resolveProfileWithApiKey(key)
+                ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
+            comicRouteDigest(fallback, slot(AgentModelSlot.SCRIPT),
+                if (meta.enableQualityGate) slot(AgentModelSlot.VISION) else null)
+        }
+    }
+
     private suspend fun enqueueAndAwait(
         context: Context,
         spec: BackgroundJobSpec,
@@ -689,9 +718,10 @@ object BatchGenerationScheduler : BatchWorkSchedulerPort {
         val manifestStore = WorkerPayloadManifestStore(context)
         // Keep the previous manifest usable if WorkManager rejects the replacement.
         val (inputData, manifestPath) = buildInputDataAndManifestRef(spec, ignorePowerLimits, manifestStore)
-        var queuedSpec = spec
+        var queuedSpec = spec.copy(preferFallbackModel = preferFallbackModel || spec.preferFallbackModel ||
+            checkpoint?.preferFallbackModel == true)
         val requestData = Data.Builder().putAll(inputData).apply {
-            if (preferFallbackModel) putBoolean(BatchGenerationWorker.KEY_PREFER_FALLBACK_MODEL, true)
+            if (queuedSpec.preferFallbackModel) putBoolean(BatchGenerationWorker.KEY_PREFER_FALLBACK_MODEL, true)
             if (checkpoint != null) putLong(BatchGenerationWorker.KEY_RESUME_VERSION, checkpoint.updatedAtMs)
             if (spec.mode == BatchGenerationWorker.MODE_BATCH_COMIC) {
                 val file = File(spec.comicManifestPath).canonicalFile
@@ -705,8 +735,20 @@ object BatchGenerationScheduler : BatchWorkSchedulerPort {
                     checkpoint.requireComicResumeBudget(spec.maxBudgetCny,
                         latestCumulativeSpendCny(context, checkpoint, strict = true))
                 }
+                if (queuedSpec.preferFallbackModel) {
+                    // Only an explicit switch approves a new route. Ordinary resumes retain the saved approval.
+                    val approved = if (preferFallbackModel) {
+                        approvedFallbackRoutes(context, meta)
+                    } else {
+                        val saved = if (spec.preferFallbackModel) spec.comicRouteDigest else checkpoint?.comicRouteDigest.orEmpty()
+                        check(saved.isNotBlank()) { "兜底绘图模型未确认，请重新选择兜底模型后续跑" }
+                        saved
+                    }
+                    queuedSpec = queuedSpec.copy(comicRouteDigest = approved)
+                    putString(BatchGenerationWorker.KEY_COMIC_ROUTE_DIGEST, approved)
+                }
                 putString(BatchGenerationWorker.KEY_COMIC_BATCH_ID, meta.batchId)
-                if (spec.batchId.isBlank()) queuedSpec = spec.copy(legacyComicLedgerId = meta.batchId)
+                if (spec.batchId.isBlank()) queuedSpec = queuedSpec.copy(legacyComicLedgerId = meta.batchId)
             }
         }.build()
         val builder = OneTimeWorkRequestBuilder<BatchGenerationWorker>()
@@ -824,10 +866,15 @@ object BatchGenerationScheduler : BatchWorkSchedulerPort {
             // enqueueing it as a fresh run would fail the paused guard and lose the saved progress.
             if (!runNow && checkpoint?.paused == true) {
                 return@withLock checkNotNull(
-                    resumeLocked(context, spec.workName, policy, ignorePowerLimits = false, maxBudgetCnyOverride = null, preferFallbackModel = preferFallbackModel)
+                    resumeLocked(context, spec.workName, policy, ignorePowerLimits = false, maxBudgetCnyOverride = null,
+                        preferFallbackModel = preferFallbackModel || (spec.preferFallbackModel && !checkpoint.preferFallbackModel))
                 ) { "任务已暂停，需从断点恢复；断点已变化或无法恢复，请刷新队列后重试" }
             }
-            enqueueAndAwait(context, pending?.toJobSpec() ?: spec, policy, ignorePowerLimits = false,
+            val retrySpec = pending?.toJobSpec()?.let { saved ->
+                if (spec.preferFallbackModel) saved.copy(preferFallbackModel = true, comicRouteDigest = spec.comicRouteDigest)
+                else saved
+            } ?: spec
+            enqueueAndAwait(context, retrySpec, policy, ignorePowerLimits = false,
                 if (runNow) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, resumeFrom = pending, preferFallbackModel = preferFallbackModel)
         }
     }

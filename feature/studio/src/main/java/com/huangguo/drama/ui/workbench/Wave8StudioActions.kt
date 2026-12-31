@@ -48,7 +48,7 @@ data class ShotModelActions(
     val load: suspend (StoryboardShot) -> Result<String>,
     val select: suspend (StoryboardShot, String) -> Result<String>,
     val openModelHub: () -> Unit,
-    val selectChapter: suspend (episodeId: String, ids: Set<String>, locked: Set<String>, profileId: String) -> Result<String>,
+    val selectChapter: suspend (episodeId: String, ids: Set<String>, locked: Set<String>, profileId: String, preserveAgnes: Boolean) -> Result<String>,
     val chapterRevision: Int = 0,
     val loadSummary: (suspend (StoryboardShot) -> Result<ShotImageSummary>)? = null,
     val selectMode: (suspend (StoryboardShot, ShotImageMode) -> Result<String>)? = null,

@@ -19,7 +19,11 @@ data class CharacterSceneState(
     val pose: String = "",
     val screenSlot: String = "",
     val facing: String = "",
-    val contact: String = ""
+    val contact: String = "",
+    // An explicit observation of 1 differs from an omitted intensity in legacy reviews.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val emotionIntensityReported: Boolean = false
 ) {
     val requiresHeadOnlyReference: Boolean
         get() = dishevelment.trim().uppercase() in HEAD_ONLY_DISHEVELMENT_STATES

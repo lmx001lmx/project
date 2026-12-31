@@ -25,7 +25,7 @@ import java.nio.file.Files
 
 class ChapterIntegrityTest {
     private val server = MockWebServer()
-    private val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), apiKey = "mock")
+    private val config = LlmModelConfig(baseUrl = server.url("/v1").toString(), modelName = "short-window", apiKey = "mock")
     private val project = DramaProject("book", "渡口", DramaGenre.GOD_OF_WAR, "")
     private val support = HttpAdapterSupport(OkHttpClient())
     private val dir = Files.createTempDirectory("chapter-integrity").toFile()
@@ -50,6 +50,18 @@ class ChapterIntegrityTest {
     @After fun cleanup() {
         server.shutdown()
         dir.deleteRecursively()
+    }
+
+    @Test fun singleChapterAcceptsShotArraysButStillValidatesSourceOrderAndChapterNumber() = runTest {
+        for (body in listOf("[$both]", """{"shots":[$both]}""")) {
+            server.enqueue(reply(body))
+            assertEquals(source, adapt().shots.single().narration)
+        }
+        for (body in listOf("[$one]", """{"episodeNumber":37,"shots":[$both]}""")) {
+            server.enqueue(reply(body))
+            assertTrue(runCatching { adapt() }.isFailure)
+        }
+        assertEquals(4, server.requestCount)
     }
 
     @Test fun refusalsAndWrongChapterNeverBecomePaidCheckpoints() = runTest {
@@ -115,6 +127,20 @@ class ChapterIntegrityTest {
         val block = """{"type":"content_block_delta","delta":{"type":"text_delta","text":${JsonPrimitive(payload())}}}"""
         server.enqueue(stream("data: $block\n\ndata: {\"type\":\"message_stop\"}\n\n"))
         assertEquals(1, adapt(provider = "ANTHROPIC").shots.size)
+    }
+
+    @Test fun geminiGatewayPreservesTheWholeChapterWithinItsLargerWindow() = runTest {
+        val text = "甲".repeat(1900) + "。" + "乙".repeat(1250) + "。"
+        server.enqueue(reply(payload(both)))
+        val result = withContext(billing) {
+            LlmScriptGenerator(support).adaptNovelChapterFaithfully(
+                config.copy(modelName = "gateway/gemini-4-neon", providerKindId = "OPENAI_COMPATIBLE"),
+                project, 1, "渡口", text, targetShotCount = 55, budgetGate = { _, _ -> }
+            )
+        }
+        assertEquals(text, result.shots.single().narration)
+        assertEquals(1, server.requestCount)
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"max_tokens\":28600"))
     }
 
     private suspend fun pauseAfterFirstChunk() {

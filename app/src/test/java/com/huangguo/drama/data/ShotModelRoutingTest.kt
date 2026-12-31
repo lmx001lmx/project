@@ -80,6 +80,67 @@ class ShotModelRoutingTest {
         return slots
     }
 
+    @Test fun ambiguousProfilesRequireAnIdForBothProjectAndPanelRoutes() = runBlocking {
+        MockWebServer().use { server ->
+            val slots = profiles(server)
+            val main = checkNotNull(slots.resolveProfile(AgentModelSlot.IMAGE))
+            val backup = main.copy(id = "backup", name = "备用", baseUrl = server.url("/backup/v1").toString(),
+                modelName = "relay/agnes", apiKeyAlias = "backup-key")
+            slots.upsertProfile(backup, "test-backup")
+            slots.upsertProfile(backup.copy(id = "second", name = "另一个", baseUrl = server.url("/second/v1").toString(),
+                apiKeyAlias = "second-key"), "test-second")
+            val repo = repository(slots)
+            val primary = repo.resolveImageConfigForProject("p")
+            suspend fun project(value: String) = repo.configStore.resolveImageConfigForProjectRouting(
+                ProjectModelRoutingConfig(projectId = "p", imageModelName = value), primary)
+            assertTrue(runCatching { project(backup.modelName) }.exceptionOrNull() is IllegalStateException)
+            assertTrue(runCatching { repo.resolveImageConfigForPanelOverride(backup.modelName, primary) }
+                .exceptionOrNull() is IllegalStateException)
+            val selected = project(backup.id)
+            assertEquals(backup.baseUrl, selected.baseUrl)
+            assertEquals("test-backup", selected.apiKey)
+            assertEquals(selected, repo.resolveImageConfigForPanelOverride(backup.name, primary))
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test fun projectProfileDrivesShotPreviewSaveAndGenerationUnlessTheShotOverridesIt() = runBlocking {
+        MockWebServer().use { server ->
+            val slots = profiles(server)
+            val repo = repository(slots)
+            repo.projectModelRoutingStore.saveRouting(ProjectModelRoutingConfig("p", imageModelName = "ark"))
+            val preview = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
+            assertEquals("doubao-seedream-5-5-261028", preview.modelName)
+            repo.saveShotImageSettings(preview, preview.settings.copy(textPrompt = "码头")).getOrThrow()
+            server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$png"}]}"""))
+            repo.generateShotKeyframe("a").getOrThrow()
+            assertEquals("/ark/v1/images/generations", server.takeRequest().path)
+            repo.selectShotImageProfile(shots.getValue("a"), "gpt").getOrThrow()
+            assertEquals("gpt-image-2", repo.previewCompiledShotPrompt("p", "a").getOrThrow().modelName)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun editorSavesTheAutomaticallySelectedFallbackAndCanRestoreThePrimaryRoute() = runBlocking {
+        MockWebServer().use { server ->
+            val slots = profiles(server)
+            val primary = checkNotNull(slots.resolveProfile(AgentModelSlot.IMAGE))
+            slots.upsertProfile(primary.copy(id = "backup", modelName = "provider/agnes", apiKeyAlias = "backup-key"), "test-backup")
+            slots.assignSlot(AgentModelSlot.IMAGE_FALLBACK, "backup")
+            val repo = repository(slots)
+            val preview = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
+            val changed = preview.settings.copy(wardrobeState = WardrobeDishevelment.OUTERWEAR_REMOVED)
+            repo.saveShotImageSettings(preview, changed).getOrThrow()
+            val automatic = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
+            assertEquals("provider/agnes", automatic.modelName)
+            repo.saveShotImageSettings(automatic, automatic.settings.copy(textPrompt = "窗边")).getOrThrow()
+            val edited = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
+            repo.saveShotImageSettings(edited, edited.settings.copy(wardrobeState = WardrobeDishevelment.NEAT)).getOrThrow()
+            assertEquals("gpt-image-2", repo.previewCompiledShotPrompt("p", "a").getOrThrow().modelName)
+            assertEquals(0, server.requestCount)
+        }
+    }
+
     @Test fun mixedBatchSendsEachModelItsOwnCredentialsAndKeepsManualInputs() = runBlocking {
         MockWebServer().use { server ->
             val slots = profiles(server)
@@ -119,6 +180,8 @@ class ShotModelRoutingTest {
             assertEquals("Bearer test-gpt", gpt.getHeader("Authorization"))
             assertTrue(gpt.body.readUtf8().contains("gpt-image-2"))
             val ledger = reopened.readActualCostLedgerEntries().associateBy { it.shotId }
+            assertEquals(selected.modelName, shots.getValue("a").modelName)
+            assertEquals("gpt-image-2", shots.getValue("b").modelName)
             assertEquals(selected.modelName, ledger.getValue("a").modelName)
             assertEquals("gpt-image-2", ledger.getValue("b").modelName)
             assertEquals(1, ledger.getValue("a").imageRequest?.referenceCount)
@@ -317,7 +380,7 @@ class ShotModelRoutingTest {
             val before = repo.previewCompiledShotPrompt("p", "a").getOrThrow()
             repo.selectShotImageProfile(shots.getValue("b"), "gpt").getOrThrow()
             val actions = checkNotNull(buildStudioWave8Actions(repo, { shots.values.toList() }, {}, {}).shotModels)
-            val message = actions.selectChapter("ep", ids, locked, "ark").getOrThrow()
+            val message = actions.selectChapter("ep", ids, locked, "ark", false).getOrThrow()
             assertTrue(message.contains("2 镜") && message.contains("跳过 1"))
             val reopened = repository(AgentModelSlotStore(temp.root, cipher))
             assertEquals(before.settings.copy(profileId = "ark"), reopened.previewCompiledShotPrompt("p", "a").getOrThrow().settings)
@@ -329,10 +392,30 @@ class ShotModelRoutingTest {
             assertTrue(repo.saveShotImageSettings(before, before.settings).isFailure)
             actions.select(shots.getValue("b"), "gpt").getOrThrow()
             assertEquals("ark", actions.load(rendered).getOrThrow())
-            actions.selectChapter("ep", ids, locked, "").getOrThrow()
+            actions.selectChapter("ep", ids, locked, "", false).getOrThrow()
             assertEquals(before.settings, repo.previewCompiledShotPrompt("p", "a").getOrThrow().settings)
             assertEquals("", actions.load(shots.getValue("b")).getOrThrow())
             assertEquals("gpt", actions.load(shots.getValue("locked")).getOrThrow())
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test fun chapterSelectionPreservesOnlyExplicitAgnesWithoutChangingLocks() = runBlocking {
+        MockWebServer().use { server ->
+            val slots = profiles(server)
+            val profile = checkNotNull(slots.resolveProfile(AgentModelSlot.IMAGE))
+            slots.upsertProfile(profile.copy(id = "custom", modelName = "provider/agnes", apiKeyAlias = "custom-key"), "test-custom")
+            val repo = repository(slots)
+            val actions = checkNotNull(buildStudioWave8Actions(repo, { shots.values.toList() }, {}, {}).shotModels)
+            actions.select(first, "custom").getOrThrow()
+            actions.select(shots.getValue("b"), "gpt").getOrThrow()
+            assertTrue(actions.selectChapter("ep", shots.keys, setOf("a"), "ark", true).isFailure)
+            val message = actions.selectChapter("ep", shots.keys, emptySet(), "ark", true).getOrThrow()
+            assertTrue(message.contains("保留 1 个单镜 Agnes"))
+            assertEquals("custom", actions.load(first).getOrThrow())
+            assertEquals("ark", actions.load(shots.getValue("b")).getOrThrow())
+            actions.selectChapter("ep", shots.keys, emptySet(), "", false).getOrThrow()
+            assertEquals("", actions.load(first).getOrThrow())
             assertEquals(0, server.requestCount)
         }
     }

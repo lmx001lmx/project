@@ -138,7 +138,11 @@ fun buildStudioWave8Actions(
         load = { shot -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.shotImageProfileId(shot) } } },
         select = { shot, id -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.selectShotImageProfile(shot, id).getOrThrow() } } },
         openModelHub = onOpenModelHub,
-        selectChapter = { episodeId, ids, locked, profileId -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.selectChapterImageProfile(episodeId, ids, locked, profileId).getOrThrow() } } },
+        selectChapter = { episodeId, ids, locked, profileId, preserveAgnes ->
+            withContext(Dispatchers.IO) {
+                repo.selectChapterImageProfile(episodeId, ids, locked, profileId, preserveAgnes)
+            }
+        },
         loadSummary = { shot -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.shotImageSummary(shot) } } },
         selectMode = { shot, mode -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.selectShotImageMode(shot, mode).getOrThrow() } } },
         selectChapterMode = { episodeId, ids, locked, mode -> withContext(Dispatchers.IO) { runCatchingCancellable { repo.selectChapterImageMode(episodeId, ids, locked, mode).getOrThrow() } } },

@@ -140,9 +140,14 @@ internal suspend fun LlmScriptGenerator.extractStoryBibleWithNamesImpl(
         val endpoint = scriptEndpoint(config)
 
         val boundedSample = if (trimmedSample.length > MAX_STORY_BIBLE_SAMPLE_CHARS) {
-            val headLen = MAX_STORY_BIBLE_SAMPLE_CHARS * 2 / 3
-            val tailLen = MAX_STORY_BIBLE_SAMPLE_CHARS - headLen
-            "${trimmedSample.take(headLen)}\n……（中间略）……\n${trimmedSample.takeLast(tailLen)}"
+            val headLen = (MAX_STORY_BIBLE_SAMPLE_CHARS * 45) / 100
+            val midLen = (MAX_STORY_BIBLE_SAMPLE_CHARS * 25) / 100
+            val tailLen = MAX_STORY_BIBLE_SAMPLE_CHARS - headLen - midLen
+            val midStart = ((trimmedSample.length - midLen) / 2).coerceAtLeast(headLen)
+            val head = trimmedSample.take(headLen)
+            val mid = trimmedSample.substring(midStart, (midStart + midLen).coerceAtMost(trimmedSample.length))
+            val tail = trimmedSample.takeLast(tailLen)
+            "$head\n……（前中段略）……\n$mid\n……（中后段略）……\n$tail"
         } else {
             trimmedSample
         }

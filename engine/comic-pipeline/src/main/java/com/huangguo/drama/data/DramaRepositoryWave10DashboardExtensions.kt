@@ -68,12 +68,10 @@ private suspend fun DramaRepository.estimateStoryboardCost(
 ) = withContext(Dispatchers.IO) {
     val locked = getLockedShotIds()
     val ids = episodes.mapTo(hashSetOf()) { it.id }
-    val configs = mutableMapOf<String, ImageModelConfig>()
     val overrides = mutableMapOf<String, ImageModelConfig>()
     for (shot in shots) {
         if (shot.episodeId !in ids || shot.id in locked || !ProductionCostEstimator.needsImage(shot)) continue
-        val profile = readShotImageSettings(shot).profileId
-        if (profile.isNotEmpty()) overrides[shot.id] = configs.getOrPut(profile) { configStore.imageConfigForShot(profile) }
+        overrides[shot.id] = resolveShotImageConfig(shot)
     }
     ProductionCostEstimator.estimateBookRemainingCost(episodes, shots.groupBy { it.episodeId }, default, locked, overrides)
 }

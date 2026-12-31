@@ -49,7 +49,7 @@ data class ParsedContinuityDelta(
  * Phase A 并行抽取结果容错解析器与防剧透上下文构造器。
  *
  * 严格遵守设计规范第 6.3 节：
- * 1. `visualTag` 硬裁剪至 ≤15 汉字（或 ≤48 ASCII 字符）并去除多余标点；
+ * 1. `visualTag` 硬裁剪至 ≤32 汉字（或 ≤48 ASCII 字符）并去除多余标点；
  * 2. `subjectId` 按角色名/别名/场景名容错对齐，仍无法匹配时降级为 `PENDING_REVIEW`；
  * 3. `confidence < 0.70f` 自动标记 `PENDING_REVIEW`；
  * 4. 所有未知枚举值安全回退默认值，绝不抛出异常阻断整章拆镜；
@@ -58,7 +58,7 @@ data class ParsedContinuityDelta(
 object ContinuityDeltaParser {
 
     const val CONFIDENCE_AUTO_ACCEPT_THRESHOLD = 0.70f
-    private const val MAX_VISUAL_TAG_CJK_CHARS = 15
+    private const val MAX_VISUAL_TAG_CJK_CHARS = 32
     private const val MAX_VISUAL_TAG_ASCII_CHARS = 48
     private const val GLOBAL_SUBJECT = "GLOBAL"
 
@@ -208,7 +208,7 @@ object ContinuityDeltaParser {
             .filterIsInstance<JsonObject>()
             .mapIndexedNotNull { idx, obj ->
                 val category = parseCategory(obj.stringField("category")) ?: return@mapIndexedNotNull null
-                val op = parseDeltaOp(obj.stringField("op"))
+                val op = parseDeltaOp(obj.stringField("op")) ?: return@mapIndexedNotNull null
                 val shotIndex = (obj.intField("shotIndex") ?: 1).coerceAtLeast(1)
                 val rawSubjectId = obj.stringField("subjectId").trim()
                 val rawSubjectName = obj.stringField("subjectName").trim()
@@ -445,13 +445,13 @@ object ContinuityDeltaParser {
         previousEndStates: List<ActiveContinuityState>,
         openForeshadowings: List<ForeshadowingEntry>,
         characterProfiles: List<CharacterContinuityProfile>,
-        charactersById: Map<String, CharacterAsset>
+        charactersById: Map<String, CharacterAsset>,
+        includePendingReview: Boolean = false
     ): String {
         val sections = mutableListOf<String>()
 
         val visibleStates = previousEndStates.filter {
-            it.reviewStatus != ReviewStatus.PENDING_REVIEW &&
-                it.reviewStatus != ReviewStatus.DISMISSED
+            it.reviewStatus != ReviewStatus.DISMISSED && it.reviewStatus != ReviewStatus.PENDING_REVIEW
         }
         if (visibleStates.isNotEmpty()) {
             val stateLines = visibleStates.take(16).joinToString("\n") { st ->
@@ -461,6 +461,13 @@ object ContinuityDeltaParser {
             sections += "【已公开连续性状态（截至第${(episodeNumber - 1).coerceAtLeast(1)}话）】\n$stateLines"
         }
 
+        if (includePendingReview) {
+            val pending = previousEndStates.filter { it.reviewStatus == ReviewStatus.PENDING_REVIEW }
+            if (pending.isNotEmpty()) {
+                val hints = pending.take(8).joinToString("\n") { "- ${it.category.name}|${it.subjectName}：${it.visualTag}" }
+                sections += "【待核实线索，仅供对照，原文未证实时不得作为既定事实】\n$hints"
+            }
+        }
         val revealedForeshadowings = openForeshadowings.filter {
             it.status == ForeshadowingStatus.OPEN && it.plantedEpisode < episodeNumber
         }
@@ -488,7 +495,7 @@ object ContinuityDeltaParser {
         return sections.joinToString("\n")
     }
 
-    /** 去除首尾多余标点，并按字符类型硬裁剪至 ≤15 汉字（或 ≤48 ASCII 字符）。 */
+    /** 去除首尾多余标点，并按字符类型裁剪至 ≤32 汉字（或 ≤48 ASCII 字符），尽量在标点边界截断。 */
     fun truncateVisualTag(raw: String): String {
         val cleaned = raw
             .replace(INNER_WHITESPACE_REGEX, " ")
@@ -497,7 +504,11 @@ object ContinuityDeltaParser {
         if (cleaned.isEmpty()) return ""
         val cjkCount = cleaned.count { it.code >= 0x2E80 }
         val limit = if (cjkCount == 0) MAX_VISUAL_TAG_ASCII_CHARS else MAX_VISUAL_TAG_CJK_CHARS
-        return if (cleaned.length <= limit) cleaned else cleaned.take(limit).trimEnd()
+        if (cleaned.length <= limit) return cleaned
+        val slice = cleaned.take(limit)
+        val boundary = slice.lastIndexOfAny(charArrayOf('，', '；', '、', ',', ' '))
+        val trimmed = if (boundary >= limit / 2) slice.substring(0, boundary) else slice
+        return trimmed.replace(TRAILING_EDGE_PUNCT_REGEX, "").trimEnd()
     }
 
     private fun alignSubject(
@@ -610,9 +621,16 @@ object ContinuityDeltaParser {
         ShotPriorityTier.entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
             ?: ShotPriorityTier.TRANSITION_SHOT
 
-    private fun parseDeltaOp(raw: String?): ContinuityDeltaOp =
-        ContinuityDeltaOp.entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
-            ?: ContinuityDeltaOp.SET
+    private fun parseDeltaOp(raw: String?): ContinuityDeltaOp? {
+        val normalized = raw?.trim()?.uppercase().orEmpty()
+        if (normalized.isEmpty()) return ContinuityDeltaOp.SET
+        return when (normalized) {
+            "SET", "ADD", "CREATE", "START", "APPLY" -> ContinuityDeltaOp.SET
+            "UPDATE", "MODIFY", "CHANGE", "PATCH", "EXTEND" -> ContinuityDeltaOp.UPDATE
+            "CLEAR", "REMOVE", "RESET", "DELETE", "UNSET", "RESTORE", "REDRESS", "DROP" -> ContinuityDeltaOp.CLEAR
+            else -> null
+        }
+    }
 
     private fun parseCategory(raw: String?): ContinuityV2Category? =
         ContinuityV2Category.entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }

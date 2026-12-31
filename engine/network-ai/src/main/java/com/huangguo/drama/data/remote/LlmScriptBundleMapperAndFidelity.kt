@@ -32,6 +32,7 @@ import com.huangguo.drama.domain.model.WebtoonEyeLine
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.CharacterNameMatcher
+import com.huangguo.drama.domain.model.withScriptDetails
 import com.huangguo.drama.domain.model.CharacterRoleTier
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -123,16 +124,17 @@ internal fun LlmScriptGenerator.mapBundleToDomain(
         val normalizedAliases = CharacterNameMatcher.normalizeAliases(trimmedName, item.aliases)
 
         val reusedId = existingNameIndex[key]
-            ?: existingCharacters.firstOrNull { normalizeAssetKeyForMatch(it.name) == key }?.id
-            ?: normalizedAliases.firstNotNullOfOrNull { existingNameIndex[normalizeAssetKeyForMatch(it)] }
-        val reused = reusedId?.let { existingById[it] }
+            ?: normalizedAliases.mapNotNull { existingNameIndex[normalizeAssetKeyForMatch(it)] }.distinct().singleOrNull()
+            ?: CharacterNameMatcher.resolveUniqueCharacterId(trimmedName, resolvedBundleCharacters)
+        val existingIdx = resolvedBundleCharacters.indexOfFirst { it.id == reusedId }
+        val reused = resolvedBundleCharacters.getOrNull(existingIdx) ?: reusedId?.let { existingById[it] }
         if (reused != null) {
-            if (resolvedBundleCharacters.none { it.id == reused.id }) {
-                resolvedBundleCharacters.add(reused)
-            }
+            val enriched = reused.withScriptDetails(reused.copy(
+                name = trimmedName, aliases = normalizedAliases, appearancePrompt = item.appearancePrompt,
+                wardrobePrompt = item.wardrobePrompt, roleTag = item.roleTag
+            ))
+            if (existingIdx < 0) resolvedBundleCharacters.add(enriched) else resolvedBundleCharacters[existingIdx] = enriched
         } else {
-            val alreadyInBundle = CharacterNameMatcher.resolveUniqueCharacterId(trimmedName, resolvedBundleCharacters)
-            if (alreadyInBundle != null) return@forEachIndexed
             val roleTag = item.roleTag.trim().ifBlank { if (idx == 0) "主角" else "配角" }
             val roleTier = CharacterRoleTier.fromRaw(
                 item.roleTier.ifBlank { roleTag },
@@ -359,8 +361,30 @@ internal fun LlmScriptGenerator.resolveShotCharacterIdsImpl(
             )
         )
     }
+    // Only bind narration characters performing visible action; strip memory/mention clauses (e.g. "想起林青芷").
+    val visibleNarration = extractVisibleNarrationClauses(narration)
+    if (visibleNarration.isNotBlank()) {
+        matched.addAll(
+            CharacterNameMatcher.matchCharacterIdsInText(
+                text = visibleNarration,
+                characters = characters,
+                minLength = 2,
+                ignoreCase = true
+            )
+        )
+    }
     return matched.toList()
 }
+
+private fun extractVisibleNarrationClauses(narration: String): String {
+    if (narration.isBlank()) return ""
+    return narration.split(Regex("""[，。！？；,\n]"""))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !NARRATION_MEMORY_MENTION_REGEX.containsMatchIn(it) }
+        .joinToString("，")
+}
+
+private val NARRATION_MEMORY_MENTION_REGEX = Regex("""(?:想起|想到|提及|提到|说起|听说|记得|怀念|念着|梦见|以为|猜测|回忆)""")
 
 private fun LlmScriptGenerator.resolveSceneId(
     sceneName: String,
@@ -840,7 +864,16 @@ internal suspend fun LlmScriptGenerator.repairMissingFidelityDialoguesImpl(
             logger.warning("repairMissingFidelityDialogues: LLM JSON output was truncated and repaired")
         }
         val payload = extracted.json
-        if (payload.isBlank() || extracted.wasTruncatedRepaired) return emptyList()
+        if (payload.isBlank()) {
+            return validated(buildDeterministicFidelityPatchesImpl(
+                episode = episode,
+                orderedShots = orderedShots,
+                missingDialogues = cleanMissing,
+                characters = characters,
+                scenes = scenes,
+                lockedShotIds = lockedShotIds
+            ))
+        }
 
         val parsedPatches = runCatching {
             if (payload.trimStart().startsWith("[")) {
@@ -850,15 +883,28 @@ internal suspend fun LlmScriptGenerator.repairMissingFidelityDialoguesImpl(
             }
         }.getOrNull().orEmpty()
 
-        validated(parsedPatches.filter {
-            (it.episodeId.isNullOrBlank() || it.episodeId == episode.id) && it.sourceStart != null
+        val validPatches = validated(parsedPatches.filter {
+            it.episodeId.isNullOrBlank() || it.episodeId == episode.id
         }.map {
             it.copy(
                 episodeId = it.episodeId?.trim()?.takeIf { ep -> ep.isNotEmpty() } ?: episode.id,
                 visualPrompt = "",
+                narration = "",
                 characterIds = emptyList()
             )
         })
+        if (validPatches.isNotEmpty() || !extracted.wasTruncatedRepaired) {
+            validPatches
+        } else {
+            validated(buildDeterministicFidelityPatchesImpl(
+                episode = episode,
+                orderedShots = orderedShots,
+                missingDialogues = cleanMissing,
+                characters = characters,
+                scenes = scenes,
+                lockedShotIds = lockedShotIds
+            ))
+        }
     } catch (ce: CancellationException) {
         throw ce
     } catch (be: BudgetExceededException) {
@@ -886,7 +932,7 @@ internal fun LlmScriptGenerator.sanitizeFidelityPatchesImpl(
         val resolvedEpisodeId = patch.episodeId?.trim()?.takeIf { it.isNotEmpty() } ?: episodeId
         val hasInvalidTarget = patch.targetShotId !in validShotIds || resolvedEpisodeId != episodeId
         val isLockedUpdate = action == "UPDATE_SHOT" && patch.targetShotId in lockedShotIds
-        if (hasInvalidTarget || isLockedUpdate || patch.narration.isNotBlank()) return@mapNotNull null
+        if (hasInvalidTarget || isLockedUpdate) return@mapNotNull null
         val sanitizedCharIds = patch.characterIds.filter { it in validCharIds }
         val line = patch.dialogue.trim()
         val candidate = if (patch.sourceStart != null) {
@@ -903,7 +949,7 @@ internal fun LlmScriptGenerator.sanitizeFidelityPatchesImpl(
             }
         } ?: return@mapNotNull null
         if (!used.add(candidate.start)) return@mapNotNull null
-        patch.copy(action = action, dialogue = "「${candidate.text}」", sourceStart = candidate.start,
+        patch.copy(action = action, dialogue = "「${candidate.text}」", narration = "", sourceStart = candidate.start,
             episodeId = episodeId, characterIds = listOfNotNull(candidate.speakerId?.takeIf { it in validCharIds }).ifEmpty { sanitizedCharIds })
     }.sortedBy { it.sourceStart }
 }

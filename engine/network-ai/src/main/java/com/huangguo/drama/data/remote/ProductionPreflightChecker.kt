@@ -47,7 +47,8 @@ data class PreflightAgentSlots(
     val director: PreflightProfile? = null,
     val vision: PreflightProfile? = null,
     val script: PreflightProfile? = null,
-    val image: PreflightProfile? = null
+    val image: PreflightProfile? = null,
+    val imageFallback: PreflightProfile? = null
 )
 
 enum class PreflightStatus {
@@ -116,6 +117,9 @@ class ProductionPreflightChecker(
                     add(checkSlot(AgentModelSlot.SCRIPT, slots.script, probeRemote))
                 }
                 add(checkSlot(AgentModelSlot.IMAGE, slots.image, probeRemote))
+                if (slots.imageFallback != null) {
+                    add(checkSlot(AgentModelSlot.IMAGE_FALLBACK, slots.imageFallback, probeRemote))
+                }
                 add(checkSlot(AgentModelSlot.VISION, slots.vision, probeRemote))
             }
         }.orEmpty()
@@ -474,13 +478,17 @@ class ProductionPreflightChecker(
                 baseUrl
             )
         }
+        val protocolOverride = config.providerKindId.takeIf { it.isNotBlank() }?.let {
+            runCatching { scriptChatProtocol(AgentProviderKind.valueOf(it)) }.getOrNull()
+        }
         return applyPublicCleartextWarningIfNeeded(
             probeModelsEndpoint(
                 stage = STAGE_LLM,
                 providerName = providerName,
                 baseUrl = baseUrl,
                 apiKey = apiKey,
-                keyHintTarget = "编剧大模型"
+                keyHintTarget = "编剧大模型",
+                protocolOverride = protocolOverride
             ),
             baseUrl
         )

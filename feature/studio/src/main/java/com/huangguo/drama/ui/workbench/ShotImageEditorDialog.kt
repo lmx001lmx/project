@@ -227,16 +227,7 @@ internal fun ShotImageEditorDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val hasUndressedLockNow = draft.wardrobeState.suppressesBaseWardrobe ||
                         draft.characterWardrobeStates.values.any { it.suppressesBaseWardrobe }
-                    val isNlCloudModelNow = preview.modelName.lowercase().let {
-                        it.contains("sunburst") || it.contains("gpt-image") || it.contains("agnes")
-                    }
-                    val isAgnesModelNow = preview.modelName.lowercase().contains("agnes")
-                    val routeBadgeText = when {
-                        hasUndressedLockNow && isAgnesModelNow -> "褪衣态 · 已直连无审核 Agnes（纯头照）"
-                        hasUndressedLockNow -> "褪衣态 · 主力模型遇拒自动回退 Agnes（纯头照）"
-                        isNlCloudModelNow -> "主力路由 · 云端自然语言净化已开启"
-                        else -> "常规路由"
-                    }
+                    val routeBadgeText = "已设置角色着装约束。此处仅显示预览模型，实际路由以生成记录为准。"
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -246,12 +237,8 @@ internal fun ShotImageEditorDialog(
                             color = HuangguoColors.TextSecondary, fontSize = 12.sp,
                             modifier = Modifier.weight(1f, fill = false))
                         Text(
-                            text = when {
-                                isAgnesModelNow -> "Agnes直连"
-                                hasUndressedLockNow -> "遇拒回退"
-                                else -> "主力模型"
-                            },
-                            color = if (isAgnesModelNow || hasUndressedLockNow) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
+                            text = "预览模型",
+                            color = if (hasUndressedLockNow) HuangguoColors.MangoGold else HuangguoColors.TextMuted,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
@@ -705,9 +692,6 @@ internal fun ShotImageEditorDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("防崩", color = HuangguoColors.TextMuted, fontSize = 11.sp)
-                            if (preview.modelName.lowercase().let { it.contains("sunburst") || it.contains("gpt-image") || it.contains("agnes") }) {
-                                Text("(云端自动净化)", color = HuangguoColors.TextMuted, fontSize = 10.sp)
-                            }
                             ToptoonNegativePreset.entries.forEach { negPreset ->
                                 ChipButton(negPreset.shortBadge, draft.negativePreset == negPreset, enabled) {
                                     draft = draft.copy(negativePreset = negPreset)

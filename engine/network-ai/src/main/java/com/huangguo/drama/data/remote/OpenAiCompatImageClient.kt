@@ -91,7 +91,8 @@ internal fun openAiImagesEndpoint(normalizedBase: String, leaf: String): String 
 /** JSON, edits and mask edits use the same bounded reader, retry budget and validation. */
 internal suspend fun ImageGenerationService.submitImage(
     config: ImageModelConfig, leaf: String, body: RequestBody, outputFile: File,
-    budget: PaidRetryBudget, referenceCount: Int, submittedSeed: Long?, nativeMask: Boolean = false
+    budget: PaidRetryBudget, referenceCount: Int, submittedSeed: Long?, nativeMask: Boolean = false,
+    reportedSize: String = config.size
 ): GeneratedKeyframeResult = withContext(Dispatchers.IO) {
     val base = support.normalizeBaseUrl(config.baseUrl.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultBaseUrl })
     val request = support.sameOriginRequestBuilder(openAiImagesEndpoint(base, leaf))
@@ -102,7 +103,7 @@ internal suspend fun ImageGenerationService.submitImage(
     try {
         val reader = ImageResponseReader(staged)
         coroutineContext[ModelSubmission]?.imageRequest = com.huangguo.drama.domain.model.ImageRequestInfo(
-            config.size, referenceCount, submittedSeed, leaf, nativeMask
+            reportedSize, referenceCount, submittedSeed, leaf, nativeMask
         )
         val resp = postImageSubmissionWithRetry(config, support, circuitBreaker, budget, DASH_POLL_INTERVAL_MS) {
             support.executeCancellable(request, timeoutSec = config.timeoutSec) { response ->
@@ -115,10 +116,7 @@ internal suspend fun ImageGenerationService.submitImage(
         }
         if (!resp.isSuccessful) {
             val reason = support.extractErrorMessage(resp)
-            // Only a confirmed missing endpoint can switch protocols. Direct upload would use edits again.
-            val unsupported = resp.code == 405 || (resp.code == 404 && missingEditEndpoint.containsMatchIn(resp.body))
-            if (nativeMask && !config.usesLocalAssetUpload() && unsupported &&
-                !isImageModerationRefusal(resp.body) && budget.tryConsume()) {
+            if (shouldFallbackMissingNativeMask(resp, config, nativeMask, budget)) {
                 coroutineContext[ModelSubmission]?.prepareRetry()
                 throw MaskEditUnsupportedException(reason)
             }
@@ -133,6 +131,18 @@ internal suspend fun ImageGenerationService.submitImage(
     } finally {
         staged.delete()
     }
+}
+
+// Only a confirmed missing endpoint can switch protocols. Direct upload would use edits again.
+private fun shouldFallbackMissingNativeMask(
+    resp: HttpCallResult,
+    config: ImageModelConfig,
+    nativeMask: Boolean,
+    budget: PaidRetryBudget
+): Boolean {
+    if (!nativeMask || config.usesLocalAssetUpload() || isImageModerationRefusal(resp.body)) return false
+    val unsupported = resp.code == 405 || (resp.code == 404 && missingEditEndpoint.containsMatchIn(resp.body))
+    return unsupported && budget.tryConsumeProtocolFallback()
 }
 
 internal suspend fun ImageGenerationService.generateViaOpenAiCompatEdit(
@@ -166,7 +176,14 @@ private suspend fun ImageGenerationService.uploadImageEdit(
 ): GeneratedKeyframeResult = withContext(Dispatchers.IO) {
     val isNlModel = isNaturalLanguageCloudModel(config.modelName, config.modelFamily)
     val trimmedPaths = paths.map(String::trim)
-    val effectivePaths = if (isNlModel) trimmedPaths.filter(String::isNotEmpty).distinct() else paths
+    val dedupedPaths = if (isNlModel) trimmedPaths.filter(String::isNotEmpty).distinct() else paths
+    val maxRefCap = config.effectiveReferenceLimit()
+    val shouldCapNaturalLanguageRefs = mask == null && isNlModel && maxRefCap > 0 && dedupedPaths.size > maxRefCap
+    val effectivePaths = if (shouldCapNaturalLanguageRefs) {
+        dedupedPaths.take(maxRefCap)
+    } else {
+        dedupedPaths
+    }
     val effectivePrompt = if (isNlModel && effectivePaths != trimmedPaths) {
         remapReferenceIndicesInPrompt(prompt, trimmedPaths, effectivePaths)
     } else {
@@ -176,6 +193,11 @@ private suspend fun ImageGenerationService.uploadImageEdit(
     try {
         val isAgnes25 = config.isAgnes25Flash()
         val effectiveSizeStr = config.size.ifBlank { DEFAULT_IMAGE_SIZE }
+        val reportedSize = if (config.supportsAgnesRatioParam()) {
+            "${resolveAgnesSizeTier(effectiveSizeStr)}@${resolveAgnesRatioParam(aspectRatio, effectiveSizeStr)}"
+        } else {
+            effectiveSizeStr
+        }
         val form = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("model", config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel })
             .addFormDataPart("prompt", effectivePrompt)
@@ -222,7 +244,7 @@ private suspend fun ImageGenerationService.uploadImageEdit(
         }
         if (mask != null) form.addFormDataPart("mask", "mask.png", mask.asRequestBody("image/png".toMediaType()))
         submitImage(config, "edits", form.build(), outputFile, budget, effectivePaths.size,
-            seed.takeUnless { omitSeed }, nativeMask = mask != null)
+            seed.takeUnless { omitSeed }, nativeMask = mask != null, reportedSize = reportedSize)
     } finally {
         downloads.forEach { it.delete() }
     }
@@ -252,6 +274,11 @@ internal suspend fun ImageGenerationService.generateViaOpenAiCompat(
     require(refs.all(::isValidHttpUrl)) { "参考图尚未上传，请检查图床或启用直传；未改为纯文生图" }
     val isAgnes25 = config.isAgnes25Flash()
     val effectiveSizeStr = config.size.ifBlank { DEFAULT_IMAGE_SIZE }
+    val reportedSize = if (config.supportsAgnesRatioParam()) {
+        "${resolveAgnesSizeTier(effectiveSizeStr)}@${resolveAgnesRatioParam(aspectRatio, effectiveSizeStr)}"
+    } else {
+        effectiveSizeStr
+    }
     val json = buildJsonObject {
         put("model", config.modelName.ifBlank { ImageProviderType.OPENAI_COMPAT.defaultModel })
         put("prompt", effectivePrompt)
@@ -284,6 +311,25 @@ internal suspend fun ImageGenerationService.generateViaOpenAiCompat(
         }
     }.toString()
     val omitSeedTelemetry = config.usesLocalAssetUpload() || config.gptImageGeneration() != null || isAgnes25
-    return submitImage(config, "generations", json.toRequestBody("application/json; charset=utf-8".toMediaType()),
-        outputFile, budget, refs.size, seed.takeUnless { omitSeedTelemetry })
+    return try {
+        submitImage(config, "generations", json.toRequestBody("application/json; charset=utf-8".toMediaType()),
+            outputFile, budget, refs.size, seed.takeUnless { omitSeedTelemetry }, reportedSize = reportedSize)
+    } catch (error: AdapterException) {
+        val canUseMultipartEdit = refs.isNotEmpty() && config.gptImageGeneration() != null &&
+            error.httpCode in setOf(400, 404, 405, 415, 422) &&
+            !isImageModerationRefusal(error.rawBody) && !isImageModerationRefusal(error.message.orEmpty()) &&
+            (error.httpCode in setOf(404, 405, 415) ||
+                generationImageUnsupportedRegex.containsMatchIn(error.message.orEmpty())) &&
+            budget.tryConsumeProtocolFallback()
+        if (!canUseMultipartEdit) throw error
+        coroutineContext[ModelSubmission]?.prepareRetry()
+        uploadImageEdit(config, effectivePrompt, outputFile, refs, budget, aspectRatio = aspectRatio)
+    }
 }
+
+private val generationImageUnsupportedRegex = Regex(
+    """(?:unknown|unsupported|unexpected|unrecognized|extra_forbidden|invalid)\s+(?:parameter|field|argument|property|key)[^\n]{0,40}['"]?(?:image|images|image_urls)['"]?""" +
+        """|['"](?:image|image_urls)['"][^\n]{0,60}(?:unknown|unsupported|not\s+support\w*|not\s+allowed|not\s+permitted|extra_forbidden|only\s+supported|/images/edits|multipart)""" +
+        """|(?:parameter|field|argument)\s+['"]?(?:image|image_urls)['"]?\s+(?:is\s+)?(?:not\s+support\w*|not\s+allowed|unsupported)""",
+    RegexOption.IGNORE_CASE
+)

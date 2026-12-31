@@ -91,7 +91,7 @@ data class ContinuityDeltaEvent(
     val subjectId: String,            // CharacterAsset.id / SceneAsset.id / "GLOBAL"
     val subjectName: String,
     val slotSuffix: String = "",      // 道具名 / 伤势部位 / 称呼对象ID；单槽位类别置空 ""
-    val visualTag: String = "",       // ≤15字面向生图的规范视觉短语（或称呼文本）
+    val visualTag: String = "",       // ≤32字面向生图的规范视觉短语（或称呼文本）
     val numericTier: Int? = null,     // DAMAGE_TIER / ARENA_DESTRUCTION 的单调递增值
     val variantId: String? = null,    // 强绑定 CharacterVisualVariant.id
     val scope: PersistenceScope = PersistenceScope.SCENE,

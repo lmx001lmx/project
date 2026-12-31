@@ -18,6 +18,24 @@ import org.junit.Test
 
 class SceneStateTrackingTest {
 
+    @Test fun incompleteObservationPreservesUnreportedPlanningFields() {
+        val plan = CharacterSceneState("林", currentOutfit = "风衣", mood = "紧张", emotionIntensity = 4, pose = "站立",
+            screenSlot = "LEFT", dishevelment = CharacterSceneState.DISHEVELMENT_MESSY)
+        val observation = CharacterSceneState("林", dishevelment = "", pose = "坐下", expressionCue = "皱眉")
+        val source = ComicPanel(id = "a", panelIndex = 0, sceneName = "车站", characterNames = listOf("林"),
+            visualPrompt = "候车", plannedStates = listOf(plan), observedStates = listOf(observation))
+        val next = source.copy(id = "b", panelIndex = 1, plannedStates = emptyList(), observedStates = emptyList())
+        val result = SceneStateTracker.propagateChapterStates(listOf(source, next))
+        assertEquals(plan.copy(pose = "坐下", expressionCue = "皱眉"), result.last().plannedStates.single())
+        assertEquals(plan, result.first().plannedStates.single())
+        val measured = observation.copy(currentOutfit = "雨衣", emotionIntensity = 1, emotionIntensityReported = true)
+        val updated = SceneStateTracker.propagateChapterStates(listOf(source.copy(observedStates = listOf(measured)), next))
+            .last().plannedStates.single()
+        assertEquals(1, updated.emotionIntensity)
+        assertEquals("雨衣", updated.currentOutfit)
+        assertEquals(CharacterSceneState.SOURCE_OBSERVED, updated.wardrobeSource)
+    }
+
     @Test
     fun propagateChapterStates_inheritsAndLocksUndressedStateAndResetsOnSceneChange() {
         val panels = listOf(
@@ -172,4 +190,40 @@ class SceneStateTrackingTest {
         assertFalse(prompt.contains(WebtoonMicroExpression.RESTRAINED_BLUSH.promptDirective))
         assertFalse(prompt.contains(WardrobeDishevelment.FULLY_UNDRESSED_DRAPED.promptDirective))
     }
+
+    @Test
+    fun sparseObservationIntensitySurvivesAcrossChainedPanelsAlongsideSlotAndPose() {
+        val plan = CharacterSceneState(
+            "林", currentOutfit = "风衣", mood = "平静", emotionIntensity = 2,
+            pose = "站立", screenSlot = "LEFT", facing = "RIGHT"
+        )
+        val panels = listOf(
+            ComicPanel(
+                id = "a", panelIndex = 0, sceneName = "车站", characterNames = listOf("林"),
+                visualPrompt = "候车", plannedStates = listOf(plan),
+                observedStates = listOf(
+                    CharacterSceneState("林", mood = "平静", emotionIntensity = 1, emotionIntensityReported = true)
+                )
+            ),
+            ComicPanel(
+                id = "b", panelIndex = 1, sceneName = "车站", characterNames = listOf("林"),
+                visualPrompt = "转身",
+                observedStates = listOf(
+                    CharacterSceneState("林", pose = "坐下") // intensity omitted: default 1, reported=false
+                )
+            ),
+            ComicPanel(
+                id = "c", panelIndex = 2, sceneName = "车站", characterNames = listOf("林"),
+                visualPrompt = "起身"
+            )
+        )
+        val result = SceneStateTracker.propagateChapterStates(panels)
+        val cState = result[2].plannedStates.single()
+        assertEquals(1, cState.emotionIntensity)
+        assertTrue(cState.emotionIntensityReported)
+        assertEquals("坐下", cState.pose)
+        assertEquals("LEFT", cState.screenSlot)
+        assertEquals("RIGHT", cState.facing)
+    }
+
 }

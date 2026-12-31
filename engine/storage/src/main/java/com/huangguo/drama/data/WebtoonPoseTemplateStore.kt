@@ -270,6 +270,11 @@ suspend fun DramaRepository.saveShotAsWebtoonPoseTemplate(
             if (settings.twoShotStaging != TwoShotStaging.NONE) settings.twoShotStaging.label else "通用构图"
         }
 
+        val derivedPoseZh = buildList {
+            if (settings.twoShotStaging != TwoShotStaging.NONE) add(settings.twoShotStaging.label)
+            if (settings.cameraAngle != ShotCameraAngle.EYE_LEVEL) add(settings.cameraAngle.label)
+            if (settings.panelRhythm != WebtoonPanelRhythm.STANDARD) add(settings.panelRhythm.label)
+        }.joinToString("，").ifBlank { cleanName }
         val entry = WebtoonPoseTemplate(
             id = templateId,
             name = cleanName,
@@ -280,7 +285,8 @@ suspend fun DramaRepository.saveShotAsWebtoonPoseTemplate(
             twoShotStaging = settings.twoShotStaging,
             createdAt = System.currentTimeMillis(),
             projectId = shot.projectId,
-            preferredPreprocessor = preferredPreprocessor
+            preferredPreprocessor = preferredPreprocessor,
+            posePromptZh = derivedPoseZh
         )
         val manifest = poseTemplateManifestFile(shot.projectId)
         var committed = false

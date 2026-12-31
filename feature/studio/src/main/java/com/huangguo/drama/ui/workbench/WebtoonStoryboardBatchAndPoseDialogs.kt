@@ -49,7 +49,9 @@ import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.data.WebtoonLightingPreset
 import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.data.WebtoonPoseTemplate
+import com.huangguo.drama.data.local.ShotImageModel
 import com.huangguo.drama.data.selectShotImageProfile
+import com.huangguo.drama.domain.model.ImageModelCapabilityRegistry
 import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ShotStatus
@@ -71,7 +73,7 @@ internal enum class StoryboardReviewQuickFilter(val label: String) {
     CHAINED_I2I("链式图生图"),
     CLOSEUP_EMOTION("特写/情绪格"),
     MODEL_SUNBURST("Sunburst 模型"),
-    MODEL_FLASH("Flash 模型")
+    MODEL_FLASH("Agnes 模型")
 }
 
 internal const val MODEL_BATCH_SUNBURST_ID = "gpt-image-2.6-sunburst"
@@ -96,13 +98,13 @@ internal fun filterShotsForReview(
     sceneFilterId: String?,
     directions: Map<String, ShotImageSettings>,
     modelFilter: String? = null,
-    failureReasonFilter: String? = null
+    failureReasonFilter: String? = null,
+    profiles: Map<String, ShotImageModel> = emptyMap()
 ): List<StoryboardShot> {
     var byScene = if (sceneFilterId.isNullOrBlank()) shots else shots.filter { it.sceneId == sceneFilterId }
     if (!modelFilter.isNullOrBlank()) {
         byScene = byScene.filter { shot ->
-            val modelText = shotModelSearchText(shot, directions[shot.id])
-            matchesStoryboardModelFilter(modelText, modelFilter)
+            matchesStoryboardModelFilter(shot, directions[shot.id], profiles, modelFilter)
         }
     }
     if (!failureReasonFilter.isNullOrBlank()) {
@@ -132,26 +134,41 @@ internal fun filterShotsForReview(
                 rhythm == WebtoonPanelRhythm.LONG_EMOTION || rhythm == WebtoonPanelRhythm.FULL_BLEED_HERO
         }
         StoryboardReviewQuickFilter.MODEL_SUNBURST -> byScene.filter {
-            matchesStoryboardModelFilter(shotModelSearchText(it, directions[it.id]), "sunburst")
+            matchesStoryboardModelFilter(it, directions[it.id], profiles, "sunburst")
         }
         StoryboardReviewQuickFilter.MODEL_FLASH -> byScene.filter {
-            matchesStoryboardModelFilter(shotModelSearchText(it, directions[it.id]), "flash")
+            matchesStoryboardModelFilter(it, directions[it.id], profiles, "flash")
         }
     }
 }
 
-private fun shotModelSearchText(shot: StoryboardShot, settings: ShotImageSettings?): String {
-    return "${shot.modelName} ${settings?.profileId.orEmpty()}".trim().lowercase()
+private fun matchesStoryboardModelFilter(
+    shot: StoryboardShot, settings: ShotImageSettings?, profiles: Map<String, ShotImageModel>, modelFilter: String
+): Boolean {
+    val id = settings?.profileId.orEmpty()
+    val profile = profiles[id]
+    val target = modelFilter.trim().lowercase()
+    val actual = shot.modelName.takeIf { shot.keyframeLocalPath.isNotBlank() }.orEmpty()
+    val override = profile?.model ?: id
+    return when (target) {
+        "sunburst" -> listOf(actual, override).any {
+            it.contains("sunburst", ignoreCase = true) || it.contains("gpt-image", ignoreCase = true)
+        }
+        "flash", "agnes" -> ImageModelCapabilityRegistry.isAgnesImage(actual) ||
+            (profile?.isAgnes ?: ImageModelCapabilityRegistry.isAgnesImage(id))
+        else -> listOf(actual, id, override).any { it.contains(target, ignoreCase = true) }
+    }
 }
 
-private fun matchesStoryboardModelFilter(modelText: String, modelFilter: String): Boolean {
-    val target = modelFilter.trim().lowercase()
-    if (target.isEmpty()) return true
-    return when (target) {
-        "sunburst" -> modelText.contains("sunburst") || modelText.contains("gpt-image")
-        "flash" -> modelText.contains("flash") || modelText.contains("agnes")
-        else -> modelText.split(' ', '\t', '\n').any { it == target } || modelText.contains(target)
-    }
+internal fun batchImageProfileId(models: List<ShotImageModel>, input: String): String {
+    val value = input.trim()
+    if (value.isEmpty()) return ""
+    val matches = models.filter { it.id == value }
+        .ifEmpty { models.filter { it.name.trim() == value } }
+        .ifEmpty { models.filter { it.model.trim().equals(value, ignoreCase = true) } }
+    require(matches.isNotEmpty()) { "未找到绘图档案「$value」，请在模型中心检查配置" }
+    require(matches.size == 1) { "存在多个同名绘图档案，请选择具体档案或输入档案 ID" }
+    return matches.single().id
 }
 
 /**
@@ -172,7 +189,8 @@ internal fun StoryboardReviewFilterBar(
     activeModelFilter: String? = null,
     onSelectModelFilter: ((String?) -> Unit)? = null,
     activeFailureReasonFilter: String? = null,
-    onSelectFailureReasonFilter: ((String?) -> Unit)? = null
+    onSelectFailureReasonFilter: ((String?) -> Unit)? = null,
+    profiles: Map<String, ShotImageModel> = emptyMap()
 ) {
     val unrenderedCount = remember(shots) { shots.count { it.keyframeLocalPath.isBlank() } }
     val failedCount = remember(shots) { shots.count { it.status == ShotStatus.FAILED } }
@@ -190,11 +208,11 @@ internal fun StoryboardReviewFilterBar(
                 r == WebtoonPanelRhythm.LONG_EMOTION || r == WebtoonPanelRhythm.FULL_BLEED_HERO
         }
     }
-    val sunburstCount = remember(shots, directions) {
-        shots.count { matchesStoryboardModelFilter(shotModelSearchText(it, directions[it.id]), "sunburst") }
+    val sunburstCount = remember(shots, directions, profiles) {
+        shots.count { matchesStoryboardModelFilter(it, directions[it.id], profiles, "sunburst") }
     }
-    val flashCount = remember(shots, directions) {
-        shots.count { matchesStoryboardModelFilter(shotModelSearchText(it, directions[it.id]), "flash") }
+    val flashCount = remember(shots, directions, profiles) {
+        shots.count { matchesStoryboardModelFilter(it, directions[it.id], profiles, "flash") }
     }
     val episodeSceneIds = remember(shots) {
         shots.map { it.sceneId }.filter { it.isNotBlank() }.distinct()
@@ -254,7 +272,7 @@ internal fun StoryboardReviewFilterBar(
             }
             if (flashCount > 0 || activeQuickFilter == StoryboardReviewQuickFilter.MODEL_FLASH) {
                 ChipButton(
-                    label = "Flash($flashCount)",
+                    label = "Agnes($flashCount)",
                     selected = activeQuickFilter == StoryboardReviewQuickFilter.MODEL_FLASH
                 ) { onSelectQuickFilter(StoryboardReviewQuickFilter.MODEL_FLASH) }
             }
@@ -287,7 +305,7 @@ internal fun StoryboardReviewFilterBar(
                 listOf(
                     null to "全部模型",
                     "sunburst" to "Sunburst",
-                    "flash" to "Flash"
+                    "flash" to "Agnes"
                 ).forEach { (id, label) ->
                     val selected = if (modelCallback != null) activeModelFilter == id else when (id) {
                         "sunburst" -> activeQuickFilter == StoryboardReviewQuickFilter.MODEL_SUNBURST
@@ -427,7 +445,7 @@ internal fun BatchSceneDirectorDialog(
     var customModelOverride by remember { mutableStateOf("") }
     var modelApplyMessage by remember { mutableStateOf<String?>(null) }
     var modelApplying by remember { mutableStateOf(false) }
-    var availableModels by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
+    var availableModels by remember { mutableStateOf<List<ShotImageModel>>(emptyList()) }
     var enableChainI2I by remember { mutableStateOf(false) }
     var applyWardrobeStepUp by remember { mutableStateOf(true) }
     var includeUndressing by remember { mutableStateOf(false) }
@@ -437,7 +455,7 @@ internal fun BatchSceneDirectorDialog(
         val repo = (context.applicationContext as? com.huangguo.drama.HuangguoApp)?.getRepositoryOrNull() ?: return@LaunchedEffect
         availableModels = runCatching {
             withContext(Dispatchers.IO) { repo.configStore.shotImageModels.first() }
-        }.getOrDefault(emptyList()).map { Triple(it.id, it.model, it.name) }
+        }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
     }
 
     fun effectiveModelOverrideValue(): String? = when (modelOverrideChoice) {
@@ -451,45 +469,26 @@ internal fun BatchSceneDirectorDialog(
     // 再调用公开 selectShotImageProfile 落盘 settings.profileId，真正改变出图路由与计费。
     suspend fun applyBatchModelOverrideToShots(targetIds: List<String>, overrideModel: String): Result<String> {
         val trimmedOverride = overrideModel.trim()
-        if (trimmedOverride.isEmpty()) {
-            // 空串代表恢复「跟随默认」：通过 selectShotImageProfile(shot, "") 写入空 profileId。
-            val repo = (context.applicationContext as? com.huangguo.drama.HuangguoApp)?.getRepositoryOrNull()
-                ?: return Result.failure(IllegalStateException("模型服务未就绪"))
-            return withContext(Dispatchers.IO) {
-                var okCount = 0
-                val targetMap = ordered.associateBy { it.id }
-                for (id in targetIds.distinct()) {
-                    val shot = targetMap[id] ?: continue
-                    if (repo.selectShotImageProfile(shot, "").isSuccess) okCount++
-                }
-                Result.success("已恢复 $okCount 镜为跟随全局默认模型")
-            }
-        }
         val repo = (context.applicationContext as? com.huangguo.drama.HuangguoApp)?.getRepositoryOrNull()
             ?: return Result.failure(IllegalStateException("模型服务未就绪，无法批量切换模型"))
         return withContext(Dispatchers.IO) {
             try {
                 val ids = targetIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                 require(ids.isNotEmpty()) { "没有可批量设置模型的分镜" }
-                val models = availableModels.ifEmpty {
-                    runCatching { repo.configStore.shotImageModels.first() }.getOrDefault(emptyList())
-                        .map { Triple(it.id, it.model, it.name) }
+                val matchedProfileId = if (trimmedOverride.isEmpty()) "" else {
+                    val current = repo.configStore.shotImageModels.first()
+                    batchImageProfileId(current, trimmedOverride)
                 }
-                val matchedProfileId = models.firstOrNull { it.first == trimmedOverride }?.first
-                    ?: models.firstOrNull { it.second.equals(trimmedOverride, ignoreCase = true) }?.first
-                    ?: models.firstOrNull { it.third.trim() == trimmedOverride }?.first
-                    ?: runCatching {
-                        val base = repo.configStore.getImageConfig()
-                        val resolved = repo.resolveImageConfigForPanelOverride(trimmedOverride, base)
-                        models.firstOrNull { it.second.equals(resolved.modelName, ignoreCase = true) }?.first
-                    }.getOrNull()
-                    ?: trimmedOverride
-
+                val label = trimmedOverride.ifEmpty { "跟随全局默认" }
                 var successCount = 0
                 val failures = mutableListOf<String>()
                 val targetShotsById = ordered.associateBy { it.id }
                 for (id in ids) {
-                    val shot = targetShotsById[id] ?: continue
+                    val shot = targetShotsById[id]
+                    if (shot == null) {
+                        failures.add("分镜已移除")
+                        continue
+                    }
                     val result = repo.selectShotImageProfile(shot, matchedProfileId)
                     if (result.isSuccess) {
                         successCount++
@@ -497,13 +496,10 @@ internal fun BatchSceneDirectorDialog(
                         failures.add("#${shot.shotIndex}(${result.exceptionOrNull()?.message?.take(24).orEmpty()})")
                     }
                 }
-                if (successCount == 0 && failures.isNotEmpty()) {
-                    error("模型「$trimmedOverride」未能写入：${failures.take(2).joinToString("；")}。请确认模型中心已添加对应 IMAGE 模型。")
+                check(failures.isEmpty()) {
+                    "模型「$label」已写入 $successCount 镜，失败 ${failures.size} 镜：${failures.take(2).joinToString("；")}"
                 }
-                Result.success(buildString {
-                    append("已为 $successCount 镜批量指定模型「$trimmedOverride」")
-                    if (failures.isNotEmpty()) append("，跳过 ${failures.size} 镜（${failures.first()}）")
-                })
+                Result.success("已为 $successCount 镜批量指定模型「$label」")
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Exception) {
@@ -714,20 +710,17 @@ internal fun BatchSceneDirectorDialog(
                         modelOverrideChoice = MODEL_BATCH_SUNBURST_ID
                         modelApplyMessage = null
                     }
-                    ChipButton(label = "Flash", selected = modelOverrideChoice == MODEL_BATCH_FLASH_ID, enabled = !modelApplying) {
+                    ChipButton(label = "Agnes", selected = modelOverrideChoice == MODEL_BATCH_FLASH_ID, enabled = !modelApplying) {
                         modelOverrideChoice = MODEL_BATCH_FLASH_ID
                         modelApplyMessage = null
                     }
-                    availableModels.filter { m ->
-                        !m.second.contains("gpt-image-2.6-sunburst", ignoreCase = true) &&
-                            !m.second.contains("agnes-image-2.5-flash", ignoreCase = true)
-                    }.take(6).forEach { m ->
+                    availableModels.forEach { model ->
                         ChipButton(
-                            label = m.third.take(12),
-                            selected = modelOverrideChoice == m.first,
+                            label = "${model.name.take(18)} · ${model.id.takeLast(6)}",
+                            selected = modelOverrideChoice == model.id,
                             enabled = !modelApplying
                         ) {
-                            modelOverrideChoice = m.first
+                            modelOverrideChoice = model.id
                             modelApplyMessage = null
                         }
                     }

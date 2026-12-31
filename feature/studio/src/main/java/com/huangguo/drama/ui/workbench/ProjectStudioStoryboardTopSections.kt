@@ -74,6 +74,8 @@ internal fun LazyListScope.storyboardEpisodeToolsSection(
                 "ALL" to "全部",
                 "PENDING" to "待出片",
                 "FAILED" to "失败",
+                "BOOK_FAILED" to "全书失败",
+                "BOOK_AGNES" to "全书 Agnes",
                 "LOCKED" to "已锁定",
                 "NEEDS_REVIEW" to "仅看待返修 (${unresolvedReviewShotIds.size})"
             ).forEach { (filterKey, filterLabel) ->

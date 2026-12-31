@@ -69,6 +69,39 @@ class ComicQueueApprovalTest {
     }
 
     @Test
+    fun fallbackApprovalIsRequiredAndRejectedChangesDoNotAdvanceTheCheckpoint() {
+        val dir = Files.createTempDirectory("comic_fallback_approval").toFile()
+        try {
+            val file = ComicBatchCoordinator.prepareManifestAt(File(dir, "job.json"),
+                ComicBatchJobMetadata(projectId = "book", chapters = listOf(ComicBatchChapterInput(1, "夜雨", "长街"))))
+            var meta = checkNotNull(ComicBatchCoordinator.readJobPayload(file))
+            val name = BackgroundJobSpec(BatchGenerationWorker.MODE_BATCH_COMIC, projectId = meta.projectId,
+                batchId = meta.batchId).workName
+            val store = WorkerCheckpointStore(File(dir, "checkpoints"), workerId = "fallback")
+            val fallback = ImageModelConfig(modelName = "backup")
+            val approval = comicRouteDigest(fallback, null, null)
+            fun admit(queued: String, live: ImageModelConfig) {
+                meta = store.admitComicWork(file, meta, name, -1L, cap = 0.0, recorded = 3.0,
+                    queuedRoutes = queued, liveRoutes = comicRouteDigest(live, null, null),
+                    legacyRoutes = legacyComicRouteDigest(live, 1.0, null, null), preferFallbackModel = true).first
+            }
+            val other = fallback.copy(modelName = "replacement")
+            assertThrows(IllegalStateException::class.java) { admit("", fallback) }
+            assertThrows(IllegalStateException::class.java) { admit(approval, other) }
+            assertNull(store.load(name))
+            admit(approval, fallback)
+            val saved = checkNotNull(store.load(name))
+            assertTrue(saved.preferFallbackModel)
+            assertEquals(approval, saved.toJobSpec().comicRouteDigest)
+            assertEquals(3.0, saved.accumulatedCostCny, 0.0)
+            assertThrows(IllegalStateException::class.java) { admit(comicRouteDigest(other, null, null), other) }
+            assertEquals(saved, store.load(name))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun onlyTheMigratedRequestCanRetryWithStalePriceTags() {
         val dir = Files.createTempDirectory("comic_route_migration").toFile()
         try {

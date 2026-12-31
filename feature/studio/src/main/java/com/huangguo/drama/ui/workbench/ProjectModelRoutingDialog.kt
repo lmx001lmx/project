@@ -51,6 +51,7 @@ const val ROUTING_CANCEL_BUTTON_TAG = "project_routing_cancel_button"
 const val ROUTING_FOLLOW_GLOBAL_LABEL = "跟随全局默认"
 
 private val DEFAULT_LLM_MODEL_PRESETS = listOf(
+    "gemini-4-neon",
     "deepseek-chat",
     "deepseek-reasoner",
     "gpt-4o-mini",
@@ -203,7 +204,10 @@ fun ProjectModelRoutingDialog(
     val providerAvailable = imageProviderId.isBlank() || imageProviderId == ImageProviderType.LOCAL_KEYFRAME.id ||
         imageProviderId == configuredImageProviderId
     val imageModelPresets = listOfNotNull(globalDefaultImageModel.trim().ifEmpty { null },
-        ImageProviderType.entries.firstOrNull { it.id == configuredImageProviderId }?.defaultModel).distinct()
+        ImageProviderType.entries.firstOrNull { it.id == configuredImageProviderId }?.defaultModel,
+        "gpt-image-2.6-sunburst".takeIf { configuredImageProviderId == ImageProviderType.OPENAI_COMPAT.id },
+        "agnes-image-2.5-flash".takeIf { configuredImageProviderId == ImageProviderType.OPENAI_COMPAT.id }
+    ).distinct()
     val llmModelPresets = remember(globalDefaultLlmModel) {
         buildList {
             globalDefaultLlmModel.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
@@ -351,7 +355,7 @@ fun ProjectModelRoutingDialog(
                         Text("项目指定的生图服务不可用，请重新选择或前往模型中心配置。", color = HuangguoColors.ErrorInk)
                     }
                     onOpenModelCenter?.let { openModels ->
-                        TextButton(onClick = openModels) { Text("配置导演、编剧、绘图和视觉模型") }
+                        TextButton(onClick = openModels) { Text("配置导演、编剧、绘图、兜底绘图和视觉模型") }
                     }
                     if (imageProviderId != ImageProviderType.LOCAL_KEYFRAME.id) {
                         RoutingSectionHeader(

@@ -306,6 +306,7 @@ class ComicBookStore(
                 panel.copy(qualityStatus = candidate.qualityStatus, qualityScore = candidate.qualityScore,
                     failureReason = candidate.failureReason, errorMessage = candidate.errorMessage,
                     repairPrompt = candidate.repairPrompt.ifBlank { panel.repairPrompt },
+                    observedStates = candidate.observedStates,
                     originalScore = candidate.originalScore, recheckResult = candidate.recheckResult).syncSelectedCandidateReview()
             } else if (candidate.status == ComicPanelStatus.READY) {
                 val history = panel.historyImagePaths.toMutableList()
@@ -317,9 +318,8 @@ class ComicBookStore(
                     historyImagePaths = history.distinct(),
                     historyStyles = panel.stylesForHistory(history.distinct()) { candidate.drawnStyle })
             } else if (panel.hasReadableImage()) {
-                // A failed redraw must not replace an accepted image, prompt, seed or quality score.
-                panel.copy(failureReason = candidate.failureReason, repairPrompt = candidate.repairPrompt,
-                    originalScore = candidate.originalScore, recheckResult = candidate.recheckResult)
+                // Diagnostics describe the attempted redraw. The review belongs to the retained artwork.
+                panel.copy(failureReason = candidate.failureReason, repairPrompt = candidate.repairPrompt)
             } else {
                 val staging = stagingDir(task).canonicalFile
                 val history = panel.historyImagePaths.toMutableList()
@@ -336,6 +336,8 @@ class ComicBookStore(
                         File(path).canonicalFile.parentFile == staging
                 }?.let { publish(it, candidate.revision) } ?: panel.imagePath
                 val retained = if (fallbackPath != panel.imagePath) candidate else panel
+                // With no artwork to retain, record the failed attempt so the worker can distinguish a fallback refusal.
+                val route = if (fallbackPath.isBlank()) candidate else retained
                 val review = if (retained.visualPrompt != panel.visualPrompt) {
                     candidate.recheckResult?.copy(originalVisualPrompt = panel.recheckResult?.originalVisualPrompt ?: panel.visualPrompt)
                 } else candidate.recheckResult
@@ -349,6 +351,10 @@ class ComicBookStore(
                     historyImagePaths = history.distinct(),
                     historyStyles = panel.stylesForHistory(history.distinct()) { candidate.drawnStyle },
                     usedRemote = retained.usedRemote,
+                    actualModelName = route.actualModelName,
+                    routeReason = route.routeReason,
+                    plannedStates = retained.plannedStates,
+                    observedStates = retained.observedStates,
                     errorMessage = candidate.errorMessage,
                     failureReason = candidate.failureReason,
                     repairPrompt = candidate.repairPrompt,
@@ -926,6 +932,7 @@ class ComicBookStore(
             if (candidate.imagePath != imagePath) candidate else candidate.copy(
                 qualityScore = qualityScore,
                 qualityStatus = qualityStatus,
+                review = recheckResult?.copy(observedStates = observedStates),
                 summary = recheckResult?.summary.orEmpty().ifBlank { qualityStatus.label }
             )
         })
@@ -938,7 +945,9 @@ class ComicBookStore(
         check(matchesExpectedChapter(live, expected)) { "质检期间漫画已修改，请重新质检" }
         val panels = live.panels.map { panel ->
             val report = reports[panel.id] ?: return@map panel
+            require(report.panelId == panel.id) { "质检报告与分格不匹配" }
             panel.copy(qualityScore = report.score, qualityStatus = report.status, recheckResult = report,
+                observedStates = report.observedStates.ifEmpty { panel.observedStates },
                 failureReason = if (report.passed) "" else report.summary).syncSelectedCandidateReview()
         }
         if (panels == live.panels) return@withLock live
@@ -1406,9 +1415,11 @@ class ComicBookStore(
         }
 
         val updatedPanels = existing.panels.toMutableList()
-        updatedPanels[panelIndex] = currentPanel.copy(
+        val candidate = currentPanel.candidates.firstOrNull { it.imagePath == trimmedTarget && !currentPanel.needsRedraw }
+        updatedPanels[panelIndex] = candidate?.let { currentPanel.withCandidateArtwork(it, updatedHistory) } ?: currentPanel.copy(
             revision = currentPanel.revision + 1,
             imagePath = trimmedTarget,
+            actualModelName = "", routeReason = "", observedStates = emptyList(),
             drawnStyle = currentPanel.styleForImage(trimmedTarget),
             replacementRevision = (currentPanel.revision + 1).takeIf { currentPanel.needsRedraw },
             renderedPath = "",
@@ -1511,6 +1522,7 @@ class ComicBookStore(
             revision = nextRev,
             replacementRevision = nextRev.takeIf { currentPanel.needsRedraw },
             imagePath = destination.absolutePath,
+            actualModelName = "", routeReason = "", observedStates = emptyList(),
             drawnStyle = null,
             renderedPath = "",
             status = ComicPanelStatus.READY,

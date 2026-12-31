@@ -39,6 +39,13 @@ internal data class ComicWorksHubData(
     }
 )
 
+data class ComicCreationModels(
+    val primary: String,
+    val fallback: String,
+    val safetyTier: String,
+    val costPerPanelCny: Double
+)
+
 data class ComicPublicationExportState(
     val running: Boolean = false,
     val message: String = "",
@@ -130,5 +137,6 @@ data class ComicStudioCallbacks(
     ) -> Unit = { _, _, _, _ -> },
     val onExtractComicStyle: (suspend (List<String>) -> String)? = null,
     val onExtractComicStyleProfile: (suspend (List<String>) -> ComicStyleExtractionDraft)? = null,
-    val onCleanupOldPanelRevisions: (chapterId: String, keepLatestCount: Int) -> Unit = { _, _ -> }
+    val onCleanupOldPanelRevisions: (chapterId: String, keepLatestCount: Int) -> Unit = { _, _ -> },
+    val loadCreationModels: (suspend () -> ComicCreationModels)? = null
 )

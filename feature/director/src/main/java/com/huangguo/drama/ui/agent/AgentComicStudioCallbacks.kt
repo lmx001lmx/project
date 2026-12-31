@@ -3,12 +3,42 @@ package com.huangguo.drama.ui.agent
 import com.huangguo.drama.comic.ComicBookPlanner
 import com.huangguo.drama.comic.ComicImportConflictPolicy
 import com.huangguo.drama.ui.comic.ComicStudioCallbacks
+import com.huangguo.drama.ui.comic.ComicCreationModels
+import com.huangguo.drama.comic.ComicBibleStore
+import com.huangguo.drama.data.estimateImageCallCostCny
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.runCatchingCancellable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.huangguo.drama.data.observeComicShots
 import kotlinx.coroutines.flow.first
 import com.huangguo.drama.data.syncComicShot
 
 /** 将漫画三阶段工作台的回调装配到当前会话的运行时方法上。 */
+private fun ImageModelConfig.creationLabel(): String =
+    modelName.ifBlank { providerType.displayName } + if (isReadyForRemote()) "" else "（配置不可用）"
+
+private suspend fun AgentComicRuntime.creationModels(): ComicCreationModels = withContext(Dispatchers.IO) {
+    val primary = comicImageConfig()
+    val fallback = runCatchingCancellable { repository.resolveFallbackImageConfig(primary) }.getOrNull()
+    val tier = runCatchingCancellable {
+        val store = checkNotNull(comicBookStore)
+        ComicBibleStore(store.rootFilesDir).loadBible(pid)?.cloudSafetyTier?.label ?: "关闭"
+    }.getOrDefault("读取失败")
+    ComicCreationModels(
+        primary = primary.creationLabel(),
+        fallback = when {
+            fallback == null -> "未配置或不可用"
+            primary.sameBillingRoute(fallback) -> "与主模型相同，无独立兜底"
+            else -> fallback.creationLabel()
+        },
+        safetyTier = tier,
+        costPerPanelCny = if (primary.isReadyForRemote()) repository.estimateImageCallCostCny(primary) else 0.0
+    )
+}
+
 internal fun AgentComicRuntime.buildComicStudioCallbacks(): ComicStudioCallbacks = ComicStudioCallbacks(
+    loadCreationModels = { creationModels() },
     onImportEditableBundle = if (comicBookStore == null || tasks[pid] != null) null else ({
         startBundleImport(ComicImportConflictPolicy.SAVE_AS_NEW_VERSION, null)
     }),

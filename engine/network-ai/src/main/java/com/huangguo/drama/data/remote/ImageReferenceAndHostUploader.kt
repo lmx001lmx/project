@@ -119,6 +119,9 @@ internal fun ImageGenerationService.resolveCloudHeadOnlyCropPaths(
 ): Set<String> {
     val globalState = (cloudCtx?.wardrobeState ?: comfyCtx?.wardrobeState).orEmpty().trim().uppercase()
     val charStates = cloudCtx?.characterWardrobeStates.orEmpty()
+    val headOnlyNames = cloudCtx?.headOnlyCharacterNames.orEmpty()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
     val bindings = cloudCtx?.bindings.orEmpty().ifEmpty { comfyCtx?.bindings.orEmpty() }
     if (cloudCtx?.forceHeadOnlyRef == true) {
         return bindings
@@ -127,9 +130,14 @@ internal fun ImageGenerationService.resolveCloudHeadOnlyCropPaths(
     }
     val globalCrop = globalState in HEAD_ONLY_WARDROBE_STATES
     val anyPerCharCrop = charStates.values.any { it.trim().uppercase() in HEAD_ONLY_WARDROBE_STATES }
-    if (!globalCrop && !anyPerCharCrop) return emptySet()
+    if (!globalCrop && !anyPerCharCrop && headOnlyNames.isEmpty()) return emptySet()
     return bindings.filter { binding ->
         if (binding.kind != ComicReferenceKind.CHARACTER) return@filter false
+        val matchedByTrackedName = headOnlyNames.any { name ->
+            binding.subject.equals(name, ignoreCase = true) ||
+                binding.purpose.contains(name, ignoreCase = true)
+        }
+        if (matchedByTrackedName) return@filter true
         val matchedState = charStates.entries.firstOrNull { (k, _) ->
             val clean = k.trim()
             clean.isNotEmpty() && (
@@ -147,7 +155,7 @@ class ImageHostUploader(
     private val circuitBreaker: ProviderCircuitBreaker? = ProviderCircuitBreaker.shared
 ) {
     // Only the built-in public host guarantees 24h retention. No credentials or signed URLs in this cache.
-    private data class PublicUpload(val digest: String, val name: String, val mediaType: String)
+    private data class PublicUpload(val digest: String, val mediaType: String)
     private data class CachedUpload(val url: String, val createdNanos: Long)
     private val publicUploads = object : LinkedHashMap<PublicUpload, CachedUpload>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PublicUpload, CachedUpload>?) =
@@ -177,7 +185,7 @@ class ImageHostUploader(
                 if (endpoint != DEFAULT_LITTERBOX_UPLOAD_URL || config.apiKey.isNotBlank()) {
                     return@withContext uploadToLitterbox(config, file, mediaType)
                 }
-                val key = PublicUpload(ComicPublishManifest.sha256Hex(file), file.name, mediaType.toString())
+                val key = PublicUpload(ComicPublishManifest.sha256Hex(file), mediaType.toString())
                 val lock = uploadLocks[Math.floorMod(key.hashCode(), uploadLocks.size)]
                 lock.withLock {
                     val cached = synchronized(publicUploads) { publicUploads[key] }

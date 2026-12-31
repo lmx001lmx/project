@@ -37,6 +37,22 @@ class ComicVisualToolsTest {
     private val panels = List(3) { ComicPanel("p$it", it, visualPrompt = "行走", characterNames = listOf("甲")) }
     private val chapter = ComicChapter("ch", "project", 201, "上篇", panels = panels, parentChapterNumber = 2)
 
+    @Test fun dashScopeDoesNotRestartThePaidBudgetAfterSubmissionFails() = runTest {
+        val store = ComicBookStore(tmp.root)
+        store.saveChapter(chapter.copy(panels = panels.take(1)))
+        MockWebServer().use { server ->
+            val config = ImageModelConfig(ImageProviderType.DASHSCOPE_WANX_IMG, server.url("/").toString(),
+                "wanx2.1-t2i-turbo", "mock", maxRetries = 0)
+            val service = ImageGenerationService(HttpAdapterSupport(OkHttpClient()), tmp.root, ProviderCircuitBreaker())
+            val generator = ComicGenerationPipeline.createImageServicePanelGenerator(service, config)
+            repeat(3) { server.enqueue(MockResponse().setResponseCode(503).setBody("busy")) }
+            val result = ComicGenerationPipeline(store, panelImageGenerator = generator)
+                .renderChapterPanels("project", "ch", maxRetriesPerPanel = 2)
+            assertEquals(ComicPanelStatus.FAILED, result.panels.single().status)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     @Test fun magpiePanelRetriesAreBoundedByOneModelBudget() = runTest {
         for (limit in listOf(0, 3)) {
             val dir = tmp.newFolder("retry_$limit")
@@ -130,6 +146,24 @@ class ComicVisualToolsTest {
         writeComicTestPng(one, 2)
         assertNotEquals(before, digest())
         assertFalse(Json.decodeFromString<ComicBibleState>("""{"projectId":"old"}""").compareVisionReferences)
+    }
+
+    @Test fun candidatesKeepSceneInstructionsWhenNoImageReferencesFit() = runTest {
+        val store = ComicBookStore(tmp.root)
+        val panel = panels.first().copy(sceneName = "山门")
+        store.saveChapter(chapter.copy(panels = listOf(panel)))
+        ComicBibleStore(tmp.root).saveBible(ComicBibleState("project", maxReferenceImages = 0))
+        val drafts = mutableListOf<String>()
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { draft, _, refs, file ->
+            assertTrue(refs.isEmpty())
+            drafts += draft.visualPrompt
+            Result.success(writeComicTestPng(file))
+        })
+        val result = pipeline.generatePanelCandidates("project", "ch", panel.id, candidateCount = 2,
+            sceneReferenceMap = mapOf("山门" to "https://img/gate"), maxConcurrency = 1)
+        assertEquals(2, drafts.size)
+        assertTrue(drafts.all { "场景锁定[山门]" in it && "https://" !in it })
+        assertEquals(panel.visualPrompt, result.panels.single().visualPrompt)
     }
 
     @Test fun zeroReferenceBudgetAllowsConcurrentMissingPanelsOnly() = kotlinx.coroutines.runBlocking {

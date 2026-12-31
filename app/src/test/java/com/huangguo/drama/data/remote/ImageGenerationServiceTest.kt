@@ -296,6 +296,29 @@ class ImageGenerationServiceTest {
     }
 
     @Test
+    fun `dashscope shares retry and protocol budgets and does not resubmit moderation errors`() = runTest {
+        val service = ImageGenerationService(support, tempDir)
+        val config = ImageModelConfig(providerType = ImageProviderType.DASHSCOPE_WANX_IMG,
+            baseUrl = server.url("").toString(), modelName = "wanx2.1-t2i-turbo", apiKey = "test-key",
+            maxReferenceImages = 2, maxRetries = 2)
+        val budget = PaidRetryBudget(0)
+        suspend fun rejected(code: Int, reason: String) {
+            server.enqueue(MockResponse().setResponseCode(code).setBody("""{"message":"$reason"}"""))
+            val failure = runCatching {
+                service.generateKeyframe(config, "港口", "镜1", "port.png",
+                    referenceImageUrls = listOf("https://example.org/a.png", "https://example.org/b.png"),
+                    retryBudget = budget)
+            }.exceptionOrNull()
+            assertTrue(failure is AdapterException)
+        }
+        rejected(400, "content_policy_violation")
+        assertTrue(budget.tryConsumeProtocolFallback())
+        rejected(422, "unsupported ref_images")
+        rejected(429, "rate limit")
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
     fun `dashscope wanx fails fast when poll response misses task_status`() = runTest {
         server.enqueue(
             MockResponse()

@@ -1,5 +1,6 @@
 package com.huangguo.drama.comic
 
+import com.huangguo.drama.domain.model.ImageModelCapabilityRegistry
 import com.huangguo.drama.agent.AgentLlmBackend
 import com.huangguo.drama.agent.AgentModelProfile
 import com.huangguo.drama.agent.VisionDefectBox
@@ -29,7 +30,11 @@ fun ComicPanel.hasReadableImage(): Boolean = status == ComicPanelStatus.READY &&
     usedRemote != false && ComicExporter.isDecodableImage(File(imagePath))
 
 fun ComicPanel.isUsable(threshold: Int = ComicQualityGate.DEFAULT_PASS_THRESHOLD): Boolean =
-    !needsVisionReview(threshold) && qualityStatus != ComicQualityStatus.VISION_FAILED && hasReadableImage()
+    !needsVisionReview(threshold) && qualityStatus != ComicQualityStatus.VISION_FAILED &&
+        !hasLocalAspectFailure() && hasReadableImage()
+
+internal fun ComicPanel.hasLocalAspectFailure(): Boolean =
+    qualityStatus == ComicQualityStatus.LOCAL_ONLY && recheckResult?.issues?.hasAspectFailure() == true
 
 fun ComicPanel.meetsQuality(gate: ComicQualityGate?, vision: AgentModelProfile?): Boolean =
     if (gate != null) {
@@ -39,10 +44,10 @@ fun ComicPanel.meetsQuality(gate: ComicQualityGate?, vision: AgentModelProfile?)
     }
 
 fun ComicPanel.hasPassingScore(requireVision: Boolean, threshold: Int = ComicQualityGate.DEFAULT_PASS_THRESHOLD): Boolean {
-    if (qualityScore < threshold) return false
+    if (qualityScore < threshold || hasLocalAspectFailure()) return false
     if (qualityStatus == ComicQualityStatus.VISION_PASSED) return true
     val localAccepted = qualityStatus == ComicQualityStatus.LOCAL_ONLY &&
-        (!requireVision || recheckResult?.manualReviewRequired == true)
+        recheckResult?.passed != false && (!requireVision || recheckResult?.manualReviewRequired == true)
     return localAccepted
 }
 
@@ -247,7 +252,7 @@ class ComicQualityGate(
             return ComicPanelQualityReport(
                 panelId = panel.id,
                 panelIndex = panel.panelIndex,
-                passed = local && score >= effectivePassThreshold,
+                passed = local && score >= effectivePassThreshold && !localStyleIssues.hasAspectFailure(),
                 score = score,
                 summary = summary,
                 issues = if (local) localStyleIssues else listOf(baseReason),
@@ -292,14 +297,8 @@ class ComicQualityGate(
         val report = buildReportFromVision(panel, artStyle, visionResult, localMetrics, localStyleIssues)
         if (report.status == ComicQualityStatus.VISION_ERROR) return report.copy(localMetrics = localMetrics)
         if (report.manualReviewRequired) return report
-        val mergedIssues = (report.issues + localStyleIssues).distinct()
-        val withRefs = if (comparison.isEmpty()) report else report.copy(summary = "对照 ${comparison.size} 张参考图 · ${report.summary}")
-        val finalSummary = if (localStyleIssues.isNotEmpty()) {
-            "${withRefs.summary} · 定量提示 ${localStyleIssues.size} 项"
-        } else {
-            withRefs.summary
-        }
-        return withRefs.copy(summary = finalSummary, issues = mergedIssues, localMetrics = localMetrics)
+        val prefix = if (comparison.isEmpty()) "" else "对照 ${comparison.size} 张参考图 · "
+        return report.withLocalChecks(localStyleIssues, effectivePassThreshold, prefix).copy(localMetrics = localMetrics)
     }
 
     suspend fun inspectChapter(
@@ -464,7 +463,10 @@ class ComicQualityGate(
                 append("；【专项穿回检查】目标着装已处于褪卸/半褪阶段（$expectedStates），若成图因自主和谐把角色画回完整西装/衬衫/厚外套，必须直接判为不合格并在问题中标注「穿回衣服」。")
             }
             append("重点核查顶通 4 大高频废图：①模型自主和谐导致的「穿回衣服」；②双人贴近时的「肢体穿模/融合/多余肢体/多指畸变」；③底图中误绘的「对白/乱码文字/AI手绘气泡/水印」；④跨模型兜底时常见的「写实照片/3D渲染/真人质感漂移、线条粗糙草图感、1:1黑边白边裁切异常或无端幻觉道具」。同时确保角色外貌一致、画风统一且构图干净。")
-            append("如发现问题，可在 JSON 中可选附加 defect_boxes（归一化 0..1 矩形列表：[{\"label\":\"缺陷位置\",\"x\":0.0,\"y\":0.0,\"width\":0.2,\"height\":0.2}]）与 rubric_scores（0..100 整数分项：anatomy、wardrobe、identity、composition、text_artifact）。")
+            append("如发现问题，可在 JSON 中可选附加 defect_boxes（归一化 0..1 矩形列表：[{\"label\":\"缺陷位置\",\"x\":0.0,\"y\":0.0,\"width\":0.2,\"height\":0.2}]）、rubric_scores（0..100 整数分项：anatomy、wardrobe、identity、composition、text_artifact）。")
+            append("无论是否通过，尽量返回 observed_states 数组，每项含 character_name，按画面可见信息填写 " +
+                "current_outfit、dishevelment（NEAT/MESSY/HALF_OFF/UNDRESSED）、mood、expression_cue、" +
+                "emotion_intensity（1 到 5 的整数）、eye_line、pose、screen_slot、facing、contact。无法确认的字段请省略。")
         }
     }
 
@@ -518,39 +520,40 @@ class ComicQualityGate(
             rubricFloorFailures.isNotEmpty() -> "$rawSummary · 分项硬阈值未达标：$rubricFloorSummary"
             else -> rawSummary
         }
-        val suggestedFix = if (passed && cleanedIssues.isEmpty()) {
-            ""
-        } else {
-            buildSuggestedPromptFix(
-                panel = panel,
-                artStyle = artStyle,
-                summary = summary,
-                issues = cleanedIssues,
-                passed = passed
-            )
-        }
-
-        val defectCategories = classifyDefectCategories(panel, summary, cleanedIssues)
-        val recommendedAction = resolveRepairAction(passed, defectCategories)
+        val mismatches = com.huangguo.drama.domain.model.CharacterSceneState.detectStateMismatches(
+            panel.plannedStates, result.observedStates
+        )
+        cleanedIssues += mismatches.map { "状态偏差：$it" }
+        val finalPassed = passed && mismatches.isEmpty()
+        val finalSummary = if (mismatches.isEmpty()) summary else "质检未通过：${mismatches.joinToString("；")}"
+        val suggestedFix = if (finalPassed && cleanedIssues.isEmpty()) "" else
+            buildSuggestedPromptFix(panel, artStyle, finalSummary, cleanedIssues, finalPassed)
+        val defects = classifyDefectCategories(panel, finalSummary, cleanedIssues)
+        val defectCategories = if (mismatches.any { it.endsWith(":WARDROBE_REVERTED") }) {
+            (defects + ComicDefectCategory.RECLOTHED_REGRESSION).distinct()
+        } else defects
+        val recommendedAction = resolveRepairAction(finalPassed, defectCategories)
         return ComicPanelQualityReport(
             panelId = panel.id,
             panelIndex = panel.panelIndex,
-            passed = passed,
+            passed = finalPassed,
             score = normalizedScore,
-            summary = summary,
+            summary = finalSummary,
             issues = cleanedIssues,
             suggestedPromptFix = suggestedFix, usedVisionBackend = true,
-            status = if (passed) ComicQualityStatus.VISION_PASSED else ComicQualityStatus.VISION_FAILED,
+            status = if (finalPassed) ComicQualityStatus.VISION_PASSED else ComicQualityStatus.VISION_FAILED,
             defectCategories = defectCategories,
             recommendedRepairAction = recommendedAction,
             defectBoxes = result.defectBoxes,
-            rubricScores = result.rubricScores
+            rubricScores = result.rubricScores,
+            observedStates = result.observedStates,
+            stateMismatches = mismatches
         )
     }
 
     private fun isAgnesOrAdultPanel(panel: ComicPanel): Boolean {
-        val model = panel.actualModelName.ifBlank { panel.modelOverride }.lowercase(Locale.ROOT)
-        if (model.contains("agnes")) return true
+        val model = panel.actualModelName.ifBlank { panel.modelOverride }
+        if (ImageModelCapabilityRegistry.isAgnesImage(model)) return true
         if (panel.routeReason == "SCENE_ADULT_DIRECT" || panel.routeReason == "MODERATION_FALLBACK") return true
         return panel.director?.anyWardrobeSuppressesBase() == true
     }
@@ -562,7 +565,7 @@ class ComicQualityGate(
     ): ComicPanelQualityReport {
         val penalty = localStyleIssues.size * 10
         val score = (LOCAL_FALLBACK_SCORE - penalty).coerceIn(0, 100)
-        val passed = score >= effectivePassThreshold
+        val passed = score >= effectivePassThreshold && !localStyleIssues.hasAspectFailure()
         val summary = buildString {
             append("视觉审核触发风控拒检，已降级为本地基础检查（待人工复核）")
             if (localStyleIssues.isNotEmpty()) {

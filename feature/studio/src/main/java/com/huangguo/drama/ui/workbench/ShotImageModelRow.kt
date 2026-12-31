@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,7 +67,7 @@ internal fun ShotImageModelRow(
         description = "仅本镜生效，保留提示词、参考图和当前成图。请选择支持生图的配置。",
         actions = actions, defaultLabel = default, enabled = canSelect, profileId = profileId,
         warning = label.takeIf { unavailable }, onDismiss = { open = false },
-        onSelect = { actions.select(shot, it) },
+        onSelect = { id, _ -> actions.select(shot, id) },
         onSaved = { id, message -> onSelected(id); onStatusMessage(message) }
     )
 }
@@ -75,8 +76,9 @@ internal fun ShotImageModelRow(
 internal fun ImageModelPickerDialog(
     title: String, description: String, actions: ShotModelActions, defaultLabel: String, enabled: Boolean,
     profileId: String? = null, warning: String? = null, onDismiss: () -> Unit,
-    onSelect: suspend (String) -> Result<String>, onSaved: (String, String) -> Unit
+    onSelect: suspend (String, Boolean) -> Result<String>, onSaved: (String, String) -> Unit
 ) {
+    var preserveAgnes by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -91,7 +93,7 @@ internal fun ImageModelPickerDialog(
         error = null
         scope.launch {
             try {
-                onSelect(id).fold(
+                onSelect(id, preserveAgnes).fold(
                     onSuccess = {
                         onSaved(id, it)
                         onDismiss()
@@ -108,6 +110,13 @@ internal fun ImageModelPickerDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(description, fontSize = 13.sp)
+                // Only the chapter picker has no current profile. An empty ID means follow default.
+                if (profileId == null && actions.models.any { it.isAgnes }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = preserveAgnes, enabled = canSelect, onCheckedChange = { preserveAgnes = it })
+                        Text("保留单镜 Agnes 覆盖", fontSize = 13.sp)
+                    }
+                }
                 warning?.let { Text(it, color = HuangguoColors.ErrorInk) }
                 error?.let { Text(it, color = HuangguoColors.ErrorInk) }
                 ModelChoice("跟随默认", defaultLabel, profileId == "", canSelect) { select("") }

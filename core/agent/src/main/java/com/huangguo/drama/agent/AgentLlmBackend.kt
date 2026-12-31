@@ -71,7 +71,8 @@ data class VisionInspectionResult(
     val reviewError: Boolean = false,
     val defectBoxes: List<VisionDefectBox> = emptyList(),
     val rubricScores: Map<String, Int> = emptyMap(),
-    val safetyRefusal: Boolean = false
+    val safetyRefusal: Boolean = false,
+    val observedStates: List<com.huangguo.drama.domain.model.CharacterSceneState> = emptyList()
 )
 
 @Serializable

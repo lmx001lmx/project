@@ -151,7 +151,8 @@ fun ComicCreationDialog(
     onDiscardIncompleteBatch: ((ComicIncompleteBatch) -> Unit)? = null,
     onConfirmRequest: suspend (ComicCreationRequest) -> Unit,
     chapterTextPreviewProvider: (Int) -> String = { "" },
-    estimatedImageCostPerPanelCny: Double = 0.15,
+    estimatedImageCostPerPanelCny: Double = 0.0,
+    creationModels: ComicCreationModels? = null,
     onOpenComicBible: (() -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
@@ -270,7 +271,8 @@ fun ComicCreationDialog(
         customText.trim().isNotEmpty() -> 1
         else -> 0
     }
-    val directCost = (estimatedCreationPanels * estimatedImageCostPerPanelCny)
+    val panelPrice = creationModels?.costPerPanelCny ?: estimatedImageCostPerPanelCny
+    val directCost = (estimatedCreationPanels * panelPrice)
         .takeIf { estimatedCreationPanels > 0 && it.isFinite() && it > 0.0 }
     val directCostSummary = when {
         missingText -> "正文待补全"
@@ -682,6 +684,11 @@ fun ComicCreationDialog(
                                             label = "超长拆分",
                                             value = "检测到超长章节，自动无损拆分为 ${splitPreviewParts.size} 个分段（零截断）"
                                         )
+                                    }
+                                    creationModels?.let { models ->
+                                        ComicCreationSummaryRow(label = "绘图主模型", value = models.primary)
+                                        ComicCreationSummaryRow(label = "兜底模型", value = models.fallback)
+                                        ComicCreationSummaryRow(label = "云端安全转译", value = models.safetyTier)
                                     }
                                     ComicCreationSummaryRow(
                                         label = "预计成本",

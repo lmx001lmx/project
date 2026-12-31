@@ -269,7 +269,8 @@ internal suspend fun ImageGenerationService.generateViaDashScopeWanx(
     referenceImageUrls: List<String> = emptyList(),
     seed: Long? = null,
     negativePrompt: String = "",
-    strictReferences: Boolean = false
+    strictReferences: Boolean = false,
+    budget: PaidRetryBudget? = null
 ): GeneratedKeyframeResult {
     val root = support.stripPathSuffix(
         config.baseUrl.ifBlank { ImageProviderType.DASHSCOPE_WANX_IMG.defaultBaseUrl },
@@ -312,7 +313,7 @@ internal suspend fun ImageGenerationService.generateViaDashScopeWanx(
     )
     val maxRetries = config.effectiveMaxRetries()
     // 两条兼容 body 共享同一份额外付费提交预算，避免限流重试在回退分支上叠加。
-    val submitBudget = PaidRetryBudget(maxRetries)
+    val submitBudget = budget ?: PaidRetryBudget(maxRetries)
     suspend fun postDashSubmit(body: String): HttpCallResult = postImageSubmissionWithRetry(
         config = config,
         support = support,
@@ -331,7 +332,9 @@ internal suspend fun ImageGenerationService.generateViaDashScopeWanx(
         val detail = support.extractErrorMessage(submitResp).takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
         throw AdapterException(submitResp.code, "漫画生图请求被拒绝，请检查模型的参考图支持和图片尺寸$detail", redactSensitiveText(submitResp.body))
     }
-    if (!submitResp.isSuccessful && remoteRefUrls.size > 1 && submitResp.code in listOf(400, 422)) {
+    val canFallbackToSingleRef = remoteRefUrls.size > 1 && submitResp.code in listOf(400, 422) &&
+        !isImageModerationRefusal(submitResp.body) && submitBudget.tryConsumeProtocolFallback()
+    if (canFallbackToSingleRef) {
         submitResp = try {
             postDashSubmit(buildDashBody(includeMultiRefImages = false))
         } catch (e: IllegalArgumentException) {
@@ -467,7 +470,7 @@ internal suspend fun ImageGenerationService.generateViaDashScopeWanxEdit(
     if (!submitResp.isSuccessful) {
         val errMsg = support.extractErrorMessage(submitResp)
         val isModeration = isImageModerationRefusal(submitResp.body) || isImageModerationRefusal(errMsg)
-        if (submitResp.code in listOf(400, 404, 405, 422, 501) && !isModeration && submitBudget.tryConsume()) {
+        if (submitResp.code in listOf(400, 404, 405, 422, 501) && !isModeration && submitBudget.tryConsumeProtocolFallback()) {
             throw MaskEditUnsupportedException(errMsg)
         }
         throw AdapterException(

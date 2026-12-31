@@ -134,8 +134,12 @@ data class ImageModelConfig(
     fun effectiveReferenceLimit(): Int = when (providerType) {
         ImageProviderType.COMFYUI -> comfyUi.effectiveReferenceBudget()
         ImageProviderType.LOCAL_KEYFRAME -> 0
-        // Legacy JSON defaults maxReferenceImages to 4; explicit user raises (5..10) are honored even without magpie/direct-edits flags.
-        ImageProviderType.OPENAI_COMPAT -> maxReferenceImages.coerceIn(0, MAX_DIRECT_EDIT_REFERENCE_LIMIT)
+        // Enforce model-level reference caps (e.g., Agnes 4-ref ceiling) even when user configured higher limits for Sunburst.
+        ImageProviderType.OPENAI_COMPAT -> ImageModelCapabilityRegistry.clampReferenceLimit(
+            configuredLimit = maxReferenceImages.coerceIn(0, MAX_DIRECT_EDIT_REFERENCE_LIMIT),
+            modelName = modelName,
+            modelFamily = modelFamily
+        )
         ImageProviderType.DASHSCOPE_WANX_IMG -> maxReferenceImages.coerceIn(0, DEFAULT_CLOUD_REFERENCE_LIMIT)
     }
 

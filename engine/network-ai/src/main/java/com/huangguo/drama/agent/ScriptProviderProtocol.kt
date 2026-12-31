@@ -34,6 +34,14 @@ internal fun scriptChatProtocol(kind: AgentProviderKind): ScriptChatProtocol = w
 
 const val ANTHROPIC_API_VERSION = "2023-06-01"
 internal const val DEFAULT_ANTHROPIC_MAX_TOKENS = 4096
+internal const val DEFAULT_GEMINI_MAX_TOKENS = 16_384
+internal const val MAX_GEMINI_OUTPUT_TOKENS = 65_536
+private val GEMINI_SAFETY_CATEGORIES = listOf(
+    "HARM_CATEGORY_HARASSMENT",
+    "HARM_CATEGORY_HATE_SPEECH",
+    "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+    "HARM_CATEGORY_DANGEROUS_CONTENT"
+)
 
 fun resolveProviderEndpointWithPath(baseUrl: String, transformPath: (String) -> String): String {
     val trimmed = baseUrl.trim()
@@ -60,12 +68,38 @@ fun geminiGenerateContentEndpoint(baseUrl: String, modelName: String): String {
     return resolveProviderEndpointWithPath(baseUrl) { path ->
         when {
             path.contains(":generateContent", ignoreCase = true) -> path
+            path.contains(":streamGenerateContent", ignoreCase = true) -> path
             path.endsWith("/models", ignoreCase = true) -> "$path/$cleanModel:generateContent"
             path.contains("/models/", ignoreCase = true) -> "$path:generateContent"
             path.endsWith("/v1beta", ignoreCase = true) || path.endsWith("/v1", ignoreCase = true) ->
                 "$path/models/$cleanModel:generateContent"
             else -> "$path/v1beta/models/$cleanModel:generateContent"
         }
+    }
+}
+
+fun geminiStreamGenerateContentEndpoint(endpointOrBaseUrl: String, modelName: String = ""): String {
+    val base = if (endpointOrBaseUrl.contains(":generateContent", ignoreCase = true) ||
+        endpointOrBaseUrl.contains(":streamGenerateContent", ignoreCase = true)
+    ) {
+        endpointOrBaseUrl
+    } else {
+        geminiGenerateContentEndpoint(endpointOrBaseUrl, modelName)
+    }
+    val parsed = base.trim().toHttpUrlOrNull()
+    if (parsed != null) {
+        val updatedPath = parsed.encodedPath.replace(":generateContent", ":streamGenerateContent", ignoreCase = true)
+        return parsed.newBuilder()
+            .encodedPath(updatedPath)
+            .setQueryParameter("alt", "sse")
+            .build()
+            .toString()
+    }
+    val replaced = base.replace(":generateContent", ":streamGenerateContent", ignoreCase = true)
+    return when {
+        replaced.contains("alt=sse", ignoreCase = true) -> replaced
+        replaced.contains("?") -> "$replaced&alt=sse"
+        else -> "$replaced?alt=sse"
     }
 }
 
@@ -207,11 +241,20 @@ internal fun JsonObject.toScriptProtocolBody(
             })
             put("generationConfig", buildJsonObject {
                 put("temperature", (requestedTemperature ?: 0.2).coerceIn(0.0, 2.0))
-                if (requestedMaxTokens > 0) put("maxOutputTokens", requestedMaxTokens)
+                val limit = geminiOutputLimit(requestedMaxTokens, thinkingBudget)
+                if (limit > 0) put("maxOutputTokens", limit)
                 if (thinkingBudget != null) {
                     put("thinkingConfig", buildJsonObject {
                         put("includeThoughts", false)
                         put("thinkingBudget", thinkingBudget)
+                    })
+                }
+            })
+            put("safetySettings", buildJsonArray {
+                GEMINI_SAFETY_CATEGORIES.forEach { category ->
+                    add(buildJsonObject {
+                        put("category", category)
+                        put("threshold", "BLOCK_NONE")
                     })
                 }
             })
@@ -273,4 +316,13 @@ fun anthropicOutputLimit(requested: Int, budget: Int?): Int {
     val minimum = (budget?.toLong()?.plus(responseAllowance) ?: responseAllowance.toLong())
         .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     return maxOf(requested, minimum)
+}
+
+/** Gemini thinking tokens share maxOutputTokens with the response text. */
+fun geminiOutputLimit(requested: Int, budget: Int?): Int {
+    if (budget == null) return requested.coerceIn(0, MAX_GEMINI_OUTPUT_TOKENS)
+    val responseAllowance = maxOf(requested, DEFAULT_GEMINI_MAX_TOKENS)
+    return (budget.toLong() + responseAllowance.toLong())
+        .coerceIn(0L, MAX_GEMINI_OUTPUT_TOKENS.toLong())
+        .toInt()
 }

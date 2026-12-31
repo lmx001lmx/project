@@ -258,7 +258,7 @@ fun fallbackImageCallCostCny(config: ImageModelConfig): Double {
  * 自动剥离 OpenAI 专属参数（quality / outputFormat / inputFidelity），避免跨引擎 HTTP 400 拒收。
  */
 private suspend fun DramaRepository.resolvePanelImageConfig(base: ImageModelConfig, modelOverride: String): ImageModelConfig =
-    runCatching { resolveImageConfigForPanelOverride(modelOverride, base) }.getOrDefault(applyPanelModelOverride(base, modelOverride))
+    resolveImageConfigForPanelOverride(modelOverride, base)
 
 fun applyPanelModelOverride(base: ImageModelConfig, modelOverride: String): ImageModelConfig {
     val ov = modelOverride.trim()
@@ -317,6 +317,7 @@ class ComicGenerationPipeline(
     private val projectActiveCheck: (suspend (String) -> Unit)? = null,
     private val budgetRepository: DramaRepository? = null
 ) {
+    private val imagePermits = ComicImagePermits()
 
     constructor(
         comicStore: ComicBookStore,
@@ -973,12 +974,15 @@ class ComicGenerationPipeline(
             )
             val requestPanel = original.copy(visualPrompt = effectivePrompt)
             val visual = bible.referencesFor(chapter, requestPanel, previousChapter)
-            val template = visual.annotate(applyAppearanceAnchors(requestPanel,
-                characterAppearanceAnchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors))
-            val rawBindings = visual.bindings + resolveReferenceBindings(template, characterPortraitMap, sceneReferenceMap,
+            val anchored = applyAppearanceAnchors(requestPanel,
+                characterAppearanceAnchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors)
+            val rawBindings = visual.bindings + resolveReferenceBindings(anchored, characterPortraitMap, sceneReferenceMap,
                 visual.bible, chapter.selectedCharacterNames, referenceContext)
-            val effectiveCandConfigGlobal = config?.let { budgetRepository?.resolvePanelImageConfig(it, template.modelOverride) ?: applyPanelModelOverride(it, template.modelOverride) }
+            val effectiveCandConfigGlobal = config?.let {
+                budgetRepository?.resolvePanelImageConfig(it, anchored.modelOverride) ?: applyPanelModelOverride(it, anchored.modelOverride)
+            }
             val bindings = applyPipelineReferenceBudget(rawBindings, bible, effectiveCandConfigGlobal)
+            val template = visual.withDroppedContext(rawBindings, bindings).annotate(anchored)
             val references = bindings.map { it.path }
             val useLocalAssets = effectiveCandConfigGlobal?.usesLocalAssetUpload() == true
             val referenceDigests = withContext(Dispatchers.IO) {
@@ -995,9 +999,14 @@ class ComicGenerationPipeline(
             )
             val comparison = if (bible?.compareVisionReferences == true && qualityLlmProfile != null)
                 bindings.reviewReferences("") else emptyList()
+            val candidateAnchors = if (qualityGate == null) emptyList() else resolveHardAnchorsForPanel(chapter, template)
             val reviewDigest = withContext(Dispatchers.IO) {
-                qualityGate?.reviewDigest(template, chapter.artStyle, qualityLlmProfile, qualityApiKey, comparison)
-                    ?: "disabled"
+                qualityGate?.let { gate ->
+                    comicRequestDigest(
+                        gate.reviewDigest(template, chapter.artStyle, qualityLlmProfile, qualityApiKey, comparison, candidateAnchors),
+                        chapter.isFullPage(template).toString(), chapter.tonePostProcess.toString(), template.plannedStates.toString()
+                    )
+                } ?: "disabled"
             }
             val priorCheckpoint = withContext(Dispatchers.IO) {
                 withComicCheckpoint("漫画候选图") { resumeManifestFile.loadCandidateCheckpoint(candRequestDigest, count) }
@@ -1006,7 +1015,7 @@ class ComicGenerationPipeline(
             // Changing the reviewer invalidates scores, not the separately paid images.
             val savedByIndex = priorCheckpoint?.completed.orEmpty().mapValues { (_, entry) ->
                 if (priorCheckpoint?.reviewDigest == reviewDigest) entry else entry.copy(candidate = entry.candidate.copy(
-                    qualityScore = 0, qualityStatus = ComicQualityStatus.NOT_CHECKED,
+                    qualityScore = 0, qualityStatus = ComicQualityStatus.NOT_CHECKED, review = null,
                     summary = if (qualityGate == null) "未评分（未启用质量检查）" else "待质检"))
             }.toMutableMap()
             val results = mutableListOf<ComicPanelCandidate>()
@@ -1040,10 +1049,10 @@ class ComicGenerationPipeline(
                 }
             val generationLimit = minOf(
                 maxConcurrency.coerceIn(1, ImageModelConfig.MAX_CONCURRENCY_LIMIT),
-                config?.effectiveMaxConcurrency() ?: ImageModelConfig.MAX_CONCURRENCY_LIMIT
+                effectiveCandConfigGlobal?.effectiveMaxConcurrency() ?: ImageModelConfig.MAX_CONCURRENCY_LIMIT
             )
             val generationSemaphore = Semaphore(generationLimit)
-            val failureLimit = config?.effectiveMaxConsecutiveFailures()
+            val failureLimit = effectiveCandConfigGlobal?.effectiveMaxConsecutiveFailures()
                 ?: ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
             val failureGate = ImageGenerationFailureGate(failureLimit)
             suspend fun generateOne(index: Int): ComicPanelCandidate? {
@@ -1077,6 +1086,12 @@ class ComicGenerationPipeline(
                         }
                         ComicPanelCandidate(
                             id, File(resumeDir, target.name).absolutePath, seed = candSeed,
+                            actualModelName = effectiveCandConfig?.modelName.orEmpty(),
+                            routeReason = when {
+                                effectiveCandConfig == null -> ""
+                                template.modelOverride.isNotBlank() -> "MANUAL_OVERRIDE"
+                                else -> "PRIMARY"
+                            },
                             drawnStyle = template.drawnStyle,
                             summary = if (qualityGate == null) "未评分（未启用质量检查）" else "待质检"
                         ).also { candidate ->
@@ -1103,16 +1118,18 @@ class ComicGenerationPipeline(
                 val draftPanel = template.copy(seed = rootSeed + (index + 1) * 97L)
                 val candidatePanel = draftPanel.copy(
                     imagePath = candidate.imagePath, status = ComicPanelStatus.READY,
-                    usedRemote = true, isPlaceholder = false
+                    actualModelName = candidate.actualModelName, routeReason = candidate.routeReason,
+                    observedStates = emptyList(), usedRemote = true, isPlaceholder = false
                 )
                 val report = gate.inspectPanel(
                     candidatePanel,
                     chapter.artStyle, qualityLlmProfile, qualityApiKey,
                     visionCall(projectId, chapterId) { comicStore.verifyPanel(task, original) }, comparison,
-                    hardAnchors = resolveHardAnchorsForPanel(chapter, candidatePanel)
+                    chapterPostProcess = chapter.tonePostProcess, fullPage = chapter.isFullPage(candidatePanel),
+                    hardAnchors = candidateAnchors
                 )
                 return candidate.copy(
-                    qualityScore = report.score, qualityStatus = report.status,
+                    qualityScore = report.score, qualityStatus = report.status, review = report,
                     summary = report.summary.ifBlank { candidateStatusSummary(report.status) }
                 ).also { checkpoint(index, it) }
             }
@@ -1126,7 +1143,7 @@ class ComicGenerationPipeline(
                     results += reviewed
                     val scorePassed = reviewed.qualityStatus == ComicQualityStatus.VISION_PASSED ||
                         (qualityLlmProfile == null && reviewed.qualityStatus == ComicQualityStatus.LOCAL_ONLY)
-                    if (scorePassed && reviewed.qualityScore >= safeEarlyStopScore) {
+                    if (scorePassed && reviewed.review?.passed != false && reviewed.qualityScore >= safeEarlyStopScore) {
                         earlyStopped = true
                         break
                     }
@@ -1235,9 +1252,9 @@ class ComicGenerationPipeline(
             val previousChapter = resolvePreviousChapter(
                 comicStore, projectId, chapter.parentChapterNumber ?: chapter.chapterNumber, chapter.subEpisodeIndex
             )
-            val visual = bible.referencesFor(chapter, original, previousChapter)
-            val contextRefs = visual.bindings + resolveReferenceBindings(original, characterPortraitMap, sceneReferenceMap,
-                visual.bible, chapter.selectedCharacterNames, referenceContext)
+            val regionVisual = bible.referencesFor(chapter, original, previousChapter)
+            val contextRefs = regionVisual.bindings + resolveReferenceBindings(original, characterPortraitMap, sceneReferenceMap,
+                regionVisual.bible, chapter.selectedCharacterNames, referenceContext)
             var referenceUploadFailed = selectedRatio > 0f && referenceMask == null
             check(!referenceUploadFailed || nativeMaskPotential) { "无法对齐参考蒙版，请重新涂抹" }
             val rawBindings = buildList {
@@ -1254,6 +1271,7 @@ class ComicGenerationPipeline(
                 require(limit >= required) { "局部重绘至少需要 $required 张输入图，请提高模型和漫画参考图上限" }
             }
             val bindings = rawBindings.applyReferenceBudget(if (separateMask) limit + 1 else limit).bindings
+            val visual = regionVisual.withDroppedContext(rawBindings, bindings)
             val combinedRefs = bindings.map { it.path }
             val uploadedRefs = if (useLocalAssets || referenceUploadFailed) combinedRefs else if (nativeMaskPotential) {
                 try {
@@ -1298,6 +1316,8 @@ class ComicGenerationPipeline(
                 referenceContext = referenceContext)
             val pending = original.copy(
                 visualPrompt = targetedPrompt,
+                actualModelName = "", observedStates = emptyList(),
+                routeReason = if (original.modelOverride.isBlank()) "PRIMARY" else "MANUAL_OVERRIDE",
                 revision = original.revision + 1,
                 seed = effectiveSeed,
                 status = ComicPanelStatus.RENDERING,
@@ -1428,14 +1448,11 @@ class ComicGenerationPipeline(
                 ?: ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
             val failureGate = ImageGenerationFailureGate(failureLimit)
             val uploads = ReferenceUploadSession(referenceImageUploader)
-            val useLocalAssets = config?.usesLocalAssetUpload() == true
             val previousChapter = resolvePreviousChapter(
                 comicStore, projectId, chapter.parentChapterNumber ?: chapter.chapterNumber, chapter.subEpisodeIndex
             )
             val safeConcurrency = concurrency.coerceAtLeast(1)
             val outerSemaphore = Semaphore(safeConcurrency)
-            val sunburstSemaphore = Semaphore(minOf(safeConcurrency, 2))
-            val flashSemaphore = Semaphore(safeConcurrency)
             val configuredFallbackCfg = config?.let { budgetRepository?.resolveFallbackImageConfig(it) }
             val adultSceneNames = if (configuredFallbackCfg?.isAgnesImage() == true && config != null && !configuredFallbackCfg.sameBillingRoute(config)) {
                 resolveAdultSceneNames(chapter.panels)
@@ -1444,38 +1461,22 @@ class ComicGenerationPipeline(
                 .associate { it.id to it.plannedStates }
             val progressLock = Mutex()
             var completed = 0
-            // With a zero reference budget or all-broken smart triggers, panels can render in parallel
-            // unless same-scene tone harmonization needs earlier panels in the same scene to finish first.
-            val hasSameSceneToneDep = bible?.harmonizeSameSceneTone == true &&
-                chapter.panels.map { it.sceneName.trim().lowercase() }
-                    .filter { it.isNotEmpty() }
-                    .let { names -> names.size != names.toSet().size }
-            val sequential = !inspectExistingOnly && (
-                (bible?.usePreviousPanel == true &&
-                    pipelineReferenceLimit(bible, config) > 0 &&
-                    hasAnySmartPreviousPanelDependency(chapter)) ||
-                    hasSameSceneToneDep
-                )
+            val chains = ComicDependencyChainPlanner.buildDependencyChains(
+                panels,
+                harmonizeSameSceneTone = !inspectExistingOnly && bible?.harmonizeSameSceneTone == true,
+                observationContext = chapter.panels.takeIf { !inspectExistingOnly && gate != null && profile != null },
+                usePreviousPanel = !inspectExistingOnly && bible?.usePreviousPanel == true &&
+                    pipelineReferenceLimit(bible, config) > 0 && hasAnySmartPreviousPanelDependency(chapter)
+            )
+            val sequential = chains.any { it.size > 1 }
             suspend fun render(source: ComicPanel) {
                 val sceneKeyForRoute = source.sceneName.trim().lowercase(Locale.ROOT)
-                val routeSceneToAgnes = source.modelOverride.isBlank() &&
-                    sceneKeyForRoute.isNotEmpty() &&
-                    sceneKeyForRoute in adultSceneNames &&
+                val preserveModerationFallback = redrawId != null && source.modelOverride.isBlank() &&
+                    source.routeReason == "MODERATION_FALLBACK" &&
                     configuredFallbackCfg != null
-                val panelEffectiveCfg = if (routeSceneToAgnes) {
-                    configuredFallbackCfg
-                } else config?.let {
-                    budgetRepository?.resolvePanelImageConfig(it, source.modelOverride) ?: applyPanelModelOverride(it, source.modelOverride)
-                }
-                val panelModelLower = (panelEffectiveCfg?.modelName ?: source.modelOverride).trim().lowercase(Locale.ROOT)
-                val isSunburst = panelEffectiveCfg?.gptImageGeneration() != null ||
-                    panelModelLower.contains("sunburst") || panelModelLower.contains("gpt-image")
-                val panelSemaphore = if (isSunburst) {
-                    sunburstSemaphore
-                } else {
-                    flashSemaphore
-                }
-                panelSemaphore.withPermit {
+                val routeSceneToAgnes = source.modelOverride.isBlank() &&
+                    configuredFallbackCfg != null &&
+                    (preserveModerationFallback || (sceneKeyForRoute.isNotEmpty() && sceneKeyForRoute in adultSceneNames))
                 outerSemaphore.withPermit {
                     currentCoroutineContext().ensureActive()
                     comicStore.verifyPanel(task, source)
@@ -1522,6 +1523,7 @@ class ComicGenerationPipeline(
                         checkProject(projectId)
                         original = comicStore.commitPanel(task, source, source.copy(qualityStatus = report.status,
                             qualityScore = report.score, originalScore = report.score, recheckResult = report,
+                            observedStates = if (report.observedStates.isNotEmpty()) report.observedStates else source.observedStates,
                             failureReason = if (report.passed) "" else report.summary))
                     }
                     if (readable && gate != null && heal && original.qualityStatus == ComicQualityStatus.VISION_FAILED) {
@@ -1539,7 +1541,8 @@ class ComicGenerationPipeline(
                             errorMessage = "", failureReason = "", qualityScore = 0, imagePath = "",
                             repairPrompt = "", originalScore = null, recheckResult = null, historyImagePaths = emptyList(), historyStyles = emptyList(),
                             qualityStatus = ComicQualityStatus.NOT_CHECKED, isPlaceholder = false, usedRemote = null,
-                            observedStates = emptyList(), actualModelName = "", routeReason = "")
+                            observedStates = emptyList(), actualModelName = "",
+                            routeReason = if (preserveModerationFallback) "MODERATION_FALLBACK" else "")
                         val effectiveSeed = resolveEffectiveSeed(seed, original, chapter, bible, fallbackToNow = false,
                             referenceContext = referenceContext)
                         val liveSeedStates = initialPropagatedStatesById[pending.id].orEmpty()
@@ -1564,8 +1567,9 @@ class ComicGenerationPipeline(
                             val baseRawBindings = visual.bindings + resolveReferenceBindings(trackedPending, portraits, scenes,
                                 visual.bible, chapter.selectedCharacterNames, referenceContext)
                             val directStyleAnchor = if (routeSceneToAgnes && configuredFallbackCfg?.isAgnesImage() == true) {
+                                val latestForAnchor = if (sequential) liveChapter else comicStore.current(task)
                                 pickPrimaryStyleAnchorForAgnes(
-                                    liveChapter.panels,
+                                    latestForAnchor.panels,
                                     trackedPending,
                                     configuredFallbackCfg.modelName.trim().lowercase(Locale.ROOT)
                                 )
@@ -1589,9 +1593,10 @@ class ComicGenerationPipeline(
                             }
                             val bindings = applyPipelineReferenceBudget(rawBindings, bible, effectivePanelConfig)
                             val references = bindings.map { it.path }
+                            val panelUseLocalAssets = effectivePanelConfig?.usesLocalAssetUpload() == true
                             // 非直传路径（图床 URL）同样在半褪/全褪或同场继承褪衣镜头预先裁切角色纯头部肖像再上传，防止全身穿衣照压过提示词。
                             val headCropTemps = mutableListOf<File>()
-                            val uploadPaths = if (useLocalAssets) references else withContext(Dispatchers.IO) {
+                            val uploadPaths = if (panelUseLocalAssets) references else withContext(Dispatchers.IO) {
                                 bindings.map { b ->
                                     val needsHeadByState = b.subject.trim() in headOnlyChars ||
                                         trackedPending.director?.effectiveWardrobeStateFor(b.subject) in
@@ -1612,21 +1617,21 @@ class ComicGenerationPipeline(
                                 uploadPaths.map { if (isRemoteHttpUrl(it)) it else ComicPublishManifest.sha256Hex(File(it)) }
                             }
                             val refs = try {
-                                if (useLocalAssets) references else uploads.resolveAll(uploadPaths, expectedDigests = referenceDigests) {
+                                if (panelUseLocalAssets) references else uploads.resolveAll(uploadPaths, expectedDigests = referenceDigests) {
                                     comicStore.verifyPanel(task, original)
                                 }
                             } finally {
                                 headCropTemps.forEach { runCatching { it.delete() } }
                             }
                             val primaryCandidate = if (routeSceneToAgnes && configuredFallbackCfg != null) {
-                                generateCandidate(task, dir, original, trackedPending.copy(modelOverride = "", routeReason = "SCENE_ADULT_DIRECT"), configuredFallbackCfg, refs, bindings, anchors, retries, gate,
-                                    profile, key, heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
+                                generateCandidate(task, dir, original, trackedPending.copy(routeReason = if (preserveModerationFallback) "MODERATION_FALLBACK" else "SCENE_ADULT_DIRECT"), configuredFallbackCfg, refs, bindings, anchors, retries, gate,
+                                    profile, key, heal, repair, visual.withDroppedContext(rawBindings, bindings), sceneConsistencyAnchors = sceneAnchors,
                                     referenceDigests = referenceDigests, paidCheckpoints = paidCheckpoints, uploads = uploads,
                                     allowFallbackRoute = true)
                             } else {
                                 val reason = if (trackedPending.modelOverride.isNotBlank()) "MANUAL_OVERRIDE" else "PRIMARY"
                                 generateCandidate(task, dir, original, trackedPending.copy(routeReason = reason), config, refs, bindings, anchors, retries, gate,
-                                    profile, key, heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
+                                    profile, key, heal, repair, visual.withDroppedContext(rawBindings, bindings), sceneConsistencyAnchors = sceneAnchors,
                                     referenceDigests = referenceDigests, paidCheckpoints = paidCheckpoints, uploads = uploads)
                             }
                             val primaryRefused = primaryCandidate.status == ComicPanelStatus.FAILED &&
@@ -1690,7 +1695,7 @@ class ComicGenerationPipeline(
                                 generateCandidate(
                                     task, dir, original, trackedPending.copy(modelOverride = "", routeReason = "MODERATION_FALLBACK"), fallbackCfg,
                                     fallbackRefs, fallbackBindings, anchors, retries, gate, profile, key,
-                                    heal, repair, visual, sceneConsistencyAnchors = sceneAnchors,
+                                    heal, repair, visual.withDroppedContext(fallbackRawBindings, fallbackBindings), sceneConsistencyAnchors = sceneAnchors,
                                     referenceDigests = fallbackDigests, paidCheckpoints = paidCheckpoints,
                                     uploads = uploads, allowFallbackRoute = true
                                 )
@@ -1726,18 +1731,13 @@ class ComicGenerationPipeline(
                         progress(++completed, panels.size, result)
                     }
                 }
-                }
             }
-            if (sequential) {
-                // Group panels linked by previous-panel references or shared scene when tone harmonization is enabled.
-                val chains = buildDependencyChains(panels, harmonizeSameSceneTone = bible?.harmonizeSameSceneTone == true)
-                coroutineScope {
-                    chains.map { chain ->
-                        async { chain.forEach { render(it) } }
-                    }.awaitAll()
-                }
-            } else coroutineScope {
-                panels.map { source -> async { render(source) } }.awaitAll()
+            coroutineScope {
+                chains.map { chain -> async { chain.forEach { render(it) } } }.awaitAll()
+            }
+            if (!inspectExistingOnly && bible?.harmonizeSameSceneTone == true) {
+                val routes = listOfNotNull(config, configuredFallbackCfg).associate { it.modelName.trim().lowercase(Locale.ROOT) to it.modelFamily }
+                harmonizeNewScenePanels(comicStore, task, dir, panels, routes)
             }
             val latest = comicStore.current(task)
             if (!inspectExistingOnly && latest.panels.maxByOrNull { it.panelIndex }?.let { !it.needsRedraw && it.isUsable() } == true) {
@@ -1809,22 +1809,37 @@ class ComicGenerationPipeline(
                 panel.compositeLayout != com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE &&
                 panel.secondaryImagePath.isBlank()
             val baseInput = visual.annotate(applyAppearanceAnchors(panel, anchors, visual.bible, chapter.selectedCharacterNames, sceneConsistencyAnchors))
+            val plannedStatePhrase = panel.plannedStates
+                .map { state ->
+                    val wardrobe = panel.director?.effectiveWardrobeStateFor(state.characterName)
+                    state.toCompactPromptPhrase(includeWardrobe = wardrobe !in setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED"))
+                }
+                .filter { it.isNotBlank() }
+                .joinToString("；")
+            val stateAnnotatedInput = if (plannedStatePhrase.isNotEmpty() && plannedStatePhrase !in baseInput.visualPrompt) {
+                baseInput.copy(
+                    visualPrompt = listOf(baseInput.visualPrompt.trim(), "角色当前状态：$plannedStatePhrase")
+                        .filter { it.isNotEmpty() }.joinToString("；")
+                )
+            } else {
+                baseInput
+            }
             val directorOverlay = budgetRepository?.let { repo ->
                 runCatching {
                     repo.readDirectorOverlayForComicPanel(
                         chapter = chapter,
-                        panel = baseInput,
+                        panel = stateAnnotatedInput,
                         suppressCompositeDirective = suppressCompositeInMain
                     )
                 }.getOrNull()
             }
             val input = if (directorOverlay != null && directorOverlay.first.isNotBlank()) {
-                baseInput.copy(
-                    visualPrompt = listOf(baseInput.visualPrompt.trim(), directorOverlay.first.trim())
+                stateAnnotatedInput.copy(
+                    visualPrompt = listOf(stateAnnotatedInput.visualPrompt.trim(), directorOverlay.first.trim())
                         .filter { it.isNotEmpty() }.joinToString("；")
                 )
             } else {
-                baseInput
+                stateAnnotatedInput
             }
             val extraDirectorNegative = directorOverlay?.second.orEmpty()
             val effectiveConfig = config?.let { budgetRepository?.resolvePanelImageConfig(it, panel.modelOverride) ?: applyPanelModelOverride(it, panel.modelOverride) }
@@ -1846,6 +1861,7 @@ class ComicGenerationPipeline(
                     effectiveConfig?.providerType?.id, effectiveConfig?.modelName, effectiveConfig?.baseUrl, effectiveConfig?.size,
                     effectiveConfig?.quality.orEmpty(), effectiveConfig?.outputFormat.orEmpty(), effectiveConfig?.inputFidelity.orEmpty(),
                     forceHeadOnlyRef.toString(),
+                    plannedStatePhrase,
                     activeRegionEdit?.instruction, activeRegionEdit?.regionSummary,
                     activeRegionEdit?.maskFile?.let { ComicPublishManifest.sha256Hex(it) })
             }
@@ -1866,12 +1882,12 @@ class ComicGenerationPipeline(
                     finishPipelineRegionComposite(target, activeRegionEdit)
                 }
                 reviewFiles[target.absolutePath] = File(manifest.parentFile, "review.json")
-                return panel.copy(status = ComicPanelStatus.READY, imagePath = target.absolutePath, usedRemote = true, drawnStyle = input.drawnStyle)
+                return panel.copy(status = ComicPanelStatus.READY, imagePath = target.absolutePath, usedRemote = true,
+                    actualModelName = effectiveConfig?.modelName.orEmpty(), drawnStyle = input.drawnStyle)
             }
             // The configured image service owns POST retries. A fresh call here would also replay
             // successful submissions whose download or local validation failed.
-            val attempts = if (effectiveConfig?.providerType == ImageProviderType.OPENAI_COMPAT) 1
-                else retries.coerceIn(0, 10) + 1
+            val attempts = if (effectiveConfig == null) retries.coerceIn(0, 10) + 1 else 1
             var paidImageSaved = false
             for (attempt in 1..attempts) {
                 currentCoroutineContext().ensureActive()
@@ -1978,51 +1994,7 @@ class ComicGenerationPipeline(
             }
             error("无效的生图重试次数")
         }
-        suspend fun harmonizeToneIfEnabled(panel: ComicPanel): ComicPanel {
-            if (panel.status != ComicPanelStatus.READY || visual.bible?.harmonizeSameSceneTone != true) return panel
-            val candidates = comicStore.current(task).panels
-                .sortedBy { it.panelIndex }
-                .filter {
-                    it.panelIndex < panel.panelIndex &&
-                        it.hasReadableImage() &&
-                        ComicToneHarmonizer.canHarmonizePair(it, panel)
-                }
-            val aliasFamilyMap = buildMap<String, com.huangguo.drama.domain.model.ImageModelFamily> {
-                config?.let { cfg ->
-                    val key = cfg.modelName.trim().lowercase(Locale.ROOT)
-                    if (key.isNotEmpty()) put(key, cfg.modelFamily)
-                }
-                config?.let { cfg ->
-                    budgetRepository?.resolveFallbackImageConfig(cfg)?.let { fb ->
-                        val fbKey = fb.modelName.trim().lowercase(Locale.ROOT)
-                        if (fbKey.isNotEmpty()) put(fbKey, fb.modelFamily)
-                    }
-                }
-            }
-            val sceneRefPanel = candidates.getOrNull(
-                ComicToneHarmonizer.selectBestReferencePanelIndex(
-                    candidates,
-                    fallbackIndex = candidates.lastIndex,
-                    modelFamilyByOverride = aliasFamilyMap
-                )
-            )
-            val harmonizedFile = sceneRefPanel?.let { ref ->
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        ComicToneHarmonizer.harmonizeFileToReferenceCopy(
-                            targetFile = File(panel.imagePath),
-                            referenceFile = File(ref.imagePath)
-                        )
-                    }
-                }.getOrNull()
-            }
-            return if (harmonizedFile != null) {
-                reviewFiles[panel.imagePath]?.let { rf -> reviewFiles[harmonizedFile.absolutePath] = rf }
-                panel.copy(imagePath = harmonizedFile.absolutePath)
-            } else panel
-        }
-        val firstBaseRaw = draw(initial, redraw = repairAttempt || original.imagePath.isNotBlank())
-        val firstBase = harmonizeToneIfEnabled(firstBaseRaw)
+        val firstBase = draw(initial, redraw = repairAttempt || original.imagePath.isNotBlank())
         val first = if (
             firstBase.status == ComicPanelStatus.READY &&
             firstBase.compositeLayout != null &&
@@ -2198,7 +2170,8 @@ class ComicGenerationPipeline(
             }
         }
         val report = inspect(first)
-        val evaluated = first.copy(qualityScore = report.score, qualityStatus = report.status, originalScore = report.score, recheckResult = report)
+        val evaluated = first.copy(qualityScore = report.score, qualityStatus = report.status, originalScore = report.score,
+            recheckResult = report, observedStates = report.observedStates)
         // A review outage is not an image failure. Keep a first drawing for inspection-only resume,
         // but never replace existing artwork with an unchecked redraw or a failed edit.
         if (report.status == ComicQualityStatus.VISION_ERROR && !original.hasReadableImage()) {
@@ -2214,12 +2187,12 @@ class ComicGenerationPipeline(
         }
         val repair = ComicRepair.prompt(first, report)
         val firstFile = File(first.imagePath)
-        val autoRegionEdit = if (regionEdit == null &&
+        val canAutoRegionEdit = regionEdit == null &&
             first.imagePath.isNotBlank() &&
-            ComicRepair.isLocalizedDefect(report) &&
+            ComicRepair.isLocalizedDefect(report, first) &&
             ComicExporter.isDecodableImage(firstFile) &&
             (config == null || (config.providerType != ImageProviderType.LOCAL_KEYFRAME && config.effectiveReferenceLimit() > 0))
-        ) {
+        val autoRegionEdit = if (canAutoRegionEdit) {
             ComicRegionEditElement(
                 originalImageFile = firstFile,
                 maskFile = null,
@@ -2233,13 +2206,12 @@ class ComicGenerationPipeline(
         }
         val forceHeadOnly = report.recommendedRepairAction == ComicRepairAction.REDRAW_HEAD_ONLY_REF ||
             SceneStateTracker.resolveHeadOnlyCharacters(evaluated).isNotEmpty()
-        val repairedRaw = draw(
-            evaluated.copy(visualPrompt = repair, repairPrompt = repair, revision = first.revision + 1),
+        val repaired = draw(
+            evaluated.copy(visualPrompt = repair, repairPrompt = repair, revision = first.revision + 1, observedStates = emptyList()),
             redraw = true,
             regionEditOverride = autoRegionEdit,
             forceHeadOnlyRef = forceHeadOnly
         )
-        val repaired = harmonizeToneIfEnabled(repairedRaw)
         if (repaired.status != ComicPanelStatus.READY) {
             return evaluated.failed(repaired.errorMessage.ifBlank { report.summary }).copy(repairPrompt = repair)
         }
@@ -2546,7 +2518,7 @@ class ComicGenerationPipeline(
         if (seed != null) combinedContext += ComicRenderSeedElement(seed)
         if (regionEdit != null) combinedContext += regionEdit
         return withContext(combinedContext) {
-            generateFile()
+            imagePermits.withRoute(currentCoroutineContext()[ComicImageRoute]?.config) { generateFile() }
         }
     }
 
@@ -2741,7 +2713,7 @@ class ComicGenerationPipeline(
                 val used = it.actualModelName.ifBlank { it.modelOverride }.trim().lowercase(Locale.ROOT)
                 it.routeReason == "SCENE_ADULT_DIRECT" ||
                     it.routeReason == "MODERATION_FALLBACK" ||
-                    used == fallbackModelLower || used.contains("agnes-image") || used.contains("flash")
+                    used == fallbackModelLower || com.huangguo.drama.domain.model.ImageModelCapabilityRegistry.isAgnesImage(used)
             }
             val sameScene = nonAgnes.filter {
                 currentPanel.sceneName.isBlank() || it.sceneName.equals(currentPanel.sceneName, ignoreCase = true)

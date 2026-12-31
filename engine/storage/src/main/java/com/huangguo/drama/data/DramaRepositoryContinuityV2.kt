@@ -6,6 +6,7 @@ import com.huangguo.drama.domain.model.ActiveContinuityState
 import com.huangguo.drama.domain.model.ArcBaselineCheckpoint
 import com.huangguo.drama.domain.model.ChapterContinuityEvents
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.CharacterContinuityProfile
 import com.huangguo.drama.domain.model.ContinuityV2Category
 import com.huangguo.drama.domain.model.ContinuityV2ProjectSnapshot
@@ -73,7 +74,7 @@ internal fun DramaRepository.foldContinuityV2ForProject(
     val snapshot = continuityV2Store.loadSnapshot(projectId)
     val legacyManual = continuityStateStore.listEntries(projectId)
         .filter { it.origin == ContinuityOrigin.MANUAL && it.isActive }
-    val nameToId = characters.associate { it.name to it.id }
+    val nameToId = CharacterNameMatcher.buildUniqueNameIndex(characters)
     val result = ContinuityFoldEngine.foldProject(
         ContinuityFoldInput(
             projectId = projectId,

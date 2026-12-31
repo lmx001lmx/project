@@ -147,6 +147,32 @@ internal fun ComicBookStore.commitPanelCandidatesImpl(
     }
 }
 
+internal fun ComicPanel.withCandidateArtwork(
+    chosen: ComicPanelCandidate,
+    updatedHistory: List<String>
+): ComicPanel = copy(
+    imagePath = chosen.imagePath,
+    actualModelName = chosen.actualModelName, routeReason = chosen.routeReason,
+    observedStates = chosen.review?.observedStates.orEmpty(),
+    drawnStyle = chosen.drawnStyle,
+    renderedPath = "",
+    status = ComicPanelStatus.READY,
+    revision = revision + 1,
+    seed = chosen.seed,
+    qualityScore = chosen.qualityScore,
+    qualityStatus = chosen.qualityStatus,
+    isPlaceholder = false,
+    usedRemote = true,
+    originalScore = null,
+    recheckResult = chosen.review?.copy(panelIndex = panelIndex),
+    repairPrompt = "",
+    needsRedraw = false, replacementRevision = null,
+    failureReason = chosen.review?.takeUnless { it.passed }?.summary.orEmpty(),
+    errorMessage = "",
+    historyStyles = stylesForHistory(updatedHistory),
+    historyImagePaths = updatedHistory
+)
+
 /**
  * 从多候选中选定一张晋升为正式成图（将旧图压入 historyImagePaths，递增 revision）。
  */
@@ -180,29 +206,7 @@ internal fun ComicBookStore.selectPanelCandidateImpl(
         }
     }.distinct()
     val updatedPanels = existing.panels.toMutableList().apply {
-        set(
-            idx,
-            panel.copy(
-                imagePath = chosen.imagePath,
-                drawnStyle = chosen.drawnStyle,
-                renderedPath = "",
-                status = ComicPanelStatus.READY,
-                revision = panel.revision + 1,
-                seed = chosen.seed ?: panel.seed,
-                qualityScore = chosen.qualityScore,
-                qualityStatus = chosen.qualityStatus,
-                isPlaceholder = false,
-                usedRemote = true,
-                originalScore = null,
-                recheckResult = null,
-                repairPrompt = "",
-                needsRedraw = false,
-                failureReason = "",
-                errorMessage = "",
-                historyStyles = panel.stylesForHistory(updatedHistory),
-                historyImagePaths = updatedHistory
-            )
-        )
+        set(idx, panel.withCandidateArtwork(chosen, updatedHistory))
     }
     val updated = existing.copy(
         panels = updatedPanels,

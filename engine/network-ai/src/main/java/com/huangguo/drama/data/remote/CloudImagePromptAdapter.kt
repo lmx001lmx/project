@@ -32,6 +32,7 @@ import com.huangguo.drama.domain.model.ImageHostConfig
 import com.huangguo.drama.domain.model.ImageHostMode
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageModelFamily
+import com.huangguo.drama.domain.model.ImageModelCapabilityRegistry
 import com.huangguo.drama.domain.model.ImageProviderType
 import com.huangguo.drama.domain.model.SceneAsset
 import kotlinx.coroutines.CancellationException
@@ -77,7 +78,8 @@ class CloudImagePanelContext(
     val cloudSafetyTier: WebtoonCloudSafetyTier? = null,
     val compactPromptForNl: Boolean = true,
     val forceHeadOnlyRef: Boolean = false,
-    val modelFamily: ImageModelFamily = ImageModelFamily.AUTO
+    val modelFamily: ImageModelFamily = ImageModelFamily.AUTO,
+    val headOnlyCharacterNames: Set<String> = emptySet()
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<CloudImagePanelContext>
 }
@@ -96,15 +98,13 @@ fun isNaturalLanguageCloudModel(
     ImageModelFamily.AUTO -> NL_CLOUD_MODEL_REGEX.containsMatchIn(modelName.trim())
 }
 
-private val AGNES_MODEL_REGEX = Regex("""(?:^|[/:])agnes(?:-image)?(?:-|/|${'$'})|agnes-image""", RegexOption.IGNORE_CASE)
-
 internal fun isAgnesImageModel(
     modelName: String,
     modelFamily: ImageModelFamily = ImageModelFamily.AUTO
 ): Boolean = when (modelFamily) {
     ImageModelFamily.AGNES_IMAGE_25_FLASH -> true
     ImageModelFamily.GPT_IMAGE_26_SUNBURST -> false
-    ImageModelFamily.AUTO -> AGNES_MODEL_REGEX.containsMatchIn(modelName.trim())
+    ImageModelFamily.AUTO -> ImageModelCapabilityRegistry.matchesAgnesImageName(modelName)
 }
 
 /**
@@ -150,10 +150,11 @@ fun resolveAgnesSizeTier(size: String): String {
     val w = dims.groupValues[1].toLongOrNull() ?: return "2K"
     val h = dims.groupValues[2].toLongOrNull() ?: return "2K"
     val area = w * h
+    val maxDim = maxOf(w, h)
     return when {
         area <= 1_200_000L -> "1K"
         area <= 4_500_000L -> "2K"
-        area <= 9_500_000L -> "3K"
+        area <= 7_000_000L && maxDim <= 3_200L -> "3K"
         else -> "4K"
     }
 }
@@ -161,9 +162,12 @@ fun resolveAgnesSizeTier(size: String): String {
 private val AGNES_BATHROOM_SCENE_REGEX = Regex("""卫生间|浴室|淋浴|花洒|水龙头|bathroom|shower""", RegexOption.IGNORE_CASE)
 private val AGNES_BEDSHEET_CONFLICT_REGEX = Regex("""柔软被褥[、,，]?床单褶皱|柔软被褥|床单褶皱|被褥遮挡""")
 private val AGNES_LV_BADGE_REGEX = Regex("""Lv\.\d+\s*""", RegexOption.IGNORE_CASE)
-private val AGNES_INLINE_NEG_REGEX = Regex("""[，,]\s*避免元素[：:][^。\n]*""")
-private val AGNES_STORY_BIBLE_REGEX = Regex("""(?:^|[。，,\n])\s*(?:全书美术与时代设定(?:锚点|摘要)（Story Bible）[：:]|【全书美术与时代设定(?:锚点|摘要)（Story Bible）】|【Story Bible】)[^。\n]*[。]?""")
-private val CLOUD_NARRATION_ECHO_REGEX = Regex("""[，,]\s*(?:叙事旁白氛围|角色内心独白情绪)[：:][^。；\n]*""")
+private val AGNES_INLINE_NEG_REGEX = Regex("""(?:^|[，,。；;\n])\s*避免元素[：:][^。\n]*""")
+private val AGNES_STORY_BIBLE_REGEX = Regex(
+    """(?:^|[。，,；;\n])\s*(?:全书美术与时代设定(?:锚点|摘要)（Story Bible）[：:]|【全书美术与时代设定(?:锚点|摘要)（Story Bible）】|【Story Bible】)[\s\S]*?(?=(?:\n?\s*【)|(?:\n?\s*画质与约束)|$)"""
+)
+private val CLOUD_NARRATION_ECHO_REGEX = Regex("""(?:^|[，,。；;\n])\s*(?:叙事旁白氛围|角色内心独白情绪)[：:][^。；\n]*""")
+private val CLOUD_AXIS_TERM_REGEX = Regex("""180°轴线[^。；;\n]*[。；;]?""")
 private val CLOUD_DARK_LIGHTING_REGEX = Regex("""暗室|未开灯|昏暗|夜景|深夜|凌晨|冷暖逆光|dark room|dimly lit|unlit""", RegexOption.IGNORE_CASE)
 private val CLOUD_CONFLICT_WARM_STYLE_REGEX = Regex(""",?\s*(?:soft warm indoor lighting(?: with gentle bloom and rim light)?|vibrant yet harmonious colors)""", RegexOption.IGNORE_CASE)
 
@@ -175,6 +179,7 @@ private val CLOUD_CONFLICT_WARM_STYLE_REGEX = Regex(""",?\s*(?:soft warm indoor 
 internal fun normalizeCloudWebtoonPrompt(prompt: String): String {
     var out = AGNES_LV_BADGE_REGEX.replace(prompt, "")
     out = CLOUD_NARRATION_ECHO_REGEX.replace(out, "")
+    out = CLOUD_AXIS_TERM_REGEX.replace(out, "")
     if (CLOUD_DARK_LIGHTING_REGEX.containsMatchIn(out)) {
         out = CLOUD_CONFLICT_WARM_STYLE_REGEX.replace(out, "")
     }
@@ -247,174 +252,107 @@ fun sanitizeNegativeForNaturalLanguageCloud(
 fun resolveCloudPromptBudget(
     modelName: String,
     modelFamily: ImageModelFamily = ImageModelFamily.AUTO
-): Int = when (modelFamily) {
-    ImageModelFamily.GPT_IMAGE_26_SUNBURST -> 1600
-    ImageModelFamily.AGNES_IMAGE_25_FLASH -> 1050
-    ImageModelFamily.AUTO -> {
-        val m = modelName.trim().lowercase()
-        when {
-            m.contains("sunburst") || m.contains("gpt-image") -> 1600
-            m.contains("agnes-image") || m.contains("flash") -> 1050
-            else -> 1200
-        }
-    }
-}
+): Int = ImageModelCapabilityRegistry.promptBudget(modelName, modelFamily)
 
 private val NL_HARD_LOCK_REF_REGEX = Regex(
     """第\s*\d+\s*张图用于|image\s*\[?\d+\]?|left\s+subject|right\s+subject|upper\s+subject|lower\s+subject""",
     RegexOption.IGNORE_CASE
 )
 
-/**
- * 为云端自然语言模型精简超长提示词：
- * 优先保留核心主体、参考图槽位映射、褪衣/着装锁、光影/眼神/微表情与无文字约束，仅按需压缩背景/Story Bible/重复说明段；
- * 支持中英文句号、换行以及超长纯逗号分句切分，避免 ComicArtStyle / 导演长串被整体截断丢失关键指令。
- */
-fun compactPromptForNaturalLanguageCloud(
-    prompt: String,
-    modelName: String,
-    maxChars: Int = resolveCloudPromptBudget(modelName),
-    safetyTier: WebtoonCloudSafetyTier? = null,
-    modelFamily: ImageModelFamily = ImageModelFamily.AUTO
-): String {
-    if (!isNaturalLanguageCloudModel(modelName, modelFamily)) return prompt
-    val isAgnes = isAgnesImageModel(modelName, modelFamily)
-    // 无审核兜底模型 Agnes 直出原始顶通张力描述，不经 cloudSafetyTier 软化遮挡
-    val safeBase = if (isAgnes) prompt else (safetyTier?.sanitizeCloudVisualPrompt(prompt) ?: prompt)
-    val modelAdapted = if (isAgnes) adaptPromptForAgnesManhwa(safeBase) else normalizeCloudWebtoonPrompt(safeBase)
-    val budget = maxChars.coerceAtLeast(1)
-    val normalized = modelAdapted.replace(Regex("""[ \t]{2,}"""), " ").trim()
-    if (normalized.length <= budget) {
-        val compact = normalized.replace(Regex("""\s*\n+\s*"""), " ").trim()
-        if (!isAgnes) return compact
-        val parts = compact
-            .split(Regex("""(?<=[。；;])\s*"""))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        val styleIdx = parts.indexOfFirst { it.startsWith("视觉画风") || it.startsWith("【风格】") }
-        return if (styleIdx > 0) {
-            (listOf(parts[styleIdx]) + parts.filterIndexed { i, _ -> i != styleIdx }).joinToString(" ").trim()
-        } else {
-            compact
-        }
+private val NL_HARD_LOCK_KEYWORDS = listOf(
+    "wardrobe state", "着装状态", "服饰状态锁", "no text", "无文字",
+    "no watermark", "无水印", "spatial identity lock", "身份锁定",
+    "多角色同框", "站位锚点"
+)
+
+private val NL_CRITICAL_KEYWORDS = listOf(
+    "camera", "角色外貌", "视觉画风", "rim light", "backlight",
+    "bokeh", "逆光", "浅景深", "gaze", "眼神", "blush", "微表情",
+    "eye contact", "eyeline", "视线", "action beat", "safe zone",
+    "情绪氛围", "two-shot", "character appearance lock", "光影",
+    "lighting", "height contrast", "biting lower lip", "trembling", "faceless"
+)
+
+private fun isCloudHardLock(seg: String): Boolean {
+    val l = seg.lowercase()
+    return NL_HARD_LOCK_KEYWORDS.any { l.contains(it) } || NL_HARD_LOCK_REF_REGEX.containsMatchIn(seg)
+}
+
+private fun isCloudCriticalSegment(seg: String): Boolean {
+    if (isCloudHardLock(seg)) return true
+    val l = seg.lowercase()
+    return NL_CRITICAL_KEYWORDS.any { l.contains(it) }
+}
+
+private fun cloudHardLockRank(seg: String): Int {
+    val l = seg.lowercase()
+    return when {
+        l.contains("no text") || l.contains("无文字") -> 3
+        l.contains("wardrobe state") || l.contains("着装状态") || l.contains("服饰状态锁") -> 2
+        l.contains("spatial identity lock") || l.contains("身份锁定") ||
+            l.contains("多角色同框") || l.contains("站位锚点") ||
+            NL_HARD_LOCK_REF_REGEX.containsMatchIn(seg) -> 1
+        else -> 0
     }
-    val coarseSegments = normalized
+}
+
+private fun splitCloudSegments(normalized: String, budget: Int, isAgnes: Boolean): List<String> {
+    val coarse = normalized
         .split(Regex("""(?<=[。；;])\s*|\n+|\s*\.\s+(?=[A-Za-z\u4e00-\u9fa5【])"""))
         .map { it.trim().trimEnd('。', '；', ';') }
         .filter { it.isNotEmpty() }
-    val segments = buildList {
-        for (seg in coarseSegments) {
-            if (seg.length > 220 || (coarseSegments.size == 1 && seg.length > budget)) {
-                val sub = seg.split(Regex("""\s*[,，]\s*"""))
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
+    val expanded = buildList {
+        for (seg in coarse) {
+            if (seg.length > 220 || (coarse.size == 1 && seg.length > budget)) {
+                val sub = seg.split(Regex("""\s*[,，]\s*""")).map { it.trim() }.filter { it.isNotEmpty() }
                 if (sub.size > 1) addAll(sub) else add(seg)
             } else {
                 add(seg)
             }
         }
     }.distinct()
-    val filteredSegments = if (isAgnes) {
-        segments.filterNot { seg ->
-            seg.startsWith("全书美术与时代设定锚点") ||
-                seg.startsWith("【全书美术与时代设定锚点") ||
-                seg.startsWith("【Story Bible】")
-        }.ifEmpty { segments }
-    } else {
-        segments
-    }
-    val styleSegment = if (isAgnes) {
-        filteredSegments.firstOrNull { seg ->
-            seg.startsWith("视觉画风") || seg.startsWith("【风格】")
-        }
-    } else {
-        null
-    }
-    val orderedSegments = if (styleSegment != null && filteredSegments.first() != styleSegment) {
-        listOf(styleSegment) + filteredSegments.filterNot { it == styleSegment }
-    } else {
-        filteredSegments
-    }
-    val subjectLead = orderedSegments.first()
-    val tailSegments = orderedSegments.drop(1)
-    fun isHardLock(seg: String): Boolean {
-        val l = seg.lowercase()
-        return l.contains("wardrobe state") || l.contains("严禁画回") ||
-            l.contains("防穿回") || l.contains("着装状态") ||
-            l.contains("no text") || l.contains("无文字") ||
-            l.contains("no watermark") || l.contains("无水印") ||
-            l.contains("spatial identity lock") || l.contains("身份锁定") ||
-            l.contains("多角色同框") || l.contains("站位锚点") ||
-            NL_HARD_LOCK_REF_REGEX.containsMatchIn(seg)
-    }
-    fun isCritical(seg: String): Boolean {
-        val l = seg.lowercase()
-        return isHardLock(seg) || l.contains("camera") ||
-            l.contains("角色外貌") || l.contains("视觉画风") ||
-            l.contains("rim light") || l.contains("backlight") ||
-            l.contains("bokeh") || l.contains("逆光") ||
-            l.contains("浅景深") || l.contains("gaze") ||
-            l.contains("眼神") || l.contains("blush") ||
-            l.contains("微表情") || l.contains("eye contact") ||
-            l.contains("eyeline") || l.contains("视线") ||
-            l.contains("action beat") || l.contains("180°轴线") ||
-            l.contains("safe zone") || l.contains("情绪氛围") ||
-            l.contains("spatial identity lock") || l.contains("two-shot") ||
-            l.contains("character appearance lock") || l.contains("光影") ||
-            l.contains("lighting") || l.contains("height contrast") ||
-            l.contains("biting lower lip") || l.contains("trembling") || l.contains("faceless")
-    }
-    val hardLocks = tailSegments.filter(::isHardLock)
-        .sortedByDescending { seg ->
-            val l = seg.lowercase()
-            when {
-                l.contains("no text") || l.contains("无文字") -> 3
-                l.contains("wardrobe state") || l.contains("严禁画回") ||
-                    l.contains("防穿回") || l.contains("着装状态") -> 2
-                l.contains("spatial identity lock") || l.contains("身份锁定") ||
-                    l.contains("多角色同框") || l.contains("站位锚点") ||
-                    NL_HARD_LOCK_REF_REGEX.containsMatchIn(seg) -> 1
-                else -> 0
-            }
-        }
-        .map { it.take(260) }
-    val softCritical = tailSegments.filter { isCritical(it) && !isHardLock(it) }.map { it.take(160) }
-    val rest = tailSegments.filterNot(::isCritical)
+    val filtered = if (!isAgnes) expanded else expanded.filterNot { seg ->
+        seg.startsWith("全书美术与时代设定锚点") || seg.startsWith("【全书美术与时代设定锚点") ||
+            seg.startsWith("全书美术与时代设定摘要") || seg.startsWith("【全书美术与时代设定摘要") ||
+            seg.startsWith("【Story Bible】")
+    }.ifEmpty { expanded }
+    val styleSeg = if (isAgnes) filtered.firstOrNull { it.startsWith("视觉画风") || it.startsWith("【风格】") } else null
+    return if (styleSeg != null && filtered.first() != styleSeg) {
+        listOf(styleSeg) + filtered.filterNot { it == styleSeg }
+    } else filtered
+}
+
+private fun frontLoadAgnesStyle(compact: String): String {
+    val parts = compact.split(Regex("""(?<=[。；;])\s*""")).map { it.trim() }.filter { it.isNotEmpty() }
+    val styleIdx = parts.indexOfFirst { it.startsWith("视觉画风") || it.startsWith("【风格】") }
+    return if (styleIdx > 0) {
+        (listOf(parts[styleIdx]) + parts.filterIndexed { i, _ -> i != styleIdx }).joinToString(" ").trim()
+    } else compact
+}
+
+private fun assembleCompactedCloudPrompt(ordered: List<String>, budget: Int): String {
+    val tail = ordered.drop(1)
+    val hardLocks = tail.filter(::isCloudHardLock).sortedByDescending(::cloudHardLockRank).map { it.take(260) }
+    val softCritical = tail.filter { isCloudCriticalSegment(it) && !isCloudHardLock(it) }.map { it.take(160) }
+    val rest = tail.filterNot(::isCloudCriticalSegment)
     val reservedForLocks = minOf(hardLocks.sumOf { it.length + 2 }, (budget * 0.62f).toInt())
     val minLead = minOf(80, (budget * 0.45f).toInt().coerceAtLeast(1))
     val maxLead = (budget * 0.45f).toInt().coerceAtLeast(minLead)
     val leadMax = (budget - reservedForLocks).coerceIn(minLead, maxLead)
     val selected = linkedSetOf<String>()
-    var length = 0
-    val clippedLead = subjectLead.take(leadMax)
-    selected += clippedLead
-    length += clippedLead.length
+    val lead = ordered.first().take(leadMax)
+    selected += lead
+    var length = lead.length
     for (seg in hardLocks) {
         val l = seg.lowercase()
-        val mustKeep = l.contains("wardrobe state") || l.contains("no text") || l.contains("无文字") ||
-            l.contains("严禁画回") || l.contains("防穿回") || l.contains("着装状态") ||
-            l.contains("spatial identity lock") || l.contains("身份锁定") ||
-            l.contains("多角色同框") || l.contains("站位锚点")
+        val mustKeep = NL_HARD_LOCK_KEYWORDS.any { it != "no watermark" && it != "无水印" && l.contains(it) }
         if (length + seg.length + 2 <= budget) {
             selected += seg
             length += seg.length + 2
-        } else if (mustKeep) {
-            val remaining = budget - length - 2
-            if (remaining >= 24) {
-                selected += seg.take(remaining)
-                length += remaining + 2
-            } else if (remaining > 0 && (
-                    l.contains("no text") || l.contains("无文字") ||
-                        l.contains("wardrobe state") || l.contains("严禁画回") ||
-                        l.contains("防穿回") || l.contains("着装状态")
-                    )
-            ) {
-                val clipped = seg.take(minOf(48, remaining))
-                if (clipped.isNotEmpty()) {
-                    selected += clipped
-                    length += clipped.length + 2
-                }
-            }
+        } else if (mustKeep && budget - length - 2 >= 24) {
+            val rem = budget - length - 2
+            selected += seg.take(rem)
+            length += rem + 2
         }
     }
     for (seg in softCritical) {
@@ -424,16 +362,44 @@ fun compactPromptForNaturalLanguageCloud(
         }
     }
     for (seg in rest) {
-        val clipped = when {
-            seg.startsWith("全书美术与时代设定锚点") || seg.startsWith("【Story Bible】") -> seg.take(160)
-            seg.startsWith("连续性约束") || seg.startsWith("【跨镜连续性") -> seg.take(180)
-            else -> seg.take(220)
+        val cap = when {
+            seg.startsWith("全书美术与时代设定锚点") || seg.startsWith("【Story Bible】") -> 160
+            seg.startsWith("连续性约束") || seg.startsWith("【跨镜连续性") -> 180
+            else -> 220
         }
+        val clipped = seg.take(cap)
         if (length + clipped.length + 2 > budget) continue
         selected += clipped
         length += clipped.length + 2
     }
-    return selected.joinToString(". ").ifBlank { normalized.take(budget) }
+    return selected.joinToString(". ")
+}
+
+/**
+ * 为云端自然语言模型精简超长提示词：
+ * 优先保留核心主体、参考图槽位映射、褪衣/着装锁、光影/眼神/微表情与无文字约束，仅按需压缩背景/Story Bible/重复说明段；
+ * 支持中英文句号、换行以及超长纯逗号分句切分，避免 ComicArtStyle / 导演长串被整体截断丢失关键指令。
+ */
+fun compactPromptForNaturalLanguageCloud(
+    prompt: String,
+    modelName: String,
+    maxChars: Int? = null,
+    safetyTier: WebtoonCloudSafetyTier? = null,
+    modelFamily: ImageModelFamily = ImageModelFamily.AUTO
+): String {
+    if (!isNaturalLanguageCloudModel(modelName, modelFamily)) return prompt
+    val isAgnes = isAgnesImageModel(modelName, modelFamily)
+    // 无审核兜底模型 Agnes 直出原始顶通张力描述，不经 cloudSafetyTier 软化遮挡
+    val safeBase = if (isAgnes) prompt else (safetyTier?.sanitizeCloudVisualPrompt(prompt) ?: prompt)
+    val modelAdapted = if (isAgnes) adaptPromptForAgnesManhwa(safeBase) else normalizeCloudWebtoonPrompt(safeBase)
+    val budget = (maxChars ?: resolveCloudPromptBudget(modelName, modelFamily)).coerceAtLeast(1)
+    val normalized = modelAdapted.replace(Regex("""[ \t]{2,}"""), " ").trim()
+    if (normalized.length <= budget) {
+        val compact = normalized.replace(Regex("""\s*\n+\s*"""), " ").trim()
+        return if (isAgnes) frontLoadAgnesStyle(compact) else compact
+    }
+    val ordered = splitCloudSegments(normalized, budget, isAgnes)
+    return assembleCompactedCloudPrompt(ordered, budget).ifBlank { normalized.take(budget) }
 }
 
 private val REF_INDEX_TOKEN_REGEX = Regex(

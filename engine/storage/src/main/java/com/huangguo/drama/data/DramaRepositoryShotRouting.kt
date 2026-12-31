@@ -29,7 +29,8 @@ import kotlin.coroutines.CoroutineContext
  * 避免修改 Detekt 基线锁定的方法签名。
  */
 internal class ShotImageOverrideConfig(
-    val config: ImageModelConfig
+    val config: ImageModelConfig,
+    val verifyRoute: suspend () -> Unit = {}
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ShotImageOverrideConfig>
 }
@@ -43,11 +44,16 @@ internal fun hasUndressedShotLock(settings: ShotImageSettings): Boolean =
     settings.wardrobeState.suppressesBaseWardrobe ||
         settings.characterWardrobeStates.values.any { it.suppressesBaseWardrobe }
 
-internal suspend fun DramaRepository.resolveShotImageConfigWithAdultDirect(
-    settings: ShotImageSettings
+suspend fun DramaRepository.resolveShotImageConfig(
+    shot: StoryboardShot,
+    settings: ShotImageSettings = readShotImageSettings(shot)
 ): ImageModelConfig {
-    currentCoroutineContext()[ShotImageOverrideConfig]?.let { return it.config }
-    val base = configStore.imageConfigForShot(settings.profileId)
+    currentCoroutineContext()[ShotImageOverrideConfig]?.let {
+        it.verifyRoute()
+        return it.config
+    }
+    val base = if (settings.profileId.isNotBlank()) configStore.imageConfigForShot(settings.profileId)
+        else resolveImageConfigForProject(shot.projectId)
     if (settings.profileId.isNotBlank() || !hasUndressedShotLock(settings)) return base
     val fallback = configStore.resolveFallbackImageConfig(base) ?: return base
     return if (fallback.isAgnesImage() && !fallback.sameBillingRoute(base)) fallback else base
@@ -208,24 +214,33 @@ internal data class ShotFallbackContext(
     val action: String
 )
 
+internal data class RoutedShotImage(val localFile: File, val modelName: String)
+
 internal suspend fun DramaRepository.executeWithShotModerationFallback(
     context: ShotFallbackContext,
     beforeFallbackDispatch: suspend () -> Unit,
     primaryBlock: suspend () -> ImageGenerationResult,
     fallbackBlock: suspend (fallbackCfg: ImageModelConfig) -> ImageGenerationResult
-): ImageGenerationResult {
+): RoutedShotImage {
     val primaryAttempt = runCatching { primaryBlock() }
-    primaryAttempt.getOrNull()?.let { return it }
+    primaryAttempt.getOrNull()?.let { return RoutedShotImage(it.localFile, context.primaryConfig.modelName) }
     val primaryError = primaryAttempt.exceptionOrNull()!!
     if (primaryError is CancellationException || !primaryError.isModerationRefusal()) throw primaryError
     val fallbackCfg = resolveModerationFallbackForShot(context.primaryConfig) ?: throw primaryError
-    val effectiveFallback = readShotImageSettings(context.shot).applyComfyOverrides(fallbackCfg)
+    val fallbackSettings = readShotImageSettings(context.shot)
+    val effectiveFallback = fallbackSettings.applyComfyOverrides(fallbackCfg)
     val fallbackCost = estimateImageCallCostCny(fallbackCfg)
     return withMediaBudgetReservation(
         projectId = context.project.id,
         estimatedCostCny = fallbackCost,
         stageLabel = "${context.stageLabel}(兜底:${fallbackCfg.modelName})",
-        beforeDispatch = beforeFallbackDispatch
+        beforeDispatch = {
+            beforeFallbackDispatch()
+            check(readShotImageSettings(context.shot) == fallbackSettings) { "分镜生图设置已变化，请重新确认" }
+            val live = configStore.resolveFallbackImageConfig(context.primaryConfig)
+                ?.let { fallbackSettings.applyComfyOverrides(it) }
+            check(effectiveFallback.sameBillingRoute(live)) { "兜底绘图档案已变化，请重新确认" }
+        }
     ) { charge ->
         val result = withContext(ShotImageOverrideConfig(effectiveFallback)) {
             fallbackBlock(effectiveFallback)
@@ -252,7 +267,7 @@ internal suspend fun DramaRepository.executeWithShotModerationFallback(
                 )
             )
         }
-        result
+        RoutedShotImage(result.localFile, effectiveFallback.modelName)
     }
 }
 

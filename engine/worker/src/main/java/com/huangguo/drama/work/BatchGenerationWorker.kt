@@ -71,9 +71,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.supervisorScope
@@ -234,7 +232,8 @@ class BatchGenerationWorker(
             val store = WorkerCheckpointStore(applicationContext, id.toString())
             if (result != null && (isWorkSuccess(result) || isWorkFailure(result) ||
                     store.load(name)?.lastStage != STAGE_TIMEOUT_CHECKPOINT)) {
-                if (isWorkSuccess(result)) store.deleteIfNotPaused(name)
+                // Comic completion owns both the manifest and checkpoint. A warning is also a WorkManager success.
+                if (mode != MODE_BATCH_COMIC && isWorkSuccess(result)) store.deleteIfNotPaused(name)
                 return result
             }
             val spec = BackgroundJobSpec.fromTags(tags)
@@ -259,6 +258,8 @@ class BatchGenerationWorker(
                     enableAutoLipSync = spec?.enableAutoLipSync ?: base.enableAutoLipSync,
                     maxBudgetCny = spec?.maxBudgetCny ?: base.maxBudgetCny,
                     targetShotCount = spec?.targetShotCount ?: base.targetShotCount,
+                    maxConcurrency = spec?.maxConcurrency ?: base.maxConcurrency,
+                    preferFallbackModel = spec?.preferFallbackModel ?: base.preferFallbackModel,
                     comicManifestPath = base.comicManifestPath.ifEmpty { spec?.comicManifestPath.orEmpty() },
                     comicRouteDigest = spec?.comicRouteDigest ?: base.comicRouteDigest,
                     batchId = base.batchId.ifBlank { spec?.ledgerId.orEmpty() },
@@ -550,7 +551,7 @@ class BatchGenerationWorker(
         const val STAGE_COMPLETED = "completed"
         const val STAGE_COMPLETED_WITH_WARNINGS = "completed_with_warnings"
         const val STAGE_PAUSED = "paused"
-        const val STAGE_TIMEOUT_CHECKPOINT = "已接近 Android 15 后台保活 5.5 小时上限，已保存断点等待自动续跑"
+        const val STAGE_TIMEOUT_CHECKPOINT = "已接近 Android 15 后台保活 5.5 小时上限，已保存断点，请打开应用续跑"
         const val MAX_RETRY_ATTEMPTS = 2
         const val NOTIFICATION_ID_BASE = 41000
         const val NOTIFICATION_ID_RANGE = 10000
@@ -637,11 +638,6 @@ class BatchGenerationWorker(
         internal fun isSunburstOrGptImageModel(modelName: String?): Boolean {
             val normalized = modelName?.trim()?.lowercase(Locale.ROOT).orEmpty()
             return normalized.contains("sunburst") || normalized.contains("gpt-image")
-        }
-
-        internal fun isAgnesOrFlashImageModel(modelName: String?): Boolean {
-            val normalized = modelName?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            return normalized.contains("agnes-image") || normalized.contains("flash")
         }
 
         internal fun resolveDualModelConcurrencyLimit(
@@ -821,7 +817,7 @@ class BatchGenerationWorker(
             ?: return Result.failure(workDataOf(KEY_PROJECT_ID to projectId, KEY_ERROR_MESSAGE to "漫画批次清单身份无效"))
 
         val preferFallbackModel = inputData.getBoolean(KEY_PREFER_FALLBACK_MODEL, false)
-        val rawQueuedRoutes = inputData.getString(KEY_COMIC_ROUTE_DIGEST).orEmpty()
+        val queuedRoutes = inputData.getString(KEY_COMIC_ROUTE_DIGEST).orEmpty()
         val total = savedMeta.chapters.size
         val comicStore = app.comicBookStore
         val pipeline = app.comicGenerationPipeline
@@ -830,6 +826,8 @@ class BatchGenerationWorker(
         val fallbackImageConfig = if (preferFallbackModel) {
             repository.resolveFallbackImageConfig(primaryImageConfig)
                 ?.takeIf { !it.sameBillingRoute(primaryImageConfig) }
+                ?: return Result.failure(workDataOf(KEY_PROJECT_ID to projectId,
+                    KEY_ERROR_MESSAGE to "兜底绘图模型不可用或与主模型相同，请重新核对模型后续跑"))
         } else null
         val imageConfig = fallbackImageConfig ?: primaryImageConfig
         val executionOverride = if (preferFallbackModel && fallbackImageConfig != null) {
@@ -843,7 +841,6 @@ class BatchGenerationWorker(
                 ?.takeIf { !it.first.requiresApiKey || it.second.isNotBlank() }
         } else null
         val liveRoutes = comicRouteDigest(imageConfig, scriptSlot, visionSlot)
-        val queuedRoutes = if (preferFallbackModel) liveRoutes else rawQueuedRoutes
         val legacyRoutes = legacyComicRouteDigest(imageConfig, imageCost, scriptSlot, visionSlot)
         val costs = OperationCosts(id = batchId)
         var lastRecordedCost = 0.0
@@ -859,7 +856,7 @@ class BatchGenerationWorker(
         }
         currentCoroutineContext().ensureActive()
         val (meta, carriedCost) = checkpointStore.admitComicWork(canonicalManifest, savedMeta, workName,
-            inputData.getLong(KEY_RESUME_VERSION, -1L), effectiveBudget, recordedCost, queuedRoutes, liveRoutes, legacyRoutes) { cid ->
+            inputData.getLong(KEY_RESUME_VERSION, -1L), effectiveBudget, recordedCost, queuedRoutes, liveRoutes, legacyRoutes, preferFallbackModel) { cid ->
             comicStore.loadChapter(projectId, cid)
         }
         val maxBudgetCny = meta.maxBudgetCny
@@ -878,10 +875,8 @@ class BatchGenerationWorker(
         }
         val batchContext = BatchCostContext(batchId)
         var previousContinuity = ""
-        val maxImageConcurrency = imageConfig.effectiveMaxConcurrency()
-        val sunburstSemaphore = Semaphore(minOf(maxImageConcurrency, SUNBURST_MAX_CONCURRENCY))
-        val flashSemaphore = Semaphore(maxImageConcurrency)
-        val effectiveBatchImageConcurrency = resolveDualModelConcurrencyLimit(imageConfig.modelName, maxImageConcurrency)
+        // Pipeline limits individual requests once the primary, override or fallback route is resolved.
+        val effectiveBatchImageConcurrency = imageConfig.effectiveMaxConcurrency()
         val moderationWarnings = mutableListOf<String>()
         val comicLogger = java.util.logging.Logger.getLogger("BatchGenerationWorker")
 
@@ -977,12 +972,7 @@ class BatchGenerationWorker(
                             repository.requireProductionAllowed(projectId)
 
                             comicTarget = null
-                            val chapterSemaphore = if (isSunburstOrGptImageModel(imageConfig.modelName)) {
-                                sunburstSemaphore
-                            } else {
-                                flashSemaphore
-                            }
-                            suspend fun runChapterLifecycle(): ComicChapter = chapterSemaphore.withPermit {
+                            suspend fun runChapterLifecycle(): ComicChapter =
                                 pipeline.executeBatchChapterLifecycle(
                                     projectId = projectId,
                                     input = input,
@@ -1023,7 +1013,6 @@ class BatchGenerationWorker(
                                     repository.requireProductionAllowed(projectId)
                                     block()
                                 }
-                            }
                             val resultChapter: ComicChapter? = try {
                                 runChapterLifecycle()
                             } catch (err: Exception) {
@@ -1043,7 +1032,7 @@ class BatchGenerationWorker(
                                     isModerationRefusalMessage(it.failureReason) || isModerationRefusalMessage(it.errorMessage)
                                 }
                                 val nonModerationFailedPanels = failedPanels.filterNot { it in moderationPanels }
-                                val hasConfiguredFallback = runCatching {
+                                val hasConfiguredFallback = runCatchingCancellable {
                                     repository.resolveFallbackImageConfig(imageConfig)
                                 }.getOrNull()?.let { fb -> !fb.sameBillingRoute(imageConfig) } == true
                                 val rerunOnFallback = preferFallbackModel && fallbackImageConfig != null
@@ -1055,7 +1044,7 @@ class BatchGenerationWorker(
                                 val primaryOnlyRefusedPanels = moderationPanels.filterNot { it in fallbackRefusedPanels }
                                 when {
                                     nonModerationFailedPanels.isNotEmpty() -> throw err
-                                    hasConfiguredFallback && primaryOnlyRefusedPanels.isNotEmpty() -> throw err
+                                    (hasConfiguredFallback || rerunOnFallback) && primaryOnlyRefusedPanels.isNotEmpty() -> throw err
                                     fallbackRefusedPanels.isNotEmpty() && (hasConfiguredFallback || rerunOnFallback) -> {
                                         val usedDirect = fallbackRefusedPanels.all { it.routeReason == "SCENE_ADULT_DIRECT" }
                                         val detail = when {
@@ -1084,35 +1073,27 @@ class BatchGenerationWorker(
                                             budget.verify()
                                             repository.requireProductionAllowed(projectId)
                                             val rewrittenPrompt = rewritePromptForModerationRetry(panel.visualPrompt, safetyTier)
-                                            val effectivePanelModel = panel.modelOverride.ifBlank { imageConfig.modelName }
-                                            val retrySemaphore = if (isSunburstOrGptImageModel(effectivePanelModel)) {
-                                                sunburstSemaphore
-                                            } else {
-                                                flashSemaphore
-                                            }
                                             reportStage("第${input.chapterNumber}话第${panel.panelIndex + 1}格触发审核拦截，已安全改写并重试 1 次…")
                                             try {
                                                 val latestChapter = workingChapter ?: break
-                                                val retriedChapter = retrySemaphore.withPermit {
-                                                    pipeline.regenerateSinglePanel(
-                                                        projectId = projectId,
-                                                        chapterId = latestChapter.id,
-                                                        panelId = panel.id,
-                                                        promptOverride = rewrittenPrompt,
-                                                        characterPortraitMap = creationCtx.characterPortraitMap,
-                                                        sceneReferenceMap = creationCtx.sceneReferenceMap,
-                                                        characterAppearanceAnchors = creationCtx.characterAppearanceAnchors,
-                                                        sceneConsistencyAnchors = creationCtx.sceneConsistencyAnchors,
-                                                        seed = latestChapter.seed ?: meta.seed,
-                                                        maxRetriesPerPanel = 0,
-                                                        qualityGate = gate,
-                                                        qualityLlmProfile = visionSlot?.first,
-                                                        qualityApiKey = visionSlot?.second.orEmpty(),
-                                                        autoHealFailedPanels = false,
-                                                        expectedChapter = latestChapter,
-                                                        referenceContext = ComicRenderReferenceContext.from(creationCtx)
-                                                    )
-                                                }
+                                                val retriedChapter = pipeline.regenerateSinglePanel(
+                                                    projectId = projectId,
+                                                    chapterId = latestChapter.id,
+                                                    panelId = panel.id,
+                                                    promptOverride = rewrittenPrompt,
+                                                    characterPortraitMap = creationCtx.characterPortraitMap,
+                                                    sceneReferenceMap = creationCtx.sceneReferenceMap,
+                                                    characterAppearanceAnchors = creationCtx.characterAppearanceAnchors,
+                                                    sceneConsistencyAnchors = creationCtx.sceneConsistencyAnchors,
+                                                    seed = latestChapter.seed ?: meta.seed,
+                                                    maxRetriesPerPanel = 0,
+                                                    qualityGate = gate,
+                                                    qualityLlmProfile = visionSlot?.first,
+                                                    qualityApiKey = visionSlot?.second.orEmpty(),
+                                                    autoHealFailedPanels = false,
+                                                    expectedChapter = latestChapter,
+                                                    referenceContext = ComicRenderReferenceContext.from(creationCtx)
+                                                )
                                                 workingChapter = retriedChapter
                                                 val retriedPanel = retriedChapter.panels.firstOrNull { it.id == panel.id }
                                                 if (retriedPanel == null || retriedPanel.status == ComicPanelStatus.FAILED || retriedPanel.needsRedraw) {
@@ -1200,7 +1181,7 @@ class BatchGenerationWorker(
                                     batchId = batchId
                                 )
                             }
-                            resultChapter?.id ?: input.chapterId
+                            resultChapter?.id
                         }
                     } catch (stop: IllegalStateException) {
                         if (stop !is BudgetExceededException && stop !is ComicCheckpointException) throw stop
@@ -1274,7 +1255,7 @@ class BatchGenerationWorker(
                             )
                         )
                     } else {
-                        if (moderationWarnings.isEmpty()) {
+                        if (batchProgress.completedChapters == total) {
                             if (checkpointStore.deleteIfNotPaused(workName)) {
                                 ComicBatchCoordinator.removeFinishedManifest(canonicalManifest, batchId)
                             }
@@ -1290,6 +1271,15 @@ class BatchGenerationWorker(
                             val partialPct = ((batchProgress.completedChapters.toFloat() / total.toFloat()) * 100f)
                                 .toInt()
                                 .coerceIn(0, 99)
+                            val pending = total - batchProgress.completedChapters
+                            val summary = "部分完成（$pending 话待复核，已保留断点：${moderationWarnings.take(3).joinToString("；")}）"
+                            checkpointStore.update(workName) { current ->
+                                current?.takeUnless { it.paused }?.copy(
+                                    paused = true, pauseReason = WorkerCheckpoint.PAUSE_REASON_COMIC_CHECKPOINT,
+                                    pauseRefillable = false, lastStage = summary, progressPercent = partialPct,
+                                    currentIndex = batchProgress.completedChapters
+                                )
+                            }
                             Result.success(
                                 workDataOf(
                                     KEY_PROJECT_ID to projectId,
@@ -1297,8 +1287,8 @@ class BatchGenerationWorker(
                                     KEY_STAGE to STAGE_COMPLETED_WITH_WARNINGS,
                                     KEY_PROGRESS_PERCENT to partialPct,
                                     KEY_OK_COUNT to batchProgress.completedChapters,
-                                    KEY_FAIL_COUNT to moderationWarnings.size,
-                                    KEY_STATUS_MESSAGE to "部分完成（含 ${moderationWarnings.size} 处审核拦截跳过，已保留断点：${moderationWarnings.take(3).joinToString("；")}）"
+                                    KEY_FAIL_COUNT to pending,
+                                    KEY_STATUS_MESSAGE to summary
                                 )
                             )
                         }

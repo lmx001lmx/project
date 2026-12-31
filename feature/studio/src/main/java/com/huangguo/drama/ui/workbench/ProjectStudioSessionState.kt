@@ -66,7 +66,10 @@ internal class ProjectStudioSessionState {
     var isImportingNovel by mutableStateOf(false)
     var isImportingNovelFile by mutableStateOf(false)
     var isAdaptingFaithfully by mutableStateOf(false)
-    var isBatchAdaptingFaithfully by mutableStateOf(false)
+    var foregroundBatch by mutableStateOf<ForegroundBatch?>(null)
+    val isBatchAdaptingFaithfully: Boolean get() = foregroundBatch != null
+    var batchDetails by mutableStateOf<String?>(null)
+    val canAdapt: Boolean get() = !isAdaptingFaithfully && !isGeneratingScript && !isImportingNovel && !isImportingNovelFile
     var isExtractingStoryBible by mutableStateOf(false)
     var isUpdatingNovelSource by mutableStateOf(false)
     var isExportingMarkdown by mutableStateOf(false)

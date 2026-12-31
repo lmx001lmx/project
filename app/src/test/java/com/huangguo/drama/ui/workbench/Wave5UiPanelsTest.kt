@@ -124,7 +124,7 @@ class Wave5UiPanelsTest {
         composeRule.onNodeWithTag(Wave5TestTags.SAFETY_PACING_CONTENT).assertDoesNotExist()
         composeRule.onNodeWithTag(Wave5TestTags.SAFETY_RISK_BADGE, useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag(Wave5TestTags.PACING_SCORE_BADGE, useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("超长 3", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("需检查 3", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("节奏 72分", useUnmergedTree = true).assertIsDisplayed()
 
         // 点击头部展开
@@ -132,8 +132,8 @@ class Wave5UiPanelsTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(Wave5TestTags.SAFETY_PACING_CONTENT).assertIsDisplayed()
         composeRule.onNodeWithText("发现 3 个超长提示词，可按需手动缩短。").assertIsDisplayed()
-        composeRule.onNodeWithText("执行长度检查").assertIsDisplayed()
-        composeRule.onNodeWithText("一键缩短超长提示词").assertIsDisplayed()
+        composeRule.onNodeWithText("检查提示词").assertIsDisplayed()
+        composeRule.onNodeWithText("调整内容并缩短提示词").assertIsDisplayed()
         composeRule.onNodeWithText("中段连续 4 镜均为中景，建议穿插特写与 2 秒快切提升张力。").assertIsDisplayed()
 
         // 依次触发四个动作按钮回调

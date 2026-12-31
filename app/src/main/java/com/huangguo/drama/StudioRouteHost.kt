@@ -368,12 +368,13 @@ internal fun StudioRouteContent(
                         .getOrDefault("设定覆盖范围暂不可用，请检查已提取章节")
                 }
             },
-            onBatchAdaptChaptersFaithfully = { projId, episodeIds, targetShotCount, maxConcurrency ->
+            onBatchAdaptChaptersFaithfully = { projId, episodeIds, targetShotCount, maxConcurrency, progress ->
                 repository.batchAdaptChaptersFaithfully(
                     projectId = projId,
                     episodeIds = episodeIds,
                     targetShotCount = targetShotCount,
-                    maxConcurrency = maxConcurrency
+                    maxConcurrency = maxConcurrency,
+                    onProgress = progress
                 )
             },
             onBatchGenerateVisualAssets = { projId ->

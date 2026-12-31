@@ -55,6 +55,7 @@ internal fun ScriptAndAiSplitTab(
     isImportingNovelFile: Boolean = false,
     isAdaptingFaithfully: Boolean = false,
     isBatchAdaptingFaithfully: Boolean = false,
+    batchEpisodeIds: Set<String> = emptySet(),
     isContinuingNext: Boolean,
     onAdaptChapterFaithfully: (episodeId: String, targetShotCount: Int, mode: ChapterScriptMode) -> Unit = { _, _, _ -> },
     onBatchAdaptChaptersFaithfully: (episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Unit = { _, _, _ -> },
@@ -303,7 +304,7 @@ internal fun ScriptAndAiSplitTab(
             NovelImportAndSettingsCard(
                 project = project,
                 episodes = episodes,
-                targets = targets,
+                targets = targets.copy(batchEpisodeIds = batchEpisodeIds),
                 checkedIds = checkedIds,
                 onToggleChapter = toggleChecked,
                 onClearSelection = { checkedIds = emptySet() },

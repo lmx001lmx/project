@@ -322,27 +322,16 @@ fun applyModelAwareReferenceLimit(
     return bindings.applyReferenceBudget(modelAwareReferenceLimit(configuredLimit, modelName, modelFamily)).bindings
 }
 
-/** `agnes-image` / `flash` 对多参考图的身份分离能力较弱，收敛至最多 4 张以防串脸。 */
+/** `agnes-image` 对多参考图的身份分离能力较弱，收敛至最多 4 张以防串脸。 */
 fun modelAwareReferenceLimit(
     configuredLimit: Int,
     modelName: String,
     modelFamily: com.huangguo.drama.domain.model.ImageModelFamily = com.huangguo.drama.domain.model.ImageModelFamily.AUTO
-): Int {
-    val safeConfigured = configuredLimit.coerceAtLeast(0)
-    val isAgnesCap = when (modelFamily) {
-        com.huangguo.drama.domain.model.ImageModelFamily.AGNES_IMAGE_25_FLASH -> true
-        com.huangguo.drama.domain.model.ImageModelFamily.GPT_IMAGE_26_SUNBURST -> false
-        com.huangguo.drama.domain.model.ImageModelFamily.AUTO -> {
-            val lower = modelName.trim().lowercase()
-            lower.contains("agnes-image") || lower.contains("flash")
-        }
-    }
-    return if (isAgnesCap) {
-        minOf(safeConfigured, 4)
-    } else {
-        safeConfigured
-    }
-}
+): Int = com.huangguo.drama.domain.model.ImageModelCapabilityRegistry.clampReferenceLimit(
+    configuredLimit = configuredLimit,
+    modelName = modelName,
+    modelFamily = modelFamily
+)
 
 /** The target is always first. Prefer one angle per actor and one image per other category. */
 fun List<ComicImageBinding>.reviewReferences(target: String): List<ComicImageBinding> = asSequence()

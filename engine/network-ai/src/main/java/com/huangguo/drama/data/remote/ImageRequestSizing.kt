@@ -168,7 +168,7 @@ fun sizedForAspect(config: ImageModelConfig, requestedSize: String, panelSize: S
     val model = config.modelName.trim().lowercase().replace('.', '-')
     val version = seedream.find(model)?.groupValues?.get(1)
     val generation = config.gptImageGeneration()
-    val isAgnes = config.isAgnes25Flash() || model.contains("agnes-image") || model.startsWith("agnes-") || model.contains("/agnes-")
+    val isAgnes = config.isAgnesImage()
     val normalizedRequested = requestedSize.trim().uppercase()
     // Magpie speaks 1K/2K/4K tiers directly. Non-Magpie pixel-grid models keep bare K-tiers untouched
     // unless a concrete panel aspect (panelSize) is supplied, where 4K must map to the model's legal
@@ -177,11 +177,12 @@ fun sizedForAspect(config: ImageModelConfig, requestedSize: String, panelSize: S
         "1K" -> if (config.usesMagpie() || (panelSize != null && (version != null || isAgnes || generation != null))) 1024 else null
         "1.5K" -> if (!config.usesMagpie() && panelSize != null && (version != null || isAgnes || generation != null)) 1536 else null
         "2K" -> if (config.usesMagpie() || (panelSize != null && (version != null || isAgnes || generation != null))) 2048 else null
+        "3K" -> if (config.usesMagpie() || (panelSize != null && (version != null || isAgnes || generation != null))) 3072 else null
         "4K" -> if (config.usesMagpie() || (panelSize != null && (version != null || isAgnes || generation != null))) 4096 else null
         else -> null
     }
     val requested = pixels(requestedSize) ?: tier?.let { it to it }
-    require(!config.usesMagpie() || requested != null) { "Magpie 分辨率请填写 1K、2K、4K 或有效的宽x高" }
+    require(!config.usesMagpie() || requested != null) { "Magpie 分辨率请填写 1K、2K、3K、4K 或有效的宽x高" }
     val panelPixels = panelSize?.let(::pixels)
     val (w, h) = panelPixels ?: requested ?: return requestedSize
     if (generation == "1") return when {

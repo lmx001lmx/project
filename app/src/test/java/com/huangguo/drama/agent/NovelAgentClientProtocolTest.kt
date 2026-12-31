@@ -33,6 +33,25 @@ import java.util.concurrent.TimeUnit
 @org.robolectric.annotation.Config(application = android.app.Application::class, sdk = [34])
 class NovelAgentClientProtocolTest {
 
+    @Test fun visionObservationsSeparateMissingValuesFromExplicitLowIntensity() {
+        val client = NovelAgentClient(httpClient = OkHttpClient())
+        val report = client.parseVisionInspectionResult("""{"passed":true,"score":95,"observed_states":[
+            {"character_name":"林","pose":"站立"},
+            {"name":"王","emotion_intensity":1,"dishevelment":"messy"},
+            {"characterName":"张","emotionIntensity":99,"dishevelment":"unknown"}
+        ]}""")
+        assertEquals(3, report.observedStates.size)
+        val (first, second, third) = report.observedStates
+        assertFalse(first.emotionIntensityReported)
+        assertEquals("INHERITED", first.wardrobeSource)
+        assertTrue(second.emotionIntensityReported)
+        assertEquals(1, second.emotionIntensity)
+        assertEquals("MESSY", second.dishevelment)
+        assertEquals("OBSERVED", second.wardrobeSource)
+        assertFalse(third.emotionIntensityReported)
+        assertEquals("", third.dishevelment)
+    }
+
     @get:Rule
     val tempFolder = TemporaryFolder()
 

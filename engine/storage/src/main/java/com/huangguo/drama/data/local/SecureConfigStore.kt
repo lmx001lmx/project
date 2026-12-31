@@ -1,5 +1,6 @@
 package com.huangguo.drama.data.local
 
+import com.huangguo.drama.runCatchingCancellable
 import androidx.datastore.core.DataMigration
 import androidx.datastore.preferences.core.MutablePreferences
 import android.content.Context
@@ -281,7 +282,8 @@ class SecureConfigStore(
         registry.profiles.filter { it.supportsSlot(AgentModelSlot.IMAGE) }.map { profile ->
             val config = slots.resolveShotProfile(profile, fallback)
             ShotImageModel(profile.id, profile.name, config.modelName, profile.providerKind.label,
-                config.isReadyForRemote(), config.usesMagpie(), config.effectiveReferenceLimit(), config.usesLocalAssetUpload())
+                config.isReadyForRemote(), config.usesMagpie(), config.effectiveReferenceLimit(), config.usesLocalAssetUpload(),
+                isAgnes = config.isAgnesImage())
         }
     }.flowOn(Dispatchers.IO)
 
@@ -297,13 +299,8 @@ class SecureConfigStore(
         val slots = agentSlots ?: return applyModelNameOnlyOverride(fallback, ov)
         slots.awaitBootstrap()
         val profiles = slots.registryState.value.profiles.filter { it.supportsSlot(AgentModelSlot.IMAGE) }
-        val matched = profiles.singleOrNull { it.id == ov || it.name.trim() == ov }
-            ?: profiles.singleOrNull { it.modelName.trim().equals(ov, ignoreCase = true) && it.modelName.isNotBlank() }
-        if (matched != null) {
-            val resolved = runCatching { slots.resolveShotProfile(matched.id, fallback) }.getOrNull()
-            if (resolved != null && resolved.isReadyForRemote()) return resolved
-        }
-        return applyModelNameOnlyOverride(fallback, ov)
+        val matched = profiles.matchImageProfile(ov) ?: return applyModelNameOnlyOverride(fallback, ov)
+        return slots.resolveShotProfile(matched.id, fallback)
     }
 
     suspend fun resolveFallbackImageConfig(fallback: ImageModelConfig): ImageModelConfig? {
@@ -311,7 +308,11 @@ class SecureConfigStore(
         slots.awaitBootstrap()
         val profile = slots.registryState.value.profileFor(AgentModelSlot.IMAGE_FALLBACK) ?: return null
         if (!profile.supportsSlot(AgentModelSlot.IMAGE_FALLBACK)) return null
-        return runCatching { slots.resolveShotProfile(profile, fallback) }
+        return runCatchingCancellable { slots.resolveShotProfile(profile, fallback) }
+            .onFailure { err ->
+                java.util.logging.Logger.getLogger("SecureConfigStore")
+                    .warning("Failed to resolve IMAGE_FALLBACK: ${err.javaClass.simpleName}")
+            }
             .getOrNull()
             ?.takeIf { it.providerType != ImageProviderType.LOCAL_KEYFRAME && it.isReadyForRemote() }
     }
@@ -335,23 +336,10 @@ class SecureConfigStore(
             .filter { profile ->
                 provider.isEmpty() || providerIdForAgentKind(profile.providerKind) == provider
             }
-        val matched = if (model.isNotEmpty()) {
-            candidateProfiles.singleOrNull { it.id == model || it.name.trim() == model }
-                ?: candidateProfiles.singleOrNull {
-                    it.modelName.trim().equals(model, ignoreCase = true) && it.modelName.isNotBlank()
-                }
-        } else if (provider.isNotEmpty()) {
-            candidateProfiles.singleOrNull()
-        } else {
-            null
-        }
-        return routing.resolveImage(fallback) { _, _ ->
-            matched?.let { profile ->
-                runCatching { slots.resolveShotProfile(profile.id, fallback) }
-                    .getOrNull()
-                    ?.takeIf { it.providerType == ImageProviderType.LOCAL_KEYFRAME || it.isReadyForRemote() }
-            }
-        }
+        val matched = if (model.isNotEmpty()) candidateProfiles.matchImageProfile(model)
+            else candidateProfiles.singleOrNull()
+        // Never substitute the global gateway or credentials for an unavailable configured profile.
+        return if (matched != null) slots.resolveShotProfile(matched.id, fallback) else routing.resolveImage(fallback)
     }
 
     private fun providerIdForAgentKind(kind: com.huangguo.drama.agent.AgentProviderKind): String = when (kind) {
@@ -1043,8 +1031,17 @@ class SecureConfigStore(
 /** UI-safe projection: never include the connection URL, key or key alias in a shot. */
 data class ShotImageModel(
     val id: String, val name: String, val model: String, val provider: String,
-    val configured: Boolean, val magpie: Boolean, val referenceLimit: Int, val directUpload: Boolean
+    val configured: Boolean, val magpie: Boolean, val referenceLimit: Int, val directUpload: Boolean,
+    val isAgnes: Boolean = com.huangguo.drama.domain.model.ImageModelCapabilityRegistry.isAgnesImage(model)
 )
+
+private fun List<AgentModelProfile>.matchImageProfile(value: String): AgentModelProfile? {
+    val matches = filter { it.id == value }
+        .ifEmpty { filter { it.name.trim() == value } }
+        .ifEmpty { filter { it.modelName.trim().equals(value, ignoreCase = true) } }
+    check(matches.size <= 1) { "绘图模型存在多个同名档案，请按档案 ID 指定" }
+    return matches.singleOrNull()
+}
 
 internal fun AgentModelSlotStore.resolveShotProfile(profileId: String, fallback: ImageModelConfig): ImageModelConfig {
     val profile = registryState.value.profiles.singleOrNull { it.id == profileId }
@@ -1087,9 +1084,7 @@ private fun AgentModelSlotStore.resolveShotProfile(imageProfile: AgentModelProfi
         com.huangguo.drama.domain.model.ImageModelFamily.AUTO
     }
     val omitGptDefaults = targetType == ImageProviderType.OPENAI_COMPAT &&
-        (targetFamily == com.huangguo.drama.domain.model.ImageModelFamily.AGNES_IMAGE_25_FLASH ||
-            (targetFamily == com.huangguo.drama.domain.model.ImageModelFamily.AUTO &&
-                targetModelName.lowercase().contains("agnes-image")))
+        com.huangguo.drama.domain.model.ImageModelCapabilityRegistry.isAgnesImage(targetModelName, targetFamily)
     return fallback.copy(
         providerType = targetType,
         baseUrl = targetBaseUrl,

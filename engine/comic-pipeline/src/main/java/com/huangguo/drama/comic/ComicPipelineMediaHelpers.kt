@@ -615,12 +615,14 @@ internal object ComicPipelineMediaHelpers {
                 val charAWardrobe = dirSnap?.characterWardrobeStates?.get(charAName).orEmpty().ifBlank { dirSnap?.wardrobeState.orEmpty() }
                 val charBWardrobe = dirSnap?.characterWardrobeStates?.get(charBName).orEmpty().ifBlank { dirSnap?.wardrobeState.orEmpty() }
                 val microHint = dirSnap?.microExpression?.takeIf { it.isNotBlank() && it != "NONE" }?.lowercase()?.replace('_', ' ').orEmpty()
+                val posALabel = if (regMode == com.huangguo.drama.domain.model.ComfyUiRegionalMode.TOP_BOTTOM) "upper subject" else "left subject"
+                val posBLabel = if (regMode == com.huangguo.drama.domain.model.ComfyUiRegionalMode.TOP_BOTTOM) "lower subject" else "right subject"
                 val regAPrompt = if (isDualChars) {
                     listOf(
                         charAName,
                         charAWardrobe.takeIf { it.isNotBlank() && it != "NEAT" }?.lowercase()?.replace('_', ' ').orEmpty(),
                         microHint,
-                        "left subject"
+                        posALabel
                     ).filter { it.isNotBlank() }.joinToString(", ")
                 } else ""
                 val regBPrompt = if (isDualChars) {
@@ -628,7 +630,7 @@ internal object ComicPipelineMediaHelpers {
                         charBName,
                         charBWardrobe.takeIf { it.isNotBlank() && it != "NEAT" }?.lowercase()?.replace('_', ' ').orEmpty(),
                         panel.eyeLine.danbooruTags,
-                        "right subject"
+                        posBLabel
                     ).filter { it.isNotBlank() }.joinToString(", ")
                 } else ""
                 val structuredPos = buildList {
@@ -768,7 +770,8 @@ internal object ComicPipelineMediaHelpers {
                         cloudSafetyTier = safetyTierEdit,
                         compactPromptForNl = isNaturalLanguageCloudModel(effective.modelName, effective.modelFamily),
                         modelFamily = effective.modelFamily,
-                        forceHeadOnlyRef = forceHeadEdit
+                        forceHeadOnlyRef = forceHeadEdit,
+                        headOnlyCharacterNames = SceneStateTracker.resolveHeadOnlyCharacters(panel)
                     )
                 } else null
                 val mergedEditCtx: kotlin.coroutines.CoroutineContext = when {
@@ -813,8 +816,17 @@ internal object ComicPipelineMediaHelpers {
                 }
                 // 从未编号的底稿按最终槽位生成一次指令，包含 ComfyUI 本地参考图。
                 val basePromptPanel = order?.annotated(resolvedRefs) ?: panel
+                val alignedBindings = order?.let { refOrder ->
+                    if (resolvedRefs.size == refOrder.distinct.size && refOrder.bindings.size == refOrder.slots.size) {
+                        val slotToFinal = refOrder.distinct.zip(resolvedRefs).toMap()
+                        refOrder.bindings.mapIndexed { idx, binding ->
+                            val mapped = slotToFinal[refOrder.slots[idx]]?.trim().orEmpty()
+                            if (mapped.isNotEmpty()) binding.copy(path = mapped) else binding
+                        }
+                    } else refOrder.bindings
+                }.orEmpty()
                 val dualCloudLock = if (!isComfyUi && effective.providerType == ImageProviderType.OPENAI_COMPAT) {
-                    buildCloudDualCharacterSpatialBinding(basePromptPanel, order?.bindings.orEmpty())
+                    buildCloudDualCharacterSpatialBinding(basePromptPanel, alignedBindings)
                 } else ""
                 val promptPanel = if (dualCloudLock.isNotEmpty()) {
                     basePromptPanel.copy(visualPrompt = "${basePromptPanel.visualPrompt}. $dualCloudLock")
@@ -834,7 +846,8 @@ internal object ComicPipelineMediaHelpers {
                         cloudSafetyTier = safetyTier,
                         compactPromptForNl = isNaturalLanguageCloudModel(effective.modelName, effective.modelFamily),
                         modelFamily = effective.modelFamily,
-                        forceHeadOnlyRef = forceHead
+                        forceHeadOnlyRef = forceHead,
+                        headOnlyCharacterNames = SceneStateTracker.resolveHeadOnlyCharacters(promptPanel)
                     )
                 } else null
                 val mergedCtx: kotlin.coroutines.CoroutineContext = when {

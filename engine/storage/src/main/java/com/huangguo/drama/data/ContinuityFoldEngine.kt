@@ -1,6 +1,7 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.domain.model.ActiveContinuityState
+import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.ArcBaselineCheckpoint
 import com.huangguo.drama.domain.model.ChapterContinuityEvents
 import com.huangguo.drama.domain.model.ContinuityDeltaEvent
@@ -1039,7 +1040,7 @@ object ContinuityFoldEngine {
         if (legacyManualEntries.isEmpty()) return emptyList()
         val normalizedNameMap = LinkedHashMap<String, String>(characterNameToId.size)
         for ((name, id) in characterNameToId) {
-            val cleanName = name.trim().lowercase()
+            val cleanName = CharacterNameMatcher.normalizeDedupKey(name)
             val cleanId = id.trim()
             if (cleanName.isNotEmpty() && cleanId.isNotEmpty()) {
                 normalizedNameMap[cleanName] = cleanId
@@ -1061,8 +1062,8 @@ object ContinuityFoldEngine {
                 val subjectId = if (v2Category == ContinuityV2Category.WEATHER_TIME) {
                     ContinuitySlotKey.GLOBAL_SUBJECT
                 } else {
-                    normalizedNameMap[rawSubject.lowercase()]
-                        ?: rawSubject.ifEmpty { ContinuitySlotKey.GLOBAL_SUBJECT }
+                    normalizedNameMap[CharacterNameMatcher.normalizeDedupKey(rawSubject)]
+                    ?: rawSubject.ifEmpty { ContinuitySlotKey.GLOBAL_SUBJECT }
                 }
                 val slotSuffix = if (v2Category == ContinuityV2Category.PROP) entry.description.trim() else ""
                 val slotKey = ContinuitySlotKey.build(v2Category, subjectId, slotSuffix)

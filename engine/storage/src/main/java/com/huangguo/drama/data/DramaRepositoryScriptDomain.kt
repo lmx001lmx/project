@@ -22,6 +22,7 @@ import com.huangguo.drama.domain.NovelFidelityReport
 import com.huangguo.drama.domain.ParsedNovelBook
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.CharacterNameMatcher
+import com.huangguo.drama.domain.model.withScriptDetails
 import com.huangguo.drama.domain.model.CharacterRoleTier
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -88,30 +89,30 @@ internal fun deduplicateGeneratedCharacters(
     existingCharacters: List<CharacterAsset>,
     generatedCharacters: List<CharacterAsset>
 ): Pair<List<CharacterAsset>, Map<String, String>> {
-    val activeCharacters = existingCharacters.toMutableList()
-    val nameToId = CharacterNameMatcher.buildUniqueNameIndex(activeCharacters).toMutableMap()
+    val originals = existingCharacters.associateBy { it.id }
+    val active = originals.toMutableMap()
     val idRemap = mutableMapOf<String, String>()
-    val toInsert = mutableListOf<CharacterAsset>()
-    generatedCharacters.forEach { genChar ->
-        val canonicalKey = normalizeAssetDedupKey(genChar.name)
-        val aliasKeys = genChar.aliases.map { normalizeAssetDedupKey(it) }.filter { it.isNotEmpty() }
-        if (canonicalKey.isBlank() && aliasKeys.isEmpty()) return@forEach
-        val existingId = nameToId[canonicalKey]
-            ?: activeCharacters.firstOrNull { normalizeAssetDedupKey(it.name) == canonicalKey }?.id
-            ?: aliasKeys.firstNotNullOfOrNull { nameToId[it] }
-        if (existingId != null) {
-            if (genChar.id != existingId) {
-                idRemap[genChar.id] = existingId
-            }
+    for (generated in generatedCharacters) {
+        val known = active[generated.id]
+        if (known != null) {
+            check(known.name == generated.name && known.projectId == projectId) { "生成角色 ID 与现有角色冲突，请重新核对" }
+            active[generated.id] = known.withScriptDetails(generated)
+            continue
+        }
+        val index = CharacterNameMatcher.buildUniqueNameIndex(active.values.toList())
+        val key = normalizeAssetDedupKey(generated.name)
+        if (key.isBlank()) continue
+        val existingId = index[key] ?: generated.aliases.mapNotNull { index[normalizeAssetDedupKey(it)] }
+            .distinct().singleOrNull()
+        if (existingId == null) {
+            active[generated.id] = generated.copy(projectId = projectId)
         } else {
-            val normalizedChar = if (genChar.projectId == projectId) genChar else genChar.copy(projectId = projectId)
-            activeCharacters.add(normalizedChar)
-            nameToId.clear()
-            nameToId.putAll(CharacterNameMatcher.buildUniqueNameIndex(activeCharacters))
-            toInsert.add(normalizedChar)
+            if (generated.id != existingId) idRemap[generated.id] = existingId
+            val current = active.getValue(existingId)
+            active[existingId] = current.withScriptDetails(generated)
         }
     }
-    return toInsert to idRemap
+    return active.values.filter { originals[it.id] != it } to idRemap
 }
 
 fun enrichShotCharacterIds(
@@ -583,7 +584,7 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
         }
     }
 
-    val (newCharactersToInsert, charIdRemap) = deduplicateGeneratedCharacters(
+    val (characterChanges, charIdRemap) = deduplicateGeneratedCharacters(
         projectId = projectId,
         existingCharacters = chars,
         generatedCharacters = rawResult.characters
@@ -613,7 +614,7 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
         }
     }
 
-    val allCharactersAfterGen = (chars + newCharactersToInsert).distinctBy { it.id }
+    val allCharactersAfterGen = (characterChanges + chars).distinctBy { it.id }
     val normalizedShots = rawResult.shots.map { shot ->
         val remappedCharIds = shot.characterIds
             .map { cid -> charIdRemap[cid] ?: cid }
@@ -634,7 +635,7 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
         recentEpisodes, rawResult.episodes)
 
     appendScript(project, existingSummaries, normalizedEpisodes, normalizedShots, chars, existingScenes,
-        newCharactersToInsert, newScenesToInsert, recentEpisodes)
+        characterChanges, newScenesToInsert, recentEpisodes)
     checkpointCommit.markCommitted()
     runCatching {
         autoPopulateShotDirectionSettings(
@@ -716,7 +717,7 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
             episodeNumber = epNumber
         )
     }
-    val (newCharactersToInsert, charIdRemap) = deduplicateGeneratedCharacters(
+    val (characterChanges, charIdRemap) = deduplicateGeneratedCharacters(
         projectId = projectId,
         existingCharacters = characters,
         generatedCharacters = continuation.characters
@@ -748,7 +749,7 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
 
     val primaryNewEpisode = normalizedEpisodes.first()
     val validEpisodeIds = normalizedEpisodes.map { it.id }.toSet()
-    val allCharactersAfterNext = (characters + newCharactersToInsert).distinctBy { it.id }
+    val allCharactersAfterNext = (characterChanges + characters).distinctBy { it.id }
     val normalizedShots = continuation.shots.mapIndexed { idx, shot ->
         val remappedCharIds = if (charIdRemap.isEmpty()) {
             shot.characterIds.distinct()
@@ -772,7 +773,7 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
         baseShot.copy(characterIds = enrichShotCharacterIds(baseShot, allCharactersAfterNext))
     }
     appendScript(project, episodeSummaries, normalizedEpisodes, normalizedShots, characters, scenes,
-        newCharactersToInsert, newScenesToInsert, previousEpisodes, previousShots)
+        characterChanges, newScenesToInsert, previousEpisodes, previousShots)
     checkpointCommit.markCommitted()
     runCatching {
         autoPopulateShotDirectionSettings(
@@ -819,7 +820,7 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
     }
     require(generatedResults.isNotEmpty()) { "小说拆解失败：未生成任何章节" }
 
-    val (newCharactersToInsert, charIdRemap) = deduplicateGeneratedCharacters(
+    val (characterChanges, charIdRemap) = deduplicateGeneratedCharacters(
         projectId = projectId,
         existingCharacters = existingChars,
         generatedCharacters = generatedResults.flatMap { it.characters }
@@ -849,7 +850,7 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
         }
     }
 
-    val allCharsForSplit = (existingChars + newCharactersToInsert).distinctBy { it.id }
+    val allCharsForSplit = (characterChanges + existingChars).distinctBy { it.id }
     val normalizedEpisodes = mutableListOf<Episode>()
     val normalizedShots = mutableListOf<StoryboardShot>()
     generatedResults.forEachIndexed { idx, res ->
@@ -887,7 +888,7 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
     }
 
     appendScript(project, existingSummaries, normalizedEpisodes, normalizedShots, existingChars, existingScenes,
-        newCharactersToInsert, newScenesToInsert)
+        characterChanges, newScenesToInsert)
     checkpointCommit.markCommitted()
     generatedResults.filterNot { it.usedRemoteLlm }.forEach { adaptationFallbacks.putBounded(it.episode.id, it.note) }
     normalizedEpisodes
@@ -1046,7 +1047,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                         legacyManualEntries = continuityStateStore.listEntries(project.id)
                             .filter { it.origin == ContinuityOrigin.MANUAL && it.isActive },
                         sceneCameraPresets = v2Snapshot.sceneCameraPresets,
-                        characterNameToId = existingChars.associate { it.name to it.id },
+                        characterNameToId = CharacterNameMatcher.buildUniqueNameIndex(existingChars),
                         upToEpisodeNumber = episode.episodeNumber - 1
                     )
                 )
@@ -1059,7 +1060,8 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                 previousEndStates = prevEndStates,
                 openForeshadowings = v2Snapshot.foreshadowings,
                 characterProfiles = v2Snapshot.characterProfiles,
-                charactersById = existingChars.associateBy { it.id }
+                charactersById = existingChars.associateBy { it.id },
+                includePendingReview = true
             )
             val arcTreatmentHint = runCatching {
                 val windowSummaries = dao.getEpisodeSummaries(project.id)
@@ -1119,6 +1121,22 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         } else ""
     }.getOrDefault("")
 
+    val prevEpisodeCarryOver = runCatching {
+        val prevEp = dao.getEpisodeSummaries(project.id)
+            .filter { it.episodeNumber < episode.episodeNumber }
+            .maxByOrNull { it.episodeNumber }
+        val lastShot = prevEp?.let { dao.getEpisodeShots(it.id).map { row -> row.toDomain() }.maxByOrNull { s -> s.shotIndex } }
+        val lastSettings = lastShot?.let { readShotImageSettings(it) }
+        if (lastShot != null && lastSettings != null) {
+            CarryOverWardrobeState(
+                sceneId = lastShot.sceneId,
+                charIds = lastShot.characterIds.toSet(),
+                wardrobe = lastSettings.wardrobeState,
+                charWardrobes = lastSettings.characterWardrobeStates
+            )
+        } else CarryOverWardrobeState()
+    }.getOrDefault(CarryOverWardrobeState())
+
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
     val bundle = if (mode == ChapterScriptMode.LOCAL) {
         scriptGenerator.adaptNovelChapterFaithfully(
@@ -1127,7 +1145,9 @@ private suspend fun DramaRepository.adaptClaimedChapter(
             previousSummary, targetShotCount, mode = mode,
             tensionArcPreset = webtoonScriptState.tensionArcPreset,
             relationshipContext = relationshipBlock,
-            characterVoiceContext = characterVoiceBlock
+            characterVoiceContext = characterVoiceBlock,
+            initialWardrobe = prevEpisodeCarryOver.wardrobe,
+            initialCharWardrobes = prevEpisodeCarryOver.charWardrobes
         )
     } else withScriptExecutionConfig {
         val llmConfig = resolveLlmConfigForProject(project.id)
@@ -1158,13 +1178,15 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                 mode = mode,
                 tensionArcPreset = webtoonScriptState.tensionArcPreset,
                 relationshipContext = relationshipBlock,
-                characterVoiceContext = characterVoiceBlock
+                characterVoiceContext = characterVoiceBlock,
+                initialWardrobe = prevEpisodeCarryOver.wardrobe,
+                initialCharWardrobes = prevEpisodeCarryOver.charWardrobes
             ) }
         }
     } ?: return emptyList()
     require(bundle.shots.isNotEmpty()) { "章节忠实拆解失败：未生成任何分镜" }
 
-    val (newCharactersToInsert, charIdRemap) = deduplicateGeneratedCharacters(
+    val (characterChanges, charIdRemap) = deduplicateGeneratedCharacters(
         projectId = project.id,
         existingCharacters = existingChars,
         generatedCharacters = bundle.characters
@@ -1194,8 +1216,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         }
     }
 
-    val finalNewCharacters = newCharactersToInsert
-    val allCharactersAfterAdapt = (existingChars + finalNewCharacters).distinctBy { it.id }
+    val allCharactersAfterAdapt = (characterChanges + existingChars).distinctBy { it.id }
 
     val now = System.currentTimeMillis()
     val normalizedShots = bundle.shots.mapIndexed { idx, shot ->
@@ -1249,10 +1270,17 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                 originalShots.none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "改编期间分镜或章节已变更，已取消提交" }
             val latestChars = dao.getCharacters(project.id).map { it.toDomain() }
             val latestScenes = dao.getScenes(project.id).map { it.toDomain() }
-            val (txNewChars, txCharRemap) = deduplicateGeneratedCharacters(
+            val originalById = existingChars.associateBy { it.id }
+            val latestById = latestChars.associateBy { it.id }
+            val rebased = bundle.characters.map { generated ->
+                val before = originalById[generated.id] ?: return@map generated
+                val latest = checkNotNull(latestById[generated.id]) { "改编期间角色已删除，请重新核对" }
+                latest.withScriptDetails(generated, baseline = before)
+            }
+            val (txCharacterChanges, txCharRemap) = deduplicateGeneratedCharacters(
                 projectId = project.id,
                 existingCharacters = latestChars,
-                generatedCharacters = bundle.characters
+                generatedCharacters = rebased
             )
             val txSceneNameToId = mutableMapOf<String, String>()
             latestScenes.forEach { existing ->
@@ -1273,7 +1301,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                     txNewScenes.add(norm)
                 }
             }
-            val txAllChars = (latestChars + txNewChars).distinctBy { it.id }
+            val txAllChars = (txCharacterChanges + latestChars).distinctBy { it.id }
             val txAllScenes = (latestScenes + txNewScenes).distinctBy { it.id }
             val txShots = bundle.shots.mapIndexed { idx, shot ->
                 val remappedCharIds = shot.characterIds
@@ -1307,7 +1335,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                 if (originalShots.isNotEmpty()) {
                     trackSnapshot(saveSnapshotWithTakes(project.id, episode.id, "改写前自动备份", originalShots))
                 }
-                insertScriptAssets(project.id, txNewChars, txNewScenes)
+                saveScriptCharacterChanges(project.id, latestChars, txCharacterChanges, txNewScenes)
                 if (!onlyIfEmpty) {
                     dao.deleteShotsByEpisode(episode.id)
                 }
@@ -1328,12 +1356,20 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         return emptyList()
     }
     checkpointCommit.markCommitted()
+    if (!onlyIfEmpty && originalShots.isNotEmpty()) {
+        val keptIds = committedShots.mapTo(hashSetOf()) { it.id }
+        val staleIds = originalShots.map { it.id }.filterNot { it in keptIds }
+        if (staleIds.isNotEmpty()) {
+            runCatching { deleteShotImageInputs(project.id, staleIds, wholeProject = false) }
+        }
+    }
     runCatching {
         autoPopulateShotDirectionSettings(
             shots = committedShots,
             projectVisualStyle = project.visualStyle,
             extraBubblesByShotId = bundle.shotExtraBubblesByShotId,
-            directionHintsByShotId = bundle.shotDirectionHintsByShotId
+            directionHintsByShotId = bundle.shotDirectionHintsByShotId,
+            carryOver = prevEpisodeCarryOver
         )
     }
     if (!bundle.usedRemoteLlm) {
@@ -1439,17 +1475,19 @@ private suspend fun DramaRepository.adaptClaimedChapter(
             committedChapterEvents = fallbackEvents
             continuityV2Store.upsertChapterEvents(project.id, fallbackEvents)
         }
-        // Auto-extract cross-chapter relationship update proposals at chapter end
+        // Re-read fresh relationship state after long LLM call so user edits or auto-lock toggles aren't stale.
+        val freshWebtoonScriptState = runCatching { getProjectWebtoonScriptState(project.id) }
+            .getOrDefault(webtoonScriptState)
         val proposals = WebtoonRelationshipProposalEngine.extractProposals(
             projectId = project.id,
             episodeNumber = episode.episodeNumber,
-            existingCards = webtoonScriptState.relationships,
+            existingCards = freshWebtoonScriptState.relationships,
             chapterEvents = committedChapterEvents,
             shots = committedShots,
             characterNameById = committedCharacters.associate { it.id to it.name }
         )
         if (proposals.isNotEmpty()) {
-            if (webtoonScriptState.autoLockProposals) {
+            if (freshWebtoonScriptState.autoLockProposals) {
                 autoApplyHighConfidenceProposals(project.id, proposals)
             } else {
                 appendRelationshipUpdateProposals(project.id, proposals)

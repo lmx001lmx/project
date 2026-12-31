@@ -293,7 +293,7 @@ class ComicBatchCoordinator(
      *
      * @param chapters 待生成的章节输入列表。
      * @param onStageUpdate 可选阶段回调，每次阶段切换时触发。
-     * @param processChapter 单章执行体，接收章节输入与阶段上报函数，成功时返回生成的 `chapterId`。
+     * @param processChapter 单章执行体，接收章节输入与阶段上报函数，成功时返回生成的 `chapterId`，返回 null 时保留未完成状态供续跑。
      * @return 批次结束时的最终 [ComicBatchProgress] 状态。
      */
     suspend fun runBatchChapters(
@@ -303,7 +303,7 @@ class ComicBatchCoordinator(
         processChapter: suspend (
             input: ComicBatchChapterInput,
             reportStage: suspend (String) -> Unit
-        ) -> String
+        ) -> String?
     ): ComicBatchProgress {
         return coroutineScope {
             val job = checkNotNull(coroutineContext[Job])
@@ -431,9 +431,14 @@ class ComicBatchCoordinator(
                             persist()
                         }
                         currentCoroutineContext().ensureActive()
-                        require(id.isNotBlank()) { "批次返回空漫画 ID" }
-                        if (manifestFile != null && id != input.chapterId) throw ComicResumeConflict()
-                        completed[index] = id
+                        if (id == null) {
+                            // A deferred chapter keeps its guard revision, but must not enter the completed manifest.
+                            skipped += 1
+                        } else {
+                            require(id.isNotBlank()) { "批次返回空漫画 ID" }
+                            if (manifestFile != null && id != input.chapterId) throw ComicResumeConflict()
+                            completed[index] = id
+                        }
                     } catch (error: Exception) {
                         error.rethrowComicStop()
                         failed += input.chapterNumber
@@ -448,6 +453,7 @@ class ComicBatchCoordinator(
                     elapsedMs = elapsedNow(),
                     currentStage = when {
                         chapters.isEmpty() -> "无待生成章节"
+                        failed.isEmpty() && completed.size < chapters.size -> "部分完成（待续跑 ${chapters.size - completed.size} 章）"
                         failed.isEmpty() -> "全部完成"
                         else -> "批量完成（失败 ${failed.size} 章）"
                     }) }

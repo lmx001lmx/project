@@ -531,6 +531,10 @@ suspend fun runBoundedShotKeyframes(
                             if (err is BudgetExceededException) {
                                 budgetStop.compareAndSet(null, err)
                                 lastError.set(err)
+                            } else if (com.huangguo.drama.data.remote.isModerationRefusalMessage(err.message.orEmpty())) {
+                                if (budgetStop.get() == null) {
+                                    lastError.set(err)
+                                }
                             } else {
                                 if (budgetStop.get() == null) {
                                     lastError.set(err)
@@ -562,32 +566,18 @@ internal suspend fun DramaRepository.batchGenerateShotKeyframesImpl(
     if (shotIds.isEmpty()) return BatchShotGenerationResult(0, 0)
     // Freeze the selected routes while queued. A broken binding fails only its own shot.
     var hasChainedShot = false
-    val fallbackResolved: ImageModelConfig? = if (useFallbackModel) {
-        val baseImg = withContext(Dispatchers.IO) { configStore.getImageConfig() }
-        configStore.resolveFallbackImageConfig(baseImg)
-            ?: return BatchShotGenerationResult(
-                successCount = 0,
-                failureCount = shotIds.size,
-                lastError = IllegalStateException("未配置绘图兜底模型，请先在「模型与密钥 -> 绘图兜底」绑定备用模型")
-            )
-    } else null
     val routes = withContext(Dispatchers.IO) {
-        val configs = mutableMapOf<String, ImageModelConfig>()
         shotIds.associateWith { id ->
             runSuspendCatching {
                 val shot = dao.getShot(id)?.toDomain() ?: error("未找到分镜")
-                val shotSettings = readShotImageSettings(shot)
-                if (shotSettings.chainPreviousKeyframe) hasChainedShot = true
-                if (fallbackResolved != null) {
-                    fallbackResolved
-                } else {
-                    val key = if (shotSettings.profileId.isBlank() && hasUndressedShotLock(shotSettings)) {
-                        "__adult_direct__"
-                    } else {
-                        shotSettings.profileId
+                val settings = readShotImageSettings(shot)
+                if (settings.chainPreviousKeyframe) hasChainedShot = true
+                if (useFallbackModel) {
+                    val primary = resolveImageConfigForProject(shot.projectId)
+                    checkNotNull(configStore.resolveFallbackImageConfig(primary)?.takeUnless { it.sameBillingRoute(primary) }) {
+                        "绘图兜底档案不可用或与主模型相同，请检查配置"
                     }
-                    configs.getOrPut(key) { resolveShotImageConfigWithAdultDirect(shotSettings) }
-                }
+                } else resolveShotImageConfig(shot, settings)
             }
         }
     }
@@ -599,8 +589,15 @@ internal suspend fun DramaRepository.batchGenerateShotKeyframesImpl(
         ?: ImageModelConfig.DEFAULT_MAX_CONSECUTIVE_FAILURES
     return runBoundedShotKeyframes(shotIds, maxConcurrency, maxConsecutiveFailures) { shotId ->
         val routeCfg = routes.getValue(shotId).getOrThrow()
-        if (fallbackResolved != null) {
-            kotlinx.coroutines.withContext(ShotImageOverrideConfig(routeCfg)) {
+        if (useFallbackModel) {
+            val verifyRoute: suspend () -> Unit = {
+                val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
+                val primary = resolveImageConfigForProject(shot.projectId)
+                check(routeCfg.sameBillingRoute(configStore.resolveFallbackImageConfig(primary))) {
+                    "绘图兜底档案已变化，请重新确认"
+                }
+            }
+            kotlinx.coroutines.withContext(ShotImageOverrideConfig(routeCfg, verifyRoute)) {
                 generateShotKeyframeImpl(shotId, expectedConfig = routeCfg)
             }
         } else {

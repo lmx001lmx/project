@@ -105,9 +105,18 @@ internal fun imageUploadMime(imageFile: File): String =
  * 模型层统一控制重试；绝不靠删除用户参考图后再提交来尝试兼容。
  */
 class PaidRetryBudget(private var remaining: Int) {
+    private var protocolFallbackConsumed = false
+
     fun tryConsume(): Boolean {
         if (remaining <= 0) return false
         remaining -= 1
+        return true
+    }
+
+    /** 允许一次无计费语义的协议兼容回退（如 404/405 缺少原生 mask 端点），不受 maxRetries == 0 阻塞。 */
+    fun tryConsumeProtocolFallback(): Boolean {
+        if (protocolFallbackConsumed) return false
+        protocolFallbackConsumed = true
         return true
     }
 }
@@ -161,7 +170,10 @@ suspend fun postImageSubmissionWithRetry(
     var attempt = 0
     while (true) {
         coroutineContext.ensureActive()
-        val routeBucketKey = config.rpmBucketKey.ifBlank { config.providerType.id }
+        val routeBucketKey = config.rpmBucketKey.ifBlank {
+            val modelSuffix = config.modelName.trim().lowercase(java.util.Locale.ROOT).takeIf { it.isNotEmpty() }
+            if (modelSuffix != null) "${config.providerType.id}:$modelSuffix" else config.providerType.id
+        }
         limiter.acquire(routeBucketKey, config.rpmLimit)
         val resp = try {
             circuitBreaker.withProviderRequest(routeBucketKey, support, block)
@@ -660,7 +672,8 @@ class ImageGenerationService(
         negativePrompt: String = "",
         strictReferences: Boolean = false,
         denoise: Double? = null,
-        controlNetImagePath: String? = null
+        controlNetImagePath: String? = null,
+        retryBudget: PaidRetryBudget? = null
     ): GeneratedKeyframeResult {
         val outputFile = keyframeOutputFile(outputName, config)
         val remoteRefUrls = filterRemoteReferenceUrls(referenceImageUrls)
@@ -727,6 +740,7 @@ class ImageGenerationService(
                         outputFile = outputFile,
                         referenceImageUrls = referenceImageUrls,
                         seed = seed,
+                        budget = retryBudget ?: PaidRetryBudget(effectiveConfig.effectiveMaxRetries()),
                         aspectRatio = aspectRatio
                     )
                 }
@@ -737,7 +751,8 @@ class ImageGenerationService(
                     referenceImageUrls = cappedRemoteRefs,
                     strictReferences = strictReferences,
                     seed = seed,
-                    negativePrompt = negativePrompt
+                    negativePrompt = negativePrompt,
+                    budget = retryBudget
                 )
                 ImageProviderType.COMFYUI -> generateViaComfyUi(
                     config = effectiveConfig,
@@ -943,7 +958,8 @@ class ImageGenerationService(
             referenceImageUrls = refs,
             aspectRatio = aspectRatio,
             seed = seed,
-            negativePrompt = negativePrompt
+            negativePrompt = negativePrompt,
+            retryBudget = budget
         )
         return finishRegionEdit(
             result = referenceResult,

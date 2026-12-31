@@ -2,6 +2,26 @@ package com.huangguo.drama.domain.model
 
 import java.util.Locale
 
+/** Combine successive script fragments without replacing user-defined character details. */
+fun CharacterAsset.withScriptDetails(incoming: CharacterAsset, baseline: CharacterAsset? = null): CharacterAsset {
+    val priorAliases = baseline?.aliases.orEmpty().mapTo(mutableSetOf()) { CharacterNameMatcher.normalizeDedupKey(it) }
+    val proposed = (incoming.aliases + incoming.name).filterNot {
+        CharacterNameMatcher.normalizeDedupKey(it) in priorAliases || it == baseline?.name
+    }
+    val additions = CharacterNameMatcher.normalizeAliases(name, proposed)
+    val keys = aliases.mapTo(mutableSetOf()) { CharacterNameMatcher.normalizeDedupKey(it) }
+    val extra = additions.filter { keys.add(CharacterNameMatcher.normalizeDedupKey(it)) }
+    return copy(
+        aliases = aliases + extra.take((CharacterNameMatcher.MAX_ALIASES - aliases.size).coerceAtLeast(0)),
+        appearancePrompt = if (baseline != null && appearancePrompt != baseline.appearancePrompt) appearancePrompt
+            else appearancePrompt.ifBlank { incoming.appearancePrompt.trim() },
+        wardrobePrompt = if (baseline != null && wardrobePrompt != baseline.wardrobePrompt) wardrobePrompt
+            else wardrobePrompt.ifBlank { incoming.wardrobePrompt.trim() },
+        roleTag = if (baseline != null && roleTag != baseline.roleTag) roleTag
+            else roleTag.takeUnless { it.isBlank() || it == "待确认" } ?: incoming.roleTag.trim().ifBlank { roleTag }
+    )
+}
+
 enum class DuplicateMatchReason(val label: String) {
     EXACT_OR_ALIAS("同名或别名重合"),
     NAME_CONTAINMENT("疑似简称或全称")

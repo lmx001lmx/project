@@ -244,7 +244,7 @@ object PromptSafetyLintChecker {
     }
 
     private val HARD_LOCK_REGEX = Regex(
-        """wardrobe state|严禁画回|no text|无文字|no watermark|无水印|spatial identity lock|第\s*\d+\s*张图用于""",
+        """wardrobe state|着装状态|no text|无文字|no watermark|无水印|spatial identity lock|第\s*\d+\s*张图用于""",
         RegexOption.IGNORE_CASE
     )
 

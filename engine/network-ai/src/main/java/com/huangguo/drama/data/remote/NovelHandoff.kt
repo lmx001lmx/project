@@ -5,10 +5,14 @@ import com.huangguo.drama.domain.model.StoryboardShot
 /** Only narrative memory belongs in the next chapter, never the previous prompt's control blocks. */
 object NovelHandoff {
     private const val LIMIT = 1600
-    private val important = Regex("伏笔|未解|悬念|约定|身世|秘密|线索|关系|设定|尚未|待查|下落不明")
+    private val important = Regex(
+        "伏笔|未解|悬念|约定|身世|秘密|线索|关系|设定|尚未|待查|下落不明|" +
+            "着装|衣物|褪|脱|裸|穿回|吻|床|亲密|称呼|敬语|伤|疤|血|断|碎|契约|承诺"
+    )
     private val boundary = Regex("(?<=[。！？；!?;])|[\\r\\n]+")
 
-    fun memory(vararg summaries: String): String {
+    fun memory(vararg summaries: String, limit: Int = LIMIT): String {
+        val maxChars = limit.coerceAtLeast(256)
         val entries = linkedSetOf<String>()
         summaries.forEach { summary ->
             summary.splitToSequence(boundary).map(String::trim).filter(String::isNotBlank).forEach { text ->
@@ -17,26 +21,29 @@ object NovelHandoff {
             }
         }
         if (entries.isEmpty()) return ""
-        if (entries.sumOf { it.length + 1 } <= LIMIT + 1) return entries.joinToString("\n")
+        if (entries.sumOf { it.length + 1 } <= maxChars + 1) return entries.joinToString("\n")
         // Only abbreviate a long individual fact under actual pressure on the memory window.
+        val halfLimit = maxChars / 2
+        val trimLen = ((halfLimit - 20) / 2).coerceAtLeast(64)
         val facts = entries.map { text ->
-            if (text.length <= LIMIT / 2) text else {
-                val head = text.take(390).dropLastWhile(Char::isHighSurrogate)
-                val tail = text.takeLast(390).dropWhile(Char::isLowSurrogate)
+            if (text.length <= halfLimit) text else {
+                val head = text.take(trimLen).dropLastWhile(Char::isHighSurrogate)
+                val tail = text.takeLast(trimLen).dropWhile(Char::isLowSurrogate)
                 "$head…$tail"
             }
         }.distinct()
         val keep = mutableSetOf<Int>()
-        var available = LIMIT + 1
+        var available = maxChars + 1
         fun reserve(index: Int) {
             val cost = facts[index].length + 1
             if (cost <= available && keep.add(index)) available -= cost
         }
         reserve(facts.lastIndex)
-        // Keep some space for the opening premise and unresolved facts, then prefer recent events.
+        // Keep the opening premise, a share of unresolved/stateful facts, and the most recent events.
         reserve(0)
+        val recentFloor = (maxChars / 3).coerceAtLeast(128)
         for (i in facts.indices) {
-            if (available < LIMIT / 2) break
+            if (available < recentFloor) break
             if (important.containsMatchIn(facts[i])) reserve(i)
         }
         for (i in facts.indices.reversed()) reserve(i)

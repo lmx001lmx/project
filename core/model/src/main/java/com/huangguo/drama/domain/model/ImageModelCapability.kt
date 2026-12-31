@@ -118,7 +118,7 @@ object GenericImageModelCapability : ImageModelCapability {
         val m = modelName.trim().lowercase()
         return when {
             m.contains("sunburst") -> SunburstImageModelCapability.PRICE_PER_CALL_CNY
-            m.contains("agnes-image") || m.contains("flash") -> Agnes25FlashImageModelCapability.PRICE_PER_CALL_CNY
+            isAgnesImage(modelName) -> Agnes25FlashImageModelCapability.PRICE_PER_CALL_CNY
             else -> null
         }
     }
@@ -127,7 +127,7 @@ object GenericImageModelCapability : ImageModelCapability {
         val lower = modelName.trim().lowercase()
         return when {
             lower.contains("gpt-image") || lower.contains("sunburst") -> SunburstImageModelCapability.toneReferenceScore
-            lower.contains("agnes-image") || lower.contains("flash") -> Agnes25FlashImageModelCapability.toneReferenceScore
+            isAgnesImage(modelName) -> Agnes25FlashImageModelCapability.toneReferenceScore
             else -> toneReferenceScore
         }
     }
@@ -136,7 +136,7 @@ object GenericImageModelCapability : ImageModelCapability {
         val lower = modelName.trim().lowercase()
         return when {
             lower.contains("sunburst") || lower.contains("gpt-image") -> SunburstImageModelCapability.promptBudget
-            lower.contains("agnes-image") || lower.contains("flash") -> Agnes25FlashImageModelCapability.promptBudget
+            isAgnesImage(modelName) -> Agnes25FlashImageModelCapability.promptBudget
             else -> promptBudget
         }
     }
@@ -148,10 +148,11 @@ object ImageModelCapabilityRegistry {
      * 注意：`group/my-gpt-image-mix` 因数字缺失而不匹配，保持 `usesReferenceMask() == true`。
      */
     val GPT_IMAGE: Regex = Regex("""(?:^|[/:])gpt-image-(\d+)(?:[-./:]|$)""", RegexOption.IGNORE_CASE)
+    private val AGNES_IMAGE: Regex = Regex("""(?:^|[/:])agnes(?:-image)?(?:[-./:]|$)""", RegexOption.IGNORE_CASE)
 
-    internal fun matchesAgnesImageName(modelName: String): Boolean {
-        val m = modelName.trim().lowercase()
-        return m.contains("agnes-image") || m.startsWith("agnes-") || m.contains("/agnes-")
+    fun matchesAgnesImageName(modelName: String): Boolean {
+        val m = modelName.trim()
+        return AGNES_IMAGE.containsMatchIn(m) || m.lowercase().contains("agnes-image")
     }
 
     fun resolve(
@@ -204,8 +205,7 @@ object ImageModelCapabilityRegistry {
         return when {
             capability.maxReferenceImagesCap != null -> capability.clampReferenceLimit(safeConfigured)
             modelFamily == ImageModelFamily.AUTO -> {
-                val lower = modelName.trim().lowercase()
-                if (lower.contains("agnes-image") || lower.contains("flash")) {
+                if (matchesAgnesImageName(modelName)) {
                     minOf(safeConfigured, Agnes25FlashImageModelCapability.maxReferenceImagesCap)
                 } else {
                     safeConfigured

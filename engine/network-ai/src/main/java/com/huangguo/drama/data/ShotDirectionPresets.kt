@@ -45,7 +45,7 @@ enum class ShotCameraAngle(
     ),
     DETAIL_INSERT(
         label = "局部特写",
-        promptDirective = "情绪局部插入特写，浅景深聚焦关键细节（如微颤手指、紧攥衣角、泛红耳尖、锁骨水珠、轻咬唇瓣或眼神微动），弱化背景以放大情绪张力"
+        promptDirective = "无脸局部插入特写，浅景深聚焦画面关键细节（如手部动作、衣角褶皱或道具局部），弱化背景并避免自动拉远景别"
     )
 }
 
@@ -151,22 +151,22 @@ enum class TwoShotStaging(
     OVER_DOMINANT(
         label = "上下位俯身压迫",
         shortBadge = "上下位压迫",
-        promptDirective = "双人上下位俯身压迫构图，上位角色自上方俯身笼罩、双臂支撑位置清晰且指节分明，下位角色仰望呈受制张力，严格区分两人躯干与手臂遮挡关系，避免肢体穿模与手指粘连；兼容荷兰角斜切失衡透视（dutch angle tilted imbalance）强化失控压迫，以及床沿/沙发边缘拉拽回身构图（bed-edge pull）拉出前后进退张力"
+        promptDirective = "双人上下位俯身压迫构图，上位角色自上方俯身笼罩、双臂支撑位置清晰且指节分明，下位角色仰望呈受制张力，严格区分两人躯干与手臂遮挡关系，避免肢体穿模与手指粘连"
     ),
     WALL_PIN(
         label = "壁咚/近距逼近",
         shortBadge = "近距逼近",
-        promptDirective = "双人近距离逼近壁咚构图，一方压低重心逼近形成强烈空间压迫感，另一方背靠墙面或床头微抬下颌，前景虚化肩臂与聚焦眼神形成纵深层次，人体比例与肢体清晰分离；可切换纯剪影侧拍双人轮廓对峙（pure silhouette side profile）或镜面反射双人同框（mirror reflection two-shot），借边缘光与镜面映像拉开虚实层次，倒影五官不错位"
+        promptDirective = "双人近距离逼近壁咚构图，一方压低重心逼近形成强烈空间压迫感，另一方背靠墙面或床头微抬下颌，前景虚化肩臂与聚焦眼神形成纵深层次，人体比例与肢体清晰分离"
     ),
     BACK_HUG(
         label = "背后环抱贴近",
         shortBadge = "背后环抱",
-        promptDirective = "双人背后环抱贴近构图，后方角色下颌轻靠前方角色肩颈耳畔低语，环抱手臂自然绕过腰侧或肩头且手掌指节清晰无穿模，突出颈侧与耳尖情绪张力；兼容坐姿膝上错位贴近构图（seated knee-up pull close）与镜前背后贴近的镜面反射双人构图（mirror reflection），强调腰线与肩胛贴合曲线"
+        promptDirective = "双人背后环抱贴近构图，后方角色下颌轻靠前方角色肩颈耳畔低语，环抱手臂自然绕过腰侧或肩头且手掌指节清晰无穿模，突出颈侧与耳尖情绪张力"
     ),
     FACE_TO_FACE_CLOSE(
         label = "鼻尖相对近距",
         shortBadge = "鼻尖相对",
-        promptDirective = "双人极近距离鼻尖相对构图，画面左右微斜切入，唇与鼻尖咫尺之距、双眸精准对焦，呼吸交错氛围浓郁，严格区分两人侧脸轮廓与发色，禁止串脸；支持荷兰角微倾失衡切角与纯剪影侧脸轮廓光（rim-lit silhouette profile）强化暧昧张力"
+        promptDirective = "双人极近距离鼻尖相对构图，画面左右微斜切入，唇与鼻尖咫尺之距、双眸精准对焦，呼吸交错氛围浓郁，严格区分两人侧脸轮廓与发色，禁止串脸"
     )
 }
 
@@ -206,21 +206,21 @@ enum class WardrobeDishevelment(
     OUTERWEAR_REMOVED(
         label = "外套/配饰褪去",
         shortBadge = "褪去外套",
-        promptDirective = "人物外套、大衣与外层配饰（领带/披风等）已褪去置于一旁，仅保留内层贴身服饰，肩颈与手臂线条更利落，严禁画回外套或系好领带",
+        promptDirective = "人物仅保留内层贴身服饰，外层外套与领带/披风已置于一旁背景，肩颈与手臂线条清晰利落",
         suppressesBaseWardrobe = true,
         antiReclothingNegativeTokens = "穿回外套, 完整西装外套, 大衣, 披风, 领带已系好"
     ),
     INNERWEAR_HALF_OFF(
         label = "内衣/半褪状态",
         shortBadge = "半褪内搭",
-        promptDirective = "人物外衣已褪去，仅保留贴身内搭或肩带轻滑半褪状态，以碎发、柔光与构图遮挡保持韩漫高级感，严禁画回原外衣或完整着装",
+        promptDirective = "人物仅着贴身内搭且肩带轻滑半褪，以碎发、柔光与构图自然遮挡保持韩漫高级感",
         suppressesBaseWardrobe = true,
         antiReclothingNegativeTokens = "穿回外衣, 完整西装, 扣紧衬衫, 完整连衣裙, 完整礼服, 穿戴整齐"
     ),
     FULLY_UNDRESSED_DRAPED(
         label = "全褪/被褥遮挡",
         shortBadge = "被褥遮挡",
-        promptDirective = "人物已褪去衣物，画面以柔软被褥、床单褶皱、雾气或逆光剪影自然遮挡，发丝微湿散落肩头，严禁画回基础服装、衬衫、外套或礼服",
+        promptDirective = "人物肩颈与锁骨轮廓裸露，以柔软被褥褶皱、水汽雾气或逆光剪影自然遮挡，发丝微湿散落肩头",
         suppressesBaseWardrobe = true,
         antiReclothingNegativeTokens = "穿回衣服, 穿戴整齐, 完整西装, 衬衫, 连衣裙, 外套, 礼服, 完整着装"
     );
@@ -256,7 +256,7 @@ object ShotDirectionAutoTagger {
     private val LOW_ANGLE_REGEX = Regex("仰拍|仰视|居高临下|压迫感|自下而上")
     private val HIGH_ANGLE_REGEX = Regex("俯拍|俯视|俯视着|仰望|跪|躺|蜷缩|自上而下|跨坐")
     private val POV_REGEX = Regex("第一人称|主观视角|\\bPOV\\b|直视镜头|正视镜头", RegexOption.IGNORE_CASE)
-    private val DETAIL_REGEX = Regex("手指|指尖|手腕|紧攥|衣角|耳尖|锁骨|唇瓣|嘴唇|眼神特写|瞳孔|汗珠|泪珠|局部")
+    private val DETAIL_REGEX = Regex("""(?:特写|微距|近拍|局部).{0,6}(?:手指|指尖|手腕|衣角|耳尖|锁骨|唇瓣|嘴唇|眼神|瞳孔|汗珠|泪珠)|(?:手指|指尖|手腕|衣角|耳尖|锁骨|唇瓣|嘴唇|眼神|瞳孔|汗珠|泪珠).{0,4}(?:特写|微距|局部)|紧攥衣角|无脸特写|局部插入""")
 
     private val FULL_BLEED_REGEX = Regex("全景|远景|建立|高潮|震撼|满幅|暴雨|落地窗|冲击")
     private val LONG_EMOTION_REGEX = Regex("沉默|停顿|凝视|呼吸|心跳|余韵|对视|氛围|绯红|颤抖|缓缓|久久")
@@ -845,7 +845,8 @@ object WebtoonRhythmAuditor {
 
     fun audit(
         shots: List<StoryboardShot>,
-        settingsByShotId: Map<String, ShotImageSettings>
+        settingsByShotId: Map<String, ShotImageSettings>,
+        characterNamesById: Map<String, Collection<String>> = emptyMap()
     ): WebtoonRhythmAuditReport {
         if (shots.isEmpty()) return WebtoonRhythmAuditReport(0, emptyList())
         val ordered = shots.sortedBy { it.shotIndex }
@@ -967,8 +968,13 @@ object WebtoonRhythmAuditor {
             if (checkedIds.isNotEmpty() && !hasRedressCue) {
                 var regressedPair: Pair<WardrobeDishevelment, WardrobeDishevelment>? = null
                 for (cid in checkedIds) {
-                    val prevState = prevS.characterWardrobeStates[cid] ?: prevS.wardrobeState
-                    val curState = curS.characterWardrobeStates[cid] ?: curS.wardrobeState
+                    val keys = listOf(cid) + characterNamesById[cid].orEmpty()
+                    fun wardrobeFor(settings: ShotImageSettings): WardrobeDishevelment? =
+                        settings.characterWardrobeStates.entries.firstOrNull { entry ->
+                            keys.any { it.isNotBlank() && entry.key.trim().equals(it.trim(), ignoreCase = true) }
+                        }?.value
+                    val prevState = wardrobeFor(prevS) ?: prevS.wardrobeState
+                    val curState = wardrobeFor(curS) ?: curS.wardrobeState
                     if (prevState.ordinal >= WardrobeDishevelment.DISHEVELED_FLUSHED.ordinal &&
                         curState.ordinal < prevState.ordinal) {
                         regressedPair = prevState to curState

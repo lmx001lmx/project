@@ -156,6 +156,14 @@ class AgentScopedRoutingBackupTest {
             assertTrue("max_tokens" !in unlimitedBody && "max_completion_tokens" !in unlimitedBody)
             assertEquals("high", unlimitedBody.str("reasoning_effort"))
         }
+        for ((configured, expected) in listOf(8192 to 28600, 12000 to 12000, 0 to null)) {
+            slots.upsertProfile(profile.copy(modelName = "gateway/gemini-4-neon", maxTokens = configured), apiKey = null)
+            slots.withExecutionConfig(config) {
+                val request = generator.scriptRequestBody(config.getLlmConfig(), maxTokens = 28600) {}
+                val payload = Json.parseToJsonElement(request).jsonObject
+                if (expected == null) assertFalse("max_tokens" in payload) else assertEquals(expected, payload.int("max_tokens"))
+            }
+        }
         val legacy = Json.parseToJsonElement(generator.scriptRequestBody(original, maxTokens = 2048) {}).jsonObject
         assertEquals(2048, legacy.int("max_tokens"))
         assertTrue("temperature" in legacy && "reasoning_effort" !in legacy)

@@ -40,7 +40,8 @@ internal fun StoryboardShot.mergeDialogChanges(base: StoryboardShot, edited: Sto
         scale = merge("景别") { it.scale },
         characterIds = merge("角色绑定") { it.characterIds },
         sceneId = merge("场景绑定") { it.sceneId },
-        keyframeLocalPath = merge("关键帧") { it.keyframeLocalPath }
+        keyframeLocalPath = merge("关键帧") { it.keyframeLocalPath },
+        modelName = if (edited.keyframeLocalPath == base.keyframeLocalPath) modelName else ""
     )
 }
 

@@ -1,6 +1,7 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.domain.model.NormalizedMaskBox
+import kotlinx.coroutines.flow.first
 
 import android.net.Uri
 import com.huangguo.drama.comic.ComicChapter
@@ -110,10 +111,11 @@ suspend fun DramaRepository.saveShotImageSettings(
     val shot = preview.shot
     requireShotEditable(shot)
     require(edited.profileId == preview.settings.profileId) { "请在分镜卡片中切换模型" }
-    val config = configStore.imageConfigForShot(edited.profileId)
+    val config = resolveShotImageConfig(shot, preview.settings)
     check(config.modelName == preview.modelName && config.effectiveReferenceLimit() == preview.referenceLimit &&
         config.usesLocalAssetUpload() == preview.directUpload && config.providerType == preview.providerType) { "绘图模型已变化，请重新打开编辑器" }
-    saveShotImageInputs(shot, preview.settings, edited, preview.referenceLimit)
+    val editedConfig = resolveShotImageConfig(shot, edited)
+    saveShotImageInputs(shot, preview.settings, edited, editedConfig.effectiveReferenceLimit())
 }
 
 internal suspend fun DramaRepository.commitShotImageSettings(
@@ -156,6 +158,7 @@ suspend fun DramaRepository.restoreShotKeyframeVersion(
         currentSettings.keyframeHistory.filterNot { it == targetFile.absolutePath }
     }
     val updatedShot = shot.copy(
+        modelName = if (currentPath == targetFile.absolutePath) shot.modelName else "",
         keyframeLocalPath = targetFile.absolutePath,
         status = com.huangguo.drama.domain.model.ShotStatus.COMPLETED,
         progressPercent = 100,
@@ -327,18 +330,26 @@ suspend fun DramaRepository.selectShotDirection(
  * AI 拆镜落库后，为尚无 settings.json 的新分镜自动写入机位/条漫格高/光影/互动与气泡标签。
  * 绝不覆盖用户已经手动配置过的分镜设置。
  */
+internal data class CarryOverWardrobeState(
+    val sceneId: String = "",
+    val charIds: Set<String> = emptySet(),
+    val wardrobe: WardrobeDishevelment = WardrobeDishevelment.NEAT,
+    val charWardrobes: Map<String, WardrobeDishevelment> = emptyMap()
+)
+
 internal suspend fun DramaRepository.autoPopulateShotDirectionSettings(
     shots: List<StoryboardShot>,
     projectVisualStyle: String,
     extraBubblesByShotId: Map<String, List<WebtoonExtraBubble>> = emptyMap(),
-    directionHintsByShotId: Map<String, ShotImageSettings> = emptyMap()
+    directionHintsByShotId: Map<String, ShotImageSettings> = emptyMap(),
+    carryOver: CarryOverWardrobeState = CarryOverWardrobeState()
 ) = withContext(Dispatchers.IO) {
     val defaultSettings = ShotImageSettings()
     val ordered = shots.sortedBy { it.shotIndex }
-    var prevSceneId = ""
-    var prevCharIds: Set<String> = emptySet()
-    var prevWardrobe = WardrobeDishevelment.NEAT
-    var prevCharWardrobes: Map<String, WardrobeDishevelment> = emptyMap()
+    var prevSceneId = carryOver.sceneId
+    var prevCharIds: Set<String> = carryOver.charIds
+    var prevWardrobe = carryOver.wardrobe
+    var prevCharWardrobes: Map<String, WardrobeDishevelment> = carryOver.charWardrobes
     for (shot in ordered) {
         val manifest = File(imageSettingsDir(shot), "settings.json")
         if (manifest.exists()) {
@@ -453,7 +464,7 @@ suspend fun DramaRepository.selectShotImageProfile(shot: StoryboardShot, profile
     withShotImageAction(shot.id) {
         withContext(Dispatchers.IO) {
             val previous = readShotImageSettings(shot)
-            val config = configStore.imageConfigForShot(profileId)
+            val config = resolveShotImageConfig(shot, previous.copy(profileId = profileId))
             commitShotImageSettings(shot, previous, previous.copy(profileId = profileId))
             val limit = config.effectiveReferenceLimit()
             if (previous.effectiveMode == ShotImageMode.IMAGE_TO_IMAGE && previous.references.size > limit)
@@ -463,20 +474,50 @@ suspend fun DramaRepository.selectShotImageProfile(shot: StoryboardShot, profile
     }
 
 suspend fun DramaRepository.selectChapterImageProfile(
-    episodeId: String, expectedIds: Set<String>, expectedLocked: Set<String>, profileId: String
+    episodeId: String, expectedIds: Set<String>, expectedLocked: Set<String>, profileId: String,
+    preserveAgnes: Boolean = false
 ): Result<String> = runSuspendCatching {
-    val config = configStore.imageConfigForShot(profileId)
-    val label = if (profileId.isEmpty()) "跟随默认" else config.modelName.ifBlank { config.providerType.displayName }
-    val limit = config.effectiveReferenceLimit()
-    var overLimit = 0
+    val explicitConfig = if (profileId.isNotBlank()) configStore.imageConfigForShot(profileId) else null
+    val preservedProfiles = if (preserveAgnes) {
+        configStore.shotImageModels.first().filter { it.isAgnes && it.id.isNotBlank() }.map { it.id }.toSet()
+    } else emptySet()
+    val limitsBySettings: Map<ShotImageSettings, Int> = if (explicitConfig == null) {
+        withContext(Dispatchers.IO) {
+            dao.getEpisodeShots(episodeId).map { it.toDomain() }
+                .filterNot { it.id in expectedLocked }
+                .associate { shot ->
+                    val settings = readShotImageSettings(shot).copy(profileId = "")
+                    val cfg = resolveShotImageConfig(shot, settings)
+                    settings to cfg.effectiveReferenceLimit()
+                }
+        }
+    } else emptyMap()
+    val label = if (explicitConfig != null) explicitConfig.modelName.ifBlank { explicitConfig.providerType.displayName }
+        else "跟随默认"
+    var preserved = 0
+    val overLimits = sortedMapOf<Int, Int>()
     updateChapterImageSettings(episodeId, expectedIds, expectedLocked) { previous ->
-        if (previous.effectiveMode == ShotImageMode.IMAGE_TO_IMAGE && previous.references.size > limit) overLimit++
+        if (previous.profileId in preservedProfiles) {
+            preserved++
+            return@updateChapterImageSettings previous
+        }
+        val limit = explicitConfig?.effectiveReferenceLimit()
+            ?: limitsBySettings[previous.copy(profileId = "")]
+        if (limit != null && previous.effectiveMode == ShotImageMode.IMAGE_TO_IMAGE &&
+            previous.references.size > limit
+        ) {
+            overLimits[limit] = (overLimits[limit] ?: 0) + 1
+        }
         previous.copy(profileId = profileId)
     }
     buildString {
-        append("本章 ${expectedIds.size - expectedLocked.size} 镜已设为 $label")
+        append("本章 ${expectedIds.size - expectedLocked.size - preserved} 镜已设为 $label")
+        if (preserved > 0) append("，保留 $preserved 个单镜 Agnes 覆盖")
         if (expectedLocked.isNotEmpty()) append("，跳过 ${expectedLocked.size} 个已锁定分镜")
-        if (overLimit > 0) append("。$overLimit 个图生图分镜的手选图超过 $limit 张，请调整后再生成")
+        for ((limit, count) in overLimits) {
+            append(if (overLimits.size > 1) "。其中 $count 个" else "。$count 个")
+            append("图生图分镜的手选图超过 $limit 张，请调整后再生成")
+        }
     }
 }
 
@@ -670,7 +711,10 @@ suspend fun DramaRepository.readDirectorOverlayForComicPanel(
 ): Pair<String, String>? = withContext(Dispatchers.IO) {
     val shotId = chapter.shotLinks[panel.id]
     val shot = shotId?.let { dao.getShot(it)?.toDomain() }
-    val settings = shot?.let { runCatching { readShotImageSettings(it) }.getOrNull() }
+    val rawSettings = shot?.let { runCatching { readShotImageSettings(it) }.getOrNull() }
+    val settings = if (shot != null && rawSettings != null) {
+        mergePanelDirectorEditsIntoSettings(rawSettings, panel, dao.getCharacters(chapter.projectId).map { it.toDomain() })
+    } else null
     // 漫画直出路径（无 shotLinks）不再静默丢弃 panel.director，统一向云端和 ComfyUI 透传 16+ 项顶通导演字段。
     if (shot == null || settings == null) {
         val dir = panel.director
@@ -721,18 +765,16 @@ suspend fun DramaRepository.readDirectorOverlayForComicPanel(
         if (settings.actionBeat.promptDirective.isNotBlank()) add(settings.actionBeat.promptDirective)
         if (settings.eyeLine.promptDirective.isNotBlank()) add(settings.eyeLine.promptDirective)
         if (settings.characterWardrobeStates.isNotEmpty()) {
-            // 不对称双人着装仅按角色单独输出，避免全局着装指令与逐角色覆写自相矛盾。
+            // 不对称双人着装仅按角色单独输出正向可见状态，避免全局指令冲突与粉红大象否定词。
             val charNames = dao.getCharacters(chapter.projectId).associate { it.id to it.name }
             settings.characterWardrobeStates.forEach { (cid, st) ->
                 if (st.promptDirective.isNotBlank()) {
                     val cname = charNames[cid] ?: cid
-                    val lockTag = if (st.suppressesBaseWardrobe) "（严禁画回原衣物）" else ""
-                    add("${cname}：${st.promptDirective}$lockTag")
+                    add("${cname}：${st.promptDirective}")
                 }
             }
         } else if (settings.wardrobeState.promptDirective.isNotBlank()) {
-            val lockTag = if (settings.wardrobeState.suppressesBaseWardrobe) "（已清空基础服饰锚点，严禁画回原衣物）" else ""
-            add("${settings.wardrobeState.promptDirective}$lockTag")
+            add(settings.wardrobeState.promptDirective)
         }
         if (settings.lightingPreset.positiveDirective.isNotBlank()) add(settings.lightingPreset.positiveDirective)
         sceneAnchor?.formatPromptHint()?.takeIf { it.isNotBlank() }?.let(this::add)
@@ -759,12 +801,20 @@ suspend fun DramaRepository.readDirectorOverlayForComicPanel(
         if (settings.detailInsertFocus.negativeDirective.isNotBlank()) add(settings.detailInsertFocus.negativeDirective)
         if (settings.lightingPreset.antiDriftNegativeTokens.isNotBlank()) add(settings.lightingPreset.antiDriftNegativeTokens)
         if (settings.characterWardrobeStates.isNotEmpty()) {
-            // 不对称双人着装严禁注入全局防穿回负向词；仅当所有已标注角色均进入褪衣阶段时才注入最高阶负向约束。
             val allSuppressed = settings.characterWardrobeStates.values.all { it.suppressesBaseWardrobe }
             if (allSuppressed) {
                 val highest = settings.characterWardrobeStates.values.maxByOrNull { it.ordinal }
                 if (highest != null && highest.antiReclothingNegativeTokens.isNotBlank()) {
                     add(highest.antiReclothingNegativeTokens)
+                }
+            } else {
+                // 不对称双人着装时，仅对已进入褪衣阶段的角色输出带角色名限定的防穿回负向约束。
+                val charNames = dao.getCharacters(chapter.projectId).associate { it.id to it.name }
+                settings.characterWardrobeStates.forEach { (cid, st) ->
+                    if (st.suppressesBaseWardrobe && st.antiReclothingNegativeTokens.isNotBlank()) {
+                        val cname = charNames[cid] ?: cid
+                        add("($cname wearing ${st.antiReclothingNegativeTokens})")
+                    }
                 }
             }
         } else if (settings.wardrobeState.suppressesBaseWardrobe) {
@@ -773,6 +823,57 @@ suspend fun DramaRepository.readDirectorOverlayForComicPanel(
     }.filter { it.isNotBlank() }
     if (positives.isEmpty() && negatives.isEmpty()) return@withContext null
     positives.joinToString("；") to negatives.joinToString(", ")
+}
+
+private inline fun <reified T : Enum<T>> parseEnumOrNull(raw: String): T? {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return null
+    return enumValues<T>().firstOrNull { it.name.equals(clean, ignoreCase = true) }
+}
+
+private fun mergePanelDirectorEditsIntoSettings(
+    base: ShotImageSettings,
+    panel: com.huangguo.drama.comic.ComicPanel,
+    characters: List<com.huangguo.drama.domain.model.CharacterAsset>
+): ShotImageSettings {
+    val dir = panel.director
+    val angle = dir?.shotAngle?.let { parseEnumOrNull<ShotCameraAngle>(it) }
+        ?: parseEnumOrNull<ShotCameraAngle>(panel.cameraAngle)
+    val wardrobe = dir?.wardrobeState?.let { parseEnumOrNull<WardrobeDishevelment>(it) }
+    val charWardrobes = if (dir != null && dir.characterWardrobeStates.isNotEmpty()) {
+        val merged = base.characterWardrobeStates.toMutableMap()
+        dir.characterWardrobeStates.forEach { (nameOrId, stRaw) ->
+            val st = parseEnumOrNull<WardrobeDishevelment>(stRaw) ?: return@forEach
+            val cid = characters.firstOrNull { c ->
+                c.id == nameOrId || com.huangguo.drama.domain.model.CharacterNameMatcher.allNames(c)
+                    .any { it.equals(nameOrId.trim(), ignoreCase = true) }
+            }?.id ?: nameOrId
+            merged[cid] = st
+        }
+        merged
+    } else base.characterWardrobeStates
+    return base.copy(
+        cameraAngle = angle ?: base.cameraAngle,
+        actionBeat = if (panel.actionBeat != WebtoonActionBeat.NONE) panel.actionBeat else base.actionBeat,
+        eyeLine = if (panel.eyeLine != WebtoonEyeLine.NONE) panel.eyeLine else base.eyeLine,
+        compositeLayout = panel.compositeLayout?.takeIf { it != WebtoonCompositeLayout.NONE } ?: base.compositeLayout,
+        insetFocusPrompt = panel.insetFocusPrompt.trim().ifBlank { base.insetFocusPrompt },
+        poseTemplateTag = panel.poseTemplateTag.trim().ifBlank { base.poseTemplateTag },
+        wardrobeState = wardrobe ?: base.wardrobeState,
+        characterWardrobeStates = charWardrobes,
+        panelRhythm = dir?.panelRhythm?.let { parseEnumOrNull<WebtoonPanelRhythm>(it) } ?: base.panelRhythm,
+        lightingPreset = dir?.lightingPreset?.let { parseEnumOrNull<WebtoonLightingPreset>(it) } ?: base.lightingPreset,
+        twoShotStaging = dir?.twoShotStaging?.let { parseEnumOrNull<TwoShotStaging>(it) } ?: base.twoShotStaging,
+        spatialAnchor = dir?.spatialAnchor?.let { parseEnumOrNull<TwoShotSpatialAnchor>(it) } ?: base.spatialAnchor,
+        heightContrast = dir?.heightContrast?.let { parseEnumOrNull<TwoShotHeightContrast>(it) } ?: base.heightContrast,
+        microExpression = dir?.microExpression?.let { parseEnumOrNull<WebtoonMicroExpression>(it) } ?: base.microExpression,
+        detailInsertFocus = dir?.detailInsertFocus?.let { parseEnumOrNull<DetailInsertFocus>(it) } ?: base.detailInsertFocus,
+        triadLayering = dir?.triadLayering?.let { parseEnumOrNull<TriadSceneLayering>(it) } ?: base.triadLayering,
+        povMode = dir?.povMode?.let { parseEnumOrNull<ShotPovMode>(it) } ?: base.povMode,
+        bubbleStyle = dir?.bubbleStyle?.let { parseEnumOrNull<WebtoonBubbleStyle>(it) } ?: base.bubbleStyle,
+        innerMonologue = dir?.innerMonologue?.trim()?.takeIf { it.isNotEmpty() } ?: base.innerMonologue,
+        sfxText = dir?.sfxText?.trim()?.takeIf { it.isNotEmpty() } ?: base.sfxText
+    )
 }
 
 /**

@@ -114,6 +114,31 @@ object FlexibleIntSerializer : KSerializer<Int> {
     }
 }
 
+object FlexibleFloatSerializer : KSerializer<Float> {
+    private val NUMBER_TOKEN_REGEX = Regex("-?\\d+(?:\\.\\d+)?")
+
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("com.huangguo.drama.data.remote.FlexibleFloat", PrimitiveKind.FLOAT)
+
+    override fun serialize(encoder: Encoder, value: Float) {
+        encoder.encodeFloat(value)
+    }
+
+    override fun deserialize(decoder: Decoder): Float {
+        if (decoder is JsonDecoder) {
+            val element = decoder.decodeJsonElement()
+            if (element is JsonPrimitive) {
+                element.doubleOrNull?.takeIf { it.isFinite() }?.let { return it.toFloat() }
+                val raw = element.content.trim()
+                raw.toFloatOrNull()?.takeIf { it.isFinite() }?.let { return it }
+                NUMBER_TOKEN_REGEX.find(raw)?.value?.toFloatOrNull()?.takeIf { it.isFinite() }?.let { return it }
+            }
+            return 1.0f
+        }
+        return decoder.decodeFloat()
+    }
+}
+
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class GeneratedCharacterItem(
@@ -155,11 +180,12 @@ data class GeneratedEpisodeItem(
     val shots: List<GeneratedShotItem> = emptyList()
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class GeneratedExtraBubbleItem(
-    val speaker: String = "",
-    val text: String = "",
-    val style: String = ""
+    @JsonNames("character_name", "name") val speaker: String = "",
+    @JsonNames("content", "line") val text: String = "",
+    @JsonNames("bubble_style") val style: String = ""
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -193,7 +219,9 @@ data class GeneratedShotItem(
     @JsonNames("spatial_anchor") val spatialAnchor: String = "",
     @JsonNames("height_contrast") val heightContrast: String = "",
     @JsonNames("gutter_transition") val gutterTransition: String = "",
-    @JsonNames("gutter_height_multiplier") val gutterHeightMultiplier: Float = 1.0f,
+    @JsonNames("gutter_height_multiplier")
+    @Serializable(with = FlexibleFloatSerializer::class)
+    val gutterHeightMultiplier: Float = 1.0f,
     @JsonNames("composite_layout") val compositeLayout: String = "",
     @JsonNames("inset_focus_prompt") val insetFocusPrompt: String = "",
     @JsonNames("action_beat") val actionBeat: String = "",

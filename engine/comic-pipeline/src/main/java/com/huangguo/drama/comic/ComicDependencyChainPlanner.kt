@@ -203,35 +203,41 @@ internal object ComicDependencyChainPlanner {
         targetSubEpisodeIndex = subEpisodeIndex
     )
 
-    /** 将存在相邻「上一格参考」依赖（或启用同场色调统一时的同场景）分格聚合成链；链内保序串行，链间并发执行。 */
+    /** Each dependency joins two panels. Sort each connected component once, including scene returns. */
     fun buildDependencyChains(
         panels: List<ComicPanel>,
-        harmonizeSameSceneTone: Boolean = false
+        harmonizeSameSceneTone: Boolean = false,
+        observationContext: List<ComicPanel>? = null,
+        usePreviousPanel: Boolean = true
     ): List<List<ComicPanel>> {
         val ordered = panels.sortedBy { it.panelIndex }
-        if (ordered.isEmpty()) return emptyList()
-        val chains = mutableListOf<MutableList<ComicPanel>>()
-        val sceneChainByKey = mutableMapOf<String, MutableList<ComicPanel>>()
-        var prevChain: MutableList<ComicPanel>? = null
-        ordered.forEachIndexed { index, panel ->
-            val sceneKey = panel.sceneName.trim().lowercase(Locale.ROOT)
-            val prev = if (index > 0) ordered[index - 1] else null
-            val existingSceneChain = if (harmonizeSameSceneTone && sceneKey.isNotEmpty()) {
-                sceneChainByKey[sceneKey]
-            } else null
-            val carriesPrev = prev != null && com.huangguo.drama.comic.shouldCarryPreviousPanelReference(prev, panel)
-            val targetChain = when {
-                carriesPrev && prevChain != null -> prevChain!!
-                existingSceneChain != null -> existingSceneChain
-                else -> mutableListOf<ComicPanel>().also { chains += it }
+        val parent = IntArray(ordered.size) { it }
+        fun root(index: Int): Int {
+            var current = index
+            while (parent[current] != current) {
+                parent[current] = parent[parent[current]]
+                current = parent[current]
             }
-            targetChain += panel
-            prevChain = targetChain
-            if (harmonizeSameSceneTone && sceneKey.isNotEmpty() && sceneKey !in sceneChainByKey) {
-                sceneChainByKey[sceneKey] = targetChain
+            return current
+        }
+        fun join(first: Int, second: Int) {
+            parent[root(first)] = root(second)
+        }
+        val sceneIndices = mutableMapOf<String, Int>()
+        ordered.forEachIndexed { index, panel ->
+            val scene = panel.sceneName.trim().lowercase(Locale.ROOT)
+            if (harmonizeSameSceneTone && scene.isNotEmpty()) {
+                sceneIndices.put(scene, index)?.let { join(it, index) }
+            }
+            if (usePreviousPanel && index > 0 && shouldCarryPreviousPanelReference(ordered[index - 1], panel)) {
+                join(index - 1, index)
             }
         }
-        return chains
+        if (observationContext != null) {
+            val selected = ordered.indices.associateBy { ordered[it].id }
+            SceneStateTracker.forEachObservationDependency(observationContext, selected, ::join)
+        }
+        return ordered.indices.groupBy({ root(it) }, { ordered[it] }).values.toList()
     }
 
     /** 返修后若分数低于初稿且仍未通过，保留更高分初稿，避免越修越差（同分保持既有恢复语义）。 */

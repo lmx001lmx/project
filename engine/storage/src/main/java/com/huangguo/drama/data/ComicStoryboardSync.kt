@@ -112,6 +112,10 @@ private fun ComicPanel.replaceText(
     }
     val merged = result.toMutableList()
     if (field == SyncField.DIALOGUE) {
+        // Remove previously auto-synced extra/monologue/SFX bubbles so edits or deletions don't leave stale duplicates.
+        merged.removeAll {
+            it.id.startsWith("sync_extra_") || it.id.startsWith("sync_mono_") || it.id.startsWith("sync_sfx_")
+        }
         extraBubbles.forEachIndexed { idx, extra ->
             val body = extra.text.trim()
             val speaker = extra.speaker.trim()
@@ -377,6 +381,13 @@ suspend fun DramaRepository.syncComicShot(expected: ComicChapter, report: ComicS
             val field = requireNotNull(request.field)
             if (request.direction == SyncDirection.TO_ROOM) {
                 checkNotNull(saveShotEditableFields(report.applyToRoom(panel, shot, field)))
+                if (field == SyncField.DIRECTOR_STYLE) {
+                    val baseSettings = runCatching { readShotImageSettings(shot) }.getOrDefault(ShotImageSettings())
+                    val updatedSettings = mergeComicPanelIntoShotSettings(baseSettings, panel, liveChars)
+                    if (updatedSettings != baseSettings) {
+                        writeShotImageSettings(shot, updatedSettings)
+                    }
+                }
                 val latest = checkNotNull(comicBookStore.loadChapter(pid, expected.id)) { "漫画已删除" }
                 check(latest.createdAtMs == live.createdAtMs && latest.contentVersion == live.contentVersion &&
                     latest.panels == live.panels && latest.shotLinks == live.shotLinks) { "漫画已变化，已撤销剧本写入" }
@@ -385,41 +396,137 @@ suspend fun DramaRepository.syncComicShot(expected: ComicChapter, report: ComicS
                 val shotSettings = runCatching { readShotImageSettings(shot) }.getOrNull()
                 val syncDialogue = field == SyncField.DIALOGUE
                 val syncDirector = field == SyncField.DIRECTOR_STYLE
-                comicBookStore.applyStoryboardPanel(
-                    live,
-                    report.applyToComic(
-                        panel = panel,
-                        shot = shot,
-                        field = field,
-                        bubbleStyle = if (syncDialogue) shotSettings?.bubbleStyle ?: WebtoonBubbleStyle.STANDARD else WebtoonBubbleStyle.STANDARD,
-                        sfxText = if (syncDialogue) shotSettings?.sfxText.orEmpty() else "",
-                        extraBubbles = if (syncDialogue) shotSettings?.extraBubbles.orEmpty() else emptyList(),
-                        bubblePlacement = if (syncDialogue || field == SyncField.NARRATION) {
-                            shotSettings?.bubblePlacement ?: WebtoonBubblePlacement.BOTTOM
-                        } else {
-                            WebtoonBubblePlacement.BOTTOM
-                        },
-                        innerMonologue = "",
-                        sfxStylePreset = if (syncDialogue) shotSettings?.sfxStylePreset ?: WebtoonSfxStylePreset.AUTO else WebtoonSfxStylePreset.AUTO,
-                        sfxRotationOverride = if (syncDialogue) shotSettings?.sfxRotationOverride else null,
-                        sfxFontScale = if (syncDialogue) shotSettings?.sfxFontScale ?: 1.0f else 1.0f,
-                        primaryBubbleFontScale = if (syncDialogue) shotSettings?.primaryBubbleFontScale ?: 1.0f else 1.0f,
-                        primaryBubbleTailDirection = if (syncDialogue) {
-                            shotSettings?.primaryBubbleTailDirection ?: WebtoonBubbleTailDirection.AUTO
-                        } else {
-                            WebtoonBubbleTailDirection.AUTO
-                        },
-                        gutterTransition = if (syncDirector) shotSettings?.gutterTransition?.takeIf { it != WebtoonGutterTransition.DEFAULT } else null,
-                        gutterHeightMultiplier = if (syncDirector) shotSettings?.gutterHeightMultiplier ?: 1.0f else 1.0f,
-                        compositeLayout = if (syncDirector) shotSettings?.compositeLayout?.takeIf { it != WebtoonCompositeLayout.NONE } else null,
-                        secondaryImagePath = if (syncDirector) shotSettings?.secondaryImagePath.orEmpty() else "",
-                        clearSecondaryIfBlank = syncDirector && shotSettings != null,
-                        insetFocusPrompt = if (syncDirector) shotSettings?.insetFocusPrompt.orEmpty() else "",
-                        actionBeat = if (syncDirector) shotSettings?.actionBeat ?: WebtoonActionBeat.NONE else WebtoonActionBeat.NONE,
-                        eyeLine = if (syncDirector) shotSettings?.eyeLine ?: WebtoonEyeLine.NONE else WebtoonEyeLine.NONE,
-                        poseTemplateTag = if (syncDirector) shotSettings?.poseTemplateTag.orEmpty() else ""
-                    )
-                )
+                val syncedPanel = report.applyToComic(
+                    panel = panel,
+                    shot = shot,
+                    field = field,
+                    bubbleStyle = if (syncDialogue) shotSettings?.bubbleStyle ?: WebtoonBubbleStyle.STANDARD else WebtoonBubbleStyle.STANDARD,
+                    sfxText = if (syncDialogue) shotSettings?.sfxText.orEmpty() else "",
+                    extraBubbles = if (syncDialogue) shotSettings?.extraBubbles.orEmpty() else emptyList(),
+                    bubblePlacement = if (syncDialogue || field == SyncField.NARRATION) {
+                        shotSettings?.bubblePlacement ?: WebtoonBubblePlacement.BOTTOM
+                    } else {
+                        WebtoonBubblePlacement.BOTTOM
+                    },
+                    innerMonologue = if (syncDialogue) shotSettings?.innerMonologue.orEmpty() else "",
+                    sfxStylePreset = if (syncDialogue) shotSettings?.sfxStylePreset ?: WebtoonSfxStylePreset.AUTO else WebtoonSfxStylePreset.AUTO,
+                    sfxRotationOverride = if (syncDialogue) shotSettings?.sfxRotationOverride else null,
+                    sfxFontScale = if (syncDialogue) shotSettings?.sfxFontScale ?: 1.0f else 1.0f,
+                    primaryBubbleFontScale = if (syncDialogue) shotSettings?.primaryBubbleFontScale ?: 1.0f else 1.0f,
+                    primaryBubbleTailDirection = if (syncDialogue) {
+                        shotSettings?.primaryBubbleTailDirection ?: WebtoonBubbleTailDirection.AUTO
+                    } else {
+                        WebtoonBubbleTailDirection.AUTO
+                    },
+                    gutterTransition = if (syncDirector) shotSettings?.gutterTransition?.takeIf { it != WebtoonGutterTransition.DEFAULT } else null,
+                    gutterHeightMultiplier = if (syncDirector) shotSettings?.gutterHeightMultiplier ?: 1.0f else 1.0f,
+                    compositeLayout = if (syncDirector) shotSettings?.compositeLayout?.takeIf { it != WebtoonCompositeLayout.NONE } else null,
+                    secondaryImagePath = if (syncDirector) shotSettings?.secondaryImagePath.orEmpty() else "",
+                    clearSecondaryIfBlank = syncDirector && shotSettings != null,
+                    insetFocusPrompt = if (syncDirector) shotSettings?.insetFocusPrompt.orEmpty() else "",
+                    actionBeat = if (syncDirector) shotSettings?.actionBeat ?: WebtoonActionBeat.NONE else WebtoonActionBeat.NONE,
+                    eyeLine = if (syncDirector) shotSettings?.eyeLine ?: WebtoonEyeLine.NONE else WebtoonEyeLine.NONE,
+                    poseTemplateTag = if (syncDirector) shotSettings?.poseTemplateTag.orEmpty() else ""
+                ).let { draft ->
+                    if (syncDirector && shotSettings != null) {
+                        applyShotDirectorSnapshotToPanel(draft, shotSettings, report.names)
+                    } else draft
+                }
+                comicBookStore.applyStoryboardPanel(live, syncedPanel)
             }
         }
     }
+
+private fun applyShotDirectorSnapshotToPanel(
+    panel: ComicPanel,
+    settings: ShotImageSettings,
+    namesById: Map<String, String>
+): ComicPanel {
+    val mappedCharWardrobes = settings.characterWardrobeStates.entries.associate { (cid, st) ->
+        (namesById[cid] ?: cid) to st.name
+    }
+    val snapshot = com.huangguo.drama.domain.model.ComicDirectorSnapshot(
+        shotAngle = settings.cameraAngle.takeIf { it != ShotCameraAngle.EYE_LEVEL }?.name.orEmpty(),
+        panelRhythm = settings.panelRhythm.takeIf { it != WebtoonPanelRhythm.STANDARD }?.name.orEmpty(),
+        lightingPreset = settings.lightingPreset.takeIf { it != WebtoonLightingPreset.AUTO }?.name.orEmpty(),
+        twoShotStaging = settings.twoShotStaging.takeIf { it != TwoShotStaging.NONE }?.name.orEmpty(),
+        dominantCharacterName = namesById[settings.dominantCharacterId].orEmpty(),
+        spatialAnchor = settings.spatialAnchor.takeIf { it != TwoShotSpatialAnchor.AUTO }?.name.orEmpty(),
+        heightContrast = settings.heightContrast.takeIf { it != TwoShotHeightContrast.AUTO }?.name.orEmpty(),
+        wardrobeState = settings.wardrobeState.takeIf { it != WardrobeDishevelment.NEAT }?.name.orEmpty(),
+        characterWardrobeStates = mappedCharWardrobes,
+        microExpression = settings.microExpression.takeIf { it != WebtoonMicroExpression.NONE }?.name.orEmpty(),
+        detailInsertFocus = settings.detailInsertFocus.takeIf { it != DetailInsertFocus.NONE }?.name.orEmpty(),
+        triadLayering = settings.triadLayering.takeIf { it != TriadSceneLayering.NONE }?.name.orEmpty(),
+        povMode = settings.povMode.takeIf { it != ShotPovMode.NONE }?.name.orEmpty(),
+        bubbleStyle = settings.bubbleStyle.takeIf { it != WebtoonBubbleStyle.STANDARD }?.name.orEmpty(),
+        innerMonologue = settings.innerMonologue.trim(),
+        sfxText = settings.sfxText.trim()
+    )
+    return panel.copy(
+        cameraAngle = snapshot.shotAngle.ifBlank { panel.cameraAngle },
+        director = if (snapshot.hasAnyDirective()) snapshot else panel.director
+    )
+}
+
+private inline fun <reified T : Enum<T>> parseDirectorEnumOrNull(raw: String): T? {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return null
+    return enumValues<T>().firstOrNull { it.name.equals(clean, ignoreCase = true) }
+}
+
+private fun mergeComicPanelIntoShotSettings(
+    base: ShotImageSettings,
+    panel: ComicPanel,
+    characters: List<com.huangguo.drama.domain.model.CharacterAsset>
+): ShotImageSettings {
+    val dir = panel.director
+    val mappedCharWardrobes = if (dir != null && dir.characterWardrobeStates.isNotEmpty()) {
+        val next = base.characterWardrobeStates.toMutableMap()
+        dir.characterWardrobeStates.forEach { (nameOrId, rawSt) ->
+            val st = parseDirectorEnumOrNull<WardrobeDishevelment>(rawSt) ?: return@forEach
+            val cid = characters.firstOrNull { c ->
+                c.id == nameOrId || com.huangguo.drama.domain.model.CharacterNameMatcher.allNames(c)
+                    .any { it.equals(nameOrId.trim(), ignoreCase = true) }
+            }?.id ?: nameOrId
+            next[cid] = st
+        }
+        next
+    } else base.characterWardrobeStates
+    val domId = dir?.dominantCharacterName?.trim()?.takeIf { it.isNotEmpty() }?.let { domName ->
+        characters.firstOrNull { c ->
+            com.huangguo.drama.domain.model.CharacterNameMatcher.allNames(c)
+                .any { it.equals(domName, ignoreCase = true) }
+        }?.id
+    } ?: base.dominantCharacterId
+    return base.copy(
+        cameraAngle = dir?.shotAngle?.let { parseDirectorEnumOrNull<ShotCameraAngle>(it) }
+            ?: parseDirectorEnumOrNull<ShotCameraAngle>(panel.cameraAngle)
+            ?: base.cameraAngle,
+        panelRhythm = dir?.panelRhythm?.let { parseDirectorEnumOrNull<WebtoonPanelRhythm>(it) } ?: base.panelRhythm,
+        lightingPreset = dir?.lightingPreset?.let { parseDirectorEnumOrNull<WebtoonLightingPreset>(it) } ?: base.lightingPreset,
+        twoShotStaging = dir?.twoShotStaging?.let { parseDirectorEnumOrNull<TwoShotStaging>(it) } ?: base.twoShotStaging,
+        dominantCharacterId = domId,
+        spatialAnchor = dir?.spatialAnchor?.let { parseDirectorEnumOrNull<TwoShotSpatialAnchor>(it) } ?: base.spatialAnchor,
+        heightContrast = dir?.heightContrast?.let { parseDirectorEnumOrNull<TwoShotHeightContrast>(it) } ?: base.heightContrast,
+        wardrobeState = dir?.wardrobeState?.let { parseDirectorEnumOrNull<WardrobeDishevelment>(it) } ?: base.wardrobeState,
+        characterWardrobeStates = mappedCharWardrobes,
+        microExpression = dir?.microExpression?.let { parseDirectorEnumOrNull<WebtoonMicroExpression>(it) } ?: base.microExpression,
+        detailInsertFocus = dir?.detailInsertFocus?.let { parseDirectorEnumOrNull<DetailInsertFocus>(it) } ?: base.detailInsertFocus,
+        triadLayering = dir?.triadLayering?.let { parseDirectorEnumOrNull<TriadSceneLayering>(it) } ?: base.triadLayering,
+        povMode = dir?.povMode?.let { parseDirectorEnumOrNull<ShotPovMode>(it) } ?: base.povMode,
+        bubbleStyle = dir?.bubbleStyle?.let { parseDirectorEnumOrNull<WebtoonBubbleStyle>(it) } ?: base.bubbleStyle,
+        innerMonologue = dir?.innerMonologue?.trim()?.takeIf { it.isNotEmpty() } ?: base.innerMonologue,
+        sfxText = dir?.sfxText?.trim()?.takeIf { it.isNotEmpty() } ?: base.sfxText,
+        gutterTransition = panel.gutterTransition ?: base.gutterTransition,
+        gutterHeightMultiplier = if (kotlin.math.abs(panel.gutterHeightMultiplier - 1.0f) > 0.01f) {
+            panel.gutterHeightMultiplier
+        } else base.gutterHeightMultiplier,
+        compositeLayout = panel.compositeLayout ?: base.compositeLayout,
+        secondaryImagePath = panel.secondaryImagePath.trim().ifBlank { base.secondaryImagePath },
+        insetFocusPrompt = panel.insetFocusPrompt.trim().ifBlank { base.insetFocusPrompt },
+        actionBeat = if (panel.actionBeat != WebtoonActionBeat.NONE) panel.actionBeat else base.actionBeat,
+        eyeLine = if (panel.eyeLine != WebtoonEyeLine.NONE) panel.eyeLine else base.eyeLine,
+        poseTemplateTag = panel.poseTemplateTag.trim().ifBlank { base.poseTemplateTag }
+    )
+}

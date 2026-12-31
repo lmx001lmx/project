@@ -331,4 +331,74 @@ class OpenAiEditsDirectUploadTest {
         assertFalse(ImageModelConfig(providerType = ImageProviderType.DASHSCOPE_WANX_IMG, useEditsDirectUpload = true).usesLocalAssetUpload())
         assertEquals(4, ImageModelConfig(providerType = ImageProviderType.DASHSCOPE_WANX_IMG, maxReferenceImages = 9).effectiveReferenceLimit())
     }
+
+    @Test
+    fun sunburstUrlModeFallsBackToMultipartEditsOnlyWhenGenerationReferenceParamRejected() = runBlocking {
+        val dir = Files.createTempDirectory("openai-url-ref-fallback").toFile()
+        try {
+            MockWebServer().use { server ->
+                val refUrl = server.url("/cdn/ref.png").toString()
+                server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"Unknown parameter: 'image' for this endpoint"}}"""))
+                server.enqueue(MockResponse().setHeader("Content-Type", "image/png").setBody(okio.Buffer().write(pngBytes)))
+                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}"""))
+                val service = ImageGenerationService(HttpAdapterSupport(OkHttpClient()), dir).forComicStaging(dir)
+                val cfg = directConfig(server.url("/v1").toString()).copy(useEditsDirectUpload = false)
+                val result = service.generateKeyframe(
+                    config = cfg,
+                    prompt = "图生图参考测试",
+                    shotLabel = "第1格",
+                    outputName = "url_ref_fallback",
+                    referenceImageUrls = listOf(refUrl)
+                )
+                val first = server.takeRequest()
+                val download = server.takeRequest()
+                val edit = server.takeRequest()
+                assertEquals("/v1/images/generations", first.path)
+                assertEquals("/cdn/ref.png", download.path)
+                assertEquals("/v1/images/edits", edit.path)
+                assertTrue(edit.body.readUtf8().contains("""name="image""""))
+                assertTrue(result.usedRemote)
+                assertEquals(3, server.requestCount)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sunburstUrlModeDoesNotFallbackOnModerationRefusalOrUnrelatedParameterError() = runBlocking {
+        val dir = Files.createTempDirectory("openai-url-ref-no-fallback").toFile()
+        try {
+            val cases = listOf(
+                400 to """{"error":{"message":"Your request was rejected by the safety system: content_policy_violation"}}""",
+                422 to """{"error":{"message":"Invalid prompt: text is too long"}}""",
+                422 to """{"error":{"message":"Invalid image size format"}}"""
+            )
+            for ((code, body) in cases) {
+                MockWebServer().use { server ->
+                    val refUrl = server.url("/cdn/ref.png").toString()
+                    server.enqueue(MockResponse().setResponseCode(code).setBody(body))
+                    server.enqueue(MockResponse().setHeader("Content-Type", "image/png").setBody(okio.Buffer().write(pngBytes)))
+                    server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"$IMAGE_TEST_PNG"}]}"""))
+                    val service = ImageGenerationService(HttpAdapterSupport(OkHttpClient()), dir).forComicStaging(dir)
+                    val cfg = directConfig(server.url("/v1").toString()).copy(useEditsDirectUpload = false)
+                    val failed = runCatching {
+                        service.generateKeyframe(
+                            config = cfg,
+                            prompt = "参考测试",
+                            shotLabel = "第1格",
+                            outputName = "url_no_fallback_${code}_${body.hashCode()}",
+                            referenceImageUrls = listOf(refUrl)
+                        )
+                    }
+                    assertTrue(failed.isFailure)
+                    assertEquals("/v1/images/generations", server.takeRequest().path)
+                    assertEquals(1, server.requestCount)
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
 }

@@ -78,6 +78,32 @@ class ComicEngineAuditRegressionTest {
     }
 
     @Test
+    fun observationsReachTheNextAppearanceWithoutImageReferencesAndStopAtSceneChanges() = runTest {
+        val store = ComicBookStore(tempFolder.root)
+        val first = ComicPanel("first", 0, visualPrompt = "候车", sceneName = "车站", characterNames = listOf("林"))
+        val next = first.copy(id = "next", panelIndex = 2)
+        val separate = first.copy(id = "separate", panelIndex = 3, sceneName = "学校")
+        saveChapter(store, listOf(first, first.copy(id = "cutaway", panelIndex = 1, characterNames = listOf("陈")),
+            next, separate, first.copy(id = "return", panelIndex = 4)))
+        ComicBibleStore(tempFolder.root).saveBible(ComicBibleState("p", usePreviousPanel = false, maxReferenceImages = 0))
+        val observation = com.huangguo.drama.domain.model.CharacterSceneState("林", pose = "坐下", dishevelment = "")
+        val gate = ComicQualityGate(backend { VisionInspectionResult(true, 95, "通过", observedStates = listOf(observation)) })
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { panel, _, _, out ->
+            if (panel.id == "first") kotlinx.coroutines.withTimeout(5000) { started.await() }
+            if (panel.id == "return") started.complete(Unit)
+            Result.success(writeComicTestPng(out, panel.panelIndex + 1))
+        })
+        val result = pipeline.renderChapterPanels(
+            "p", "ch", maxConcurrency = 2, qualityGate = gate, qualityLlmProfile = visionProfile(),
+            qualityApiKey = "test-key", panelIds = setOf("first", "next", "return")
+        ).panels.associateBy { it.id }
+        assertTrue(started.isCompleted)
+        assertEquals("坐下", result.getValue("next").plannedStates.single().pose)
+        assertEquals("", result.getValue("return").plannedStates.single().pose)
+    }
+
+    @Test
     fun candidatesRetryOnlyUnfinishedVisionReviewWithoutRepurchasingImages() = runTest {
         val store = ComicBookStore(tempFolder.root)
         saveChapter(store, listOf(ComicPanel("panel", 0, visualPrompt = "雨中的车站")))
@@ -125,6 +151,79 @@ class ComicEngineAuditRegressionTest {
     }
 
     @Test
+    fun deferredChapterIsNotCompletedAndOnlyItRunsAgain() = runTest {
+        val file = File(tempFolder.root, "partial.json")
+        val inputs = listOf(ComicBatchChapterInput(1, "雨夜", "车站"), ComicBatchChapterInput(2, "清晨", "街道"))
+        val finished = mutableSetOf<String>()
+        fun coordinator() = ComicBatchCoordinator(manifestFile = file)
+        val first = coordinator().runBatchChapters(inputs) { input, _ ->
+            if (input.chapterNumber == 1) null else input.chapterId.also { finished.add(it) }
+        }
+        assertEquals(1, first.completedChapters)
+        assertEquals(1, first.skippedChapters)
+        assertEquals(finished.toList(), first.completedChapterIds)
+        val attempts = mutableListOf<Int>()
+        val resumed = coordinator().runBatchChapters(inputs) { input, _ ->
+            attempts += input.chapterNumber
+            input.chapterId.also { finished.add(it) }
+        }
+        assertEquals(listOf(1), attempts)
+        assertEquals(2, resumed.completedChapters)
+    }
+
+    @Test
+    fun failedRedrawAndHistoryRestoreKeepReviewBoundToTheSelectedArtwork() {
+        val store = ComicBookStore(tempFolder.root)
+        val first = writeComicTestPng(File(tempFolder.root, "first.png"), 1)
+        val second = writeComicTestPng(File(tempFolder.root, "second.png"), 2)
+        val report = ComicPanelQualityReport("panel", 0, true, 93, "通过", status = ComicQualityStatus.VISION_PASSED,
+            observedStates = listOf(com.huangguo.drama.domain.model.CharacterSceneState("林", pose = "站立")))
+        val chosen = ComicPanelCandidate("first", first.absolutePath, seed = 17L, qualityScore = report.score,
+            qualityStatus = report.status, actualModelName = "backup", routeReason = "MODERATION_FALLBACK", review = report)
+        val other = ComicPanelCandidate("second", second.absolutePath, seed = 21L)
+        saveChapter(store, listOf(ComicPanel("panel", 0, visualPrompt = "车站", candidates = listOf(chosen, other))))
+        store.selectPanelCandidate("p", "ch", "panel", chosen.id)
+        val task = store.beginTask("p", "ch")
+        try {
+            val original = checkNotNull(task.initial).panels.single()
+            val failed = original.copy(status = ComicPanelStatus.FAILED, imagePath = "", failureReason = "画幅不符",
+                recheckResult = report.copy(passed = false, score = 20, status = ComicQualityStatus.VISION_FAILED))
+            val kept = store.commitPanel(task, original, failed)
+            assertEquals(report, kept.recheckResult)
+            assertEquals("画幅不符", kept.failureReason)
+        } finally {
+            store.finishTask(task)
+        }
+        val switched = checkNotNull(store.selectPanelCandidate("p", "ch", "panel", other.id))
+        val restored = checkNotNull(store.revertPanelRevision("p", "ch", "panel", chosen.imagePath, switched)).panels.single()
+        assertEquals(chosen.actualModelName, restored.actualModelName)
+        assertEquals(chosen.routeReason, restored.routeReason)
+        assertEquals(chosen.seed, restored.seed)
+        assertEquals(report, restored.recheckResult)
+        assertEquals(report.observedStates, restored.observedStates)
+        assertEquals(report.score, restored.qualityScore)
+        assertEquals(other.imagePath, checkNotNull(store.undoChapter("p", "ch")).panels.single().imagePath)
+    }
+
+    @Test
+    fun failedFirstDrawingRetainsTheAttemptedRouteWithoutAnImage() {
+        val store = ComicBookStore(tempFolder.root)
+        saveChapter(store, listOf(ComicPanel("panel", 0, visualPrompt = "车站")))
+        val task = store.beginTask("p", "ch")
+        try {
+            val original = checkNotNull(task.initial).panels.single()
+            store.commitPanel(task, original, original.copy(status = ComicPanelStatus.FAILED,
+                failureReason = "content_policy_violation", actualModelName = "backup", routeReason = "MODERATION_FALLBACK"))
+        } finally {
+            store.finishTask(task)
+        }
+        val saved = checkNotNull(store.loadChapter("p", "ch")).panels.single()
+        assertEquals("backup", saved.actualModelName)
+        assertEquals("MODERATION_FALLBACK", saved.routeReason)
+        assertTrue(saved.imagePath.isBlank())
+    }
+
+    @Test
     fun completedBatchKeepsCandidatesAvailableForSelectionAndReviewWithoutRedrawing() = runTest {
         val store = ComicBookStore(tempFolder.root)
         saveChapter(store, listOf(ComicPanel("panel", 0, visualPrompt = "雨中的车站")))
@@ -161,8 +260,12 @@ class ComicEngineAuditRegressionTest {
         assertEquals(2, draws)
         assertEquals(3, reviews)
 
-        val report = ComicPanelQualityReport("panel", 0, false, 25, "人物不符", status = ComicQualityStatus.VISION_FAILED)
+        val observations = listOf(com.huangguo.drama.domain.model.CharacterSceneState("林", pose = "站立"))
+        val report = ComicPanelQualityReport("panel", 0, false, 25, "人物不符", status = ComicQualityStatus.VISION_FAILED,
+            observedStates = observations)
         val saved = store.saveQualityReports(restored, mapOf("panel" to report))
+        assertEquals(observations, saved.panels.single().observedStates)
+        assertEquals(report, saved.panels.single().candidates.single { it.id == pending.id }.review)
         val rescored = saved.panels.single().candidates.single { it.id == pending.id }
         assertEquals(ComicQualityStatus.VISION_FAILED, rescored.qualityStatus)
         assertEquals(25, rescored.qualityScore)

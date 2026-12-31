@@ -123,6 +123,15 @@ class ToptoonMicroExpressionAndRelationshipTest {
 
         val fixes = WebtoonRhythmAuditor.buildAutoOptimizePatches(listOf(s1, s2), settings)
         assertEquals(TwoShotSpatialAnchor.DOMINANT_LEFT_RECEPTIVE_RIGHT, fixes["s2"]?.spatialAnchor)
+
+        val nameKeyed = settings.mapValues { (_, v) ->
+            v.copy(characterWardrobeStates = mapOf("林栀" to v.characterWardrobeStates["c_b"]!!))
+        }
+        assertTrue(WebtoonRhythmAuditor.audit(listOf(s1, s2), nameKeyed).issues.none { it.kind == WebtoonRhythmIssueKind.WARDROBE_REGRESSION })
+        val nameMatched = WebtoonRhythmAuditor.audit(
+            listOf(s1, s2), nameKeyed, characterNamesById = mapOf("c_b" to listOf("林栀", "小栀"))
+        )
+        assertTrue(nameMatched.issues.any { it.kind == WebtoonRhythmIssueKind.WARDROBE_REGRESSION })
     }
 
     @Test

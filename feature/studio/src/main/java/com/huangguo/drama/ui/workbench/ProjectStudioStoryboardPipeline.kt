@@ -77,6 +77,7 @@ internal fun StoryboardPipelineTab(
     onSelectEpisode: (String) -> Unit,
     episodeProgressById: Map<String, EpisodeShotProgressRow> = emptyMap(),
     shots: List<StoryboardShot>,
+    projectShots: List<StoryboardShot> = shots,
     characters: List<CharacterAsset>,
     busyShotActions: Set<String>,
     onSaveShot: (StoryboardShot) -> Unit,
@@ -215,13 +216,15 @@ internal fun StoryboardPipelineTab(
             description = buildString {
                 append("选择后立即应用到本章 $editableCount 个未锁定分镜，包括筛选隐藏的分镜。")
                 if (lockedInChapter.isNotEmpty()) append("跳过 ${lockedInChapter.size} 个已锁定分镜。")
-                append("将覆盖单镜模型设置，保留提示词、参考图和成图，不会自动生图。")
+                append("默认覆盖单镜模型设置，保留提示词、参考图和成图，不会自动生图。")
             },
             actions = modelActions, enabled = chapterSettingsEnabled,
             defaultLabel = listOf(projectImageOverride, projectModelOverride).filter { it.isNotBlank() }
                 .distinct().joinToString(" · ").ifBlank { "默认绘图模型" },
             onDismiss = { showChapterModels = false },
-            onSelect = { modelActions.selectChapter(selectedEpisodeId, chapterIds, lockedInChapter, it) },
+            onSelect = { id, preserveAgnes ->
+                modelActions.selectChapter(selectedEpisodeId, chapterIds, lockedInChapter, id, preserveAgnes)
+            },
             onSaved = { _, message -> onStatusMessage(message) }
         )
     }
@@ -300,8 +303,11 @@ internal fun StoryboardPipelineTab(
         }
         loader(selectedEpisodeId).onSuccess { chapterDirections = it }
     }
-    val rhythmAuditReport = remember(shots, chapterDirections) {
-        WebtoonRhythmAuditor.audit(shots, chapterDirections)
+    val rhythmNamesById = remember(characters) {
+        characters.associate { ch -> ch.id to (listOf(ch.name) + ch.aliases) }
+    }
+    val rhythmAuditReport = remember(shots, chapterDirections, rhythmNamesById) {
+        WebtoonRhythmAuditor.audit(shots, chapterDirections, rhythmNamesById)
     }
     var rhythmAuditExpanded by remember(selectedEpisodeId) { mutableStateOf(false) }
     var showSceneAnchorDialog by remember(project.id) { mutableStateOf(false) }
@@ -383,7 +389,7 @@ internal fun StoryboardPipelineTab(
             dismissButton = { TextButton(onClick = { confirmUnlock = false }) { Text("取消") } }
         )
     }
-        val listState = rememberLazyListState()
+    val listState = rememberLazyListState()
     var highlightedShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var expandedPromptShotId by remember(selectedEpisodeId) { mutableStateOf<String?>(null) }
     var showSnapshotsPanel by remember(selectedEpisodeId) { mutableStateOf(false) }
@@ -435,9 +441,12 @@ internal fun StoryboardPipelineTab(
     val unresolvedReviewShotIds = remember(episodeReviewNotes) {
         episodeReviewNotes.filter { !it.resolved }.map { it.shotId }.toSet()
     }
+    val reviewProfiles = remember(modelActions?.models) {
+        modelActions?.models.orEmpty().associateBy { it.id }
+    }
     val filteredShots = remember(
         shots, shotStatusFilter, lockedShotIds, unresolvedReviewShotIds,
-        reviewQuickFilter, reviewSceneFilterId, chapterDirections
+        reviewQuickFilter, reviewSceneFilterId, chapterDirections, reviewProfiles
     ) {
         val statusFiltered = when (shotStatusFilter) {
             "PENDING" -> shots.filter { it.status != ShotStatus.COMPLETED }
@@ -450,7 +459,8 @@ internal fun StoryboardPipelineTab(
             shots = statusFiltered,
             quickFilter = reviewQuickFilter,
             sceneFilterId = reviewSceneFilterId,
-            directions = chapterDirections
+            directions = chapterDirections,
+            profiles = reviewProfiles
         )
     }
     if (showBatchSceneDirectorDialog && wave8Actions.onBatchApplySceneDirection != null && selectedEpisodeId.isNotBlank()) {
@@ -564,8 +574,17 @@ internal fun StoryboardPipelineTab(
         }
     }
 
-    LaunchedEffect(highlightShotId, shots) {
-        val targetId = highlightShotId ?: return@LaunchedEffect
+    var bookFilter by remember(project.id) { mutableStateOf<String?>(null) }
+    var bookTarget by remember(project.id) { mutableStateOf<String?>(null) }
+    bookFilter?.let { filter ->
+        BookShotDialog(episodes, projectShots, modelActions, filter == "BOOK_AGNES", onDismiss = { bookFilter = null }) {
+            bookFilter = null
+            bookTarget = it.id
+            onSelectEpisode(it.episodeId)
+        }
+    }
+    LaunchedEffect(highlightShotId, bookTarget, shots) {
+        val targetId = bookTarget ?: highlightShotId ?: return@LaunchedEffect
         if (shots.none { it.id == targetId }) return@LaunchedEffect
 
         val wasFilteredOut = filteredShots.none { it.id == targetId }
@@ -588,17 +607,15 @@ internal fun StoryboardPipelineTab(
             if (currentEp != null && currentEp.sourceNovelText.isNotBlank()) headerCount += 1
             if (selectedEpisodeId.isNotBlank()) headerCount += 1
             if (currentEp != null || selectedEpisodeId.isNotBlank()) headerCount += 1
+            if (shots.isNotEmpty()) headerCount += 1 // review filters
+            if (scenes.isNotEmpty() && continuityV2?.onSaveSceneSpatialAnchor != null) headerCount += 1
             if (rhythmAuditReport.hasIssues) headerCount += 1
 
             val offsetInList = 1 + if (viewMode == StoryboardViewMode.WALL) shotPos / wallColumns else shotPos
+            if (wasFilteredOut) androidx.compose.runtime.withFrameNanos { }
+            listState.scrollToItem(headerCount + offsetInList)
             highlightedShotId = targetId
-            if (wasFilteredOut) {
-                delay(50L)
-            }
-            runCatching {
-                listState.animateScrollToItem(headerCount + offsetInList)
-            }
-            onConsumedHighlightShot()
+            if (bookTarget != null) bookTarget = null else onConsumedHighlightShot()
         }
     }
 
@@ -715,7 +732,9 @@ internal fun StoryboardPipelineTab(
                     chapterLockEnabled = chapterLockEnabled,
                     onChapterLockClick = { if (chapterLocked) confirmUnlock = true else setChapterLocked(true) },
                     shotStatusFilter = shotStatusFilter,
-                    onShotStatusFilterChange = { shotStatusFilter = it },
+                    onShotStatusFilterChange = {
+                        if (it.startsWith("BOOK_")) bookFilter = it else shotStatusFilter = it
+                    },
                     unresolvedReviewShotIds = unresolvedReviewShotIds,
                     showSnapshotsPanel = showSnapshotsPanel,
                     onShowSnapshotsPanelChange = { showSnapshotsPanel = it },
@@ -919,6 +938,7 @@ internal fun StoryboardPipelineTab(
                         shots = shots,
                         scenes = scenes,
                         directions = chapterDirections,
+                        profiles = reviewProfiles,
                         activeQuickFilter = reviewQuickFilter,
                         onSelectQuickFilter = { reviewQuickFilter = it },
                         activeSceneFilterId = reviewSceneFilterId,

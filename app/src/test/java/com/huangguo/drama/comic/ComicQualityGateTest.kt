@@ -25,6 +25,25 @@ class ComicQualityGateTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun localAspectFailureCannotPassOnScoreAloneEvenAfterVisionRefusal() {
+        val report = ComicPanelQualityReport("p", 0, false, 70, "画幅检查失败",
+            issues = listOf("成图纵横比偏差过大"), status = ComicQualityStatus.LOCAL_ONLY)
+        val panel = ComicPanel("p", 0, visualPrompt = "桥上", qualityStatus = report.status,
+            qualityScore = report.score, recheckResult = report)
+        val gate = ComicQualityGate(passThreshold = 60)
+        assertFalse(gate.accepts(panel, null))
+        val declined = panel.copy(recheckResult = report.copy(manualReviewRequired = true))
+        assertFalse(gate.accepts(declined, testVisionProfile()))
+        assertTrue(gate.accepts(panel.copy(recheckResult = null), null))
+        val image = writeComicTestPng(File(tempFolder.root, "distorted.png"))
+        val ready = declined.copy(status = ComicPanelStatus.READY, imagePath = image.absolutePath, usedRemote = true)
+        assertTrue(ready.hasReadableImage())
+        assertFalse(ready.isProductionReady(enableQualityGate = false, requireVision = false))
+        assertEquals(ComicRetryCategory.PENDING_REVIEW, ready.retryCategory())
+        assertTrue(ready.copy(recheckResult = null).isUsable())
+    }
+
+    @Test
     fun repairUsesKnownVisualConstraintsAndPreservesNegativeTerms() {
         val panel = ComicPanel("p", 0, visualPrompt = "沈砚举伞", characterNames = listOf("沈砚", "小夏"), sceneName = "古渡口")
         val report = ComicPanelQualityReport("p", 0, false, 31, "沈砚多了一只手臂",
@@ -539,6 +558,15 @@ class ComicQualityGateTest {
         )
         assertEquals(ComicQualityStatus.VISION_ERROR, normalReport.status)
         assertFalse(normalReport.manualReviewRequired)
+        for (model in listOf("gemini-2.5-flash", "magnestudio")) {
+            val result = gate.inspectPanel(
+                panel = normalPanel.copy(id = "p-$model", actualModelName = model),
+                artStyle = ComicArtStyle.MANHWA_PAINTED,
+                visionProfile = testVisionProfile(),
+                apiKey = "sk-test"
+            )
+            assertEquals(model, ComicQualityStatus.VISION_ERROR, result.status)
+        }
 
         val outageBackend = FakeAgentLlmBackend { _, _, _, _ ->
             VisionInspectionResult(

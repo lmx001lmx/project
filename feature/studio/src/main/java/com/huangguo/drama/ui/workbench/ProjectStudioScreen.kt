@@ -98,7 +98,7 @@ fun ProjectStudioScreen(
     onImportNovelFile: (suspend (projectId: String, file: File) -> Result<String>)? = null,
     onAdaptChapterFaithfully: (suspend (input: ChapterAdaptationInput, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
     onExtractStoryBible: (suspend (projectId: String) -> Result<Pair<Int, Int>>)? = null,
-    onBatchAdaptChaptersFaithfully: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Result<Int>)? = null,
+    onBatchAdaptChaptersFaithfully: ForegroundChapterBatch? = null,
     onBatchGenerateVisualAssets: (suspend (projectId: String) -> Result<Pair<Int, Int>>)? = null,
     onUpdateEpisodeNovelSource: (suspend (episodeId: String, title: String, sourceNovelText: String) -> Episode?)? = null,
     onBindCharacterRefImage: (suspend (characterId: String, imageFile: File) -> Result<CharacterAsset>)? = null,
@@ -243,6 +243,7 @@ fun ProjectStudioScreen(
             onSelectTab = { selectedTab = it }
         )
 
+        ForegroundBatchControls(session)
         agentSessionBanner?.invoke()
 
         when (selectedTab) {

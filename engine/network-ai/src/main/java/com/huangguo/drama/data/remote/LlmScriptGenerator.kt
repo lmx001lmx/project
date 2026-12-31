@@ -43,6 +43,7 @@ import com.huangguo.drama.agent.anthropicMessagesEndpoint
 import com.huangguo.drama.agent.extractScriptFinishReason
 import com.huangguo.drama.agent.extractScriptResponseText
 import com.huangguo.drama.agent.geminiGenerateContentEndpoint
+import com.huangguo.drama.agent.geminiStreamGenerateContentEndpoint
 import com.huangguo.drama.agent.inferLlmProviderKind
 import com.huangguo.drama.agent.putOpenAiGenerationOptions
 import com.huangguo.drama.agent.scriptChatProtocol
@@ -106,7 +107,12 @@ class LlmScriptGenerator(
             if (profile == null) {
                 put("temperature", temperature)
                 put("max_tokens", maxTokens)
-            } else putOpenAiGenerationOptions(profile)
+            } else {
+                // Only scale the stock Gemini allowance. Zero and custom profile limits are intentional.
+                val useShotBudget = profile.maxTokens == DEFAULT_LLM_MAX_TOKENS && maxTokens > profile.maxTokens &&
+                    config.modelName.contains("gemini", ignoreCase = true)
+                putOpenAiGenerationOptions(if (useShotBudget) profile.copy(maxTokens = maxTokens) else profile)
+            }
             messages()
         }.toString()
     }
@@ -177,11 +183,10 @@ class LlmScriptGenerator(
             }
             val submission = currentCoroutineContext()[ModelSubmission]
             try {
-                val response = if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
-                    support.postJsonSseAssembled(endpoint, requestBody, headers, protocol, timeoutSec)
-                } else {
-                    support.postJson(endpoint, requestBody, headers, timeoutSec = timeoutSec)
-                }
+                val targetEndpoint = if (protocol == ScriptChatProtocol.GEMINI) {
+                    geminiStreamGenerateContentEndpoint(endpoint, model)
+                } else endpoint
+                val response = support.postJsonSseAssembled(targetEndpoint, requestBody, headers, protocol, timeoutSec)
                 if (submission?.unresolved == true && response.code !in 200..299) {
                     checkScriptResponse(response, protocol)
                     throw BudgetExceededException("HTTP ${response.code}，编剧请求费用待核实，已停止自动重试")
@@ -322,7 +327,7 @@ class LlmScriptGenerator(
                       "scale": "ECU|CU|MS|WS|OTS",
                       "characterName": "角色名",
                       "sceneName": "对应 scenes 中的场景名",
-                      "visualPrompt": "${aspect.displayName}漫画单格画面描述（含光影、构图、人物动作）",
+                      "visualPrompt": "${aspect.displayName}漫画单格纯画面描述（仅写主体、动作、手眼微细节、景别、光影与场景；严禁抽象情绪词、文学比喻、对话引文）",
                       "narration": "忠实原著的旁白（无则留空）",
                       "dialogue": "原著人物真实对白（无则留空）",
                       "extraBubbles": [{"speaker": "另一说话人（单人可省略）", "text": "打断/低语短句", "style": "WHISPER_FLOATING"}],
@@ -374,7 +379,7 @@ class LlmScriptGenerator(
             ${memoryBlock}请提取角色库与场景库，并生成 $safeEpisodeCount 章，每章约 $safeShotsPerEpisode 个连续漫画分镜（每个镜头务必填写 sceneName、characterName、narration 与 dialogue）。
         """.trimIndent()
 
-        val body = scriptRequestBody(llmConfig) {
+        val body = scriptRequestBody(llmConfig, maxTokens = scriptMaxTokensForTarget(safeEpisodeCount * safeShotsPerEpisode)) {
             put("messages", buildJsonArray {
                 add(buildJsonObject {
                     put("role", "system")
@@ -600,7 +605,7 @@ class LlmScriptGenerator(
                       "scale": "ECU|CU|MS|WS|OTS",
                       "characterName": "角色名",
                       "sceneName": "场景名",
-                      "visualPrompt": "${aspect.displayName}漫画单格画面描述",
+                      "visualPrompt": "${aspect.displayName}漫画单格纯画面描述（仅写主体、动作、手眼微细节、景别、光影与场景；严禁抽象情绪词、文学比喻、对话引文）",
                       "narration": "忠实原著的旁白（无则留空）",
                       "dialogue": "原著人物真实对白（无则留空）",
                       "extraBubbles": [{"speaker": "另一说话人（单人可省略）", "text": "打断/低语短句", "style": "WHISPER_FLOATING"}],
@@ -656,7 +661,7 @@ class LlmScriptGenerator(
             请严格承接上章剧情脉络与视觉连续性，输出第 $nextEpisodeNumber 章约 $resolvedShotCount 个漫画分镜与更新后的 storyMemorySummary。
         """.trimIndent()
 
-        val body = scriptRequestBody(config) {
+        val body = scriptRequestBody(config, maxTokens = scriptMaxTokensForTarget(resolvedShotCount)) {
             put("messages", buildJsonArray {
                 add(buildJsonObject {
                     put("role", "system")
@@ -754,6 +759,8 @@ class LlmScriptGenerator(
             var accumulatedCharacters = characters
             var accumulatedScenes = scenes
             var runningMemory = previousChapterSummary
+            var carriedWardrobe = WardrobeDishevelment.NEAT
+            var carriedCharWardrobes: Map<String, WardrobeDishevelment> = emptyMap()
             segments.forEachIndexed { idx, segment ->
                 val epNum = firstEpisodeNumber + idx
                 val adapted = adaptNovelChapterFaithfully(
@@ -772,24 +779,35 @@ class LlmScriptGenerator(
                     tensionArcPreset = tensionArcPreset,
                     relationshipContext = relationshipContext,
                     characterVoiceContext = characterVoiceContext,
-                    cloudSafetyTier = cloudSafetyTier
+                    cloudSafetyTier = cloudSafetyTier,
+                    initialWardrobe = carriedWardrobe,
+                    initialCharWardrobes = carriedCharWardrobes
                 )
-                val newChars = adapted.characters.filter { ch ->
-                    accumulatedCharacters.none { it.id == ch.id }
-                }
+                val previousById = accumulatedCharacters.associateBy { it.id }
+                accumulatedCharacters = mergeScriptCharacters(accumulatedCharacters, adapted.characters)
+                val changedCharacters = accumulatedCharacters.filter { previousById[it.id] != it }
                 val newScenes = adapted.scenes.filter { sc ->
                     accumulatedScenes.none { it.id == sc.id }
                 }
-                accumulatedCharacters = accumulatedCharacters + newChars
                 accumulatedScenes = accumulatedScenes + newScenes
                 runningMemory = adapted.storyMemorySummary.ifBlank { runningMemory }
+                val (nextWardrobe, nextCharWardrobes) = resolveChronologicalWardrobeState(
+                    chunkText = segment,
+                    chunkShots = adapted.shots,
+                    directionHintsByShotId = adapted.shotDirectionHintsByShotId,
+                    characters = accumulatedCharacters,
+                    prevWardrobe = carriedWardrobe,
+                    prevCharWardrobes = carriedCharWardrobes
+                )
+                carriedWardrobe = nextWardrobe
+                carriedCharWardrobes = nextCharWardrobes
                 results.add(
                     adapted.copy(
                         episode = adapted.episode.copy(
                             episodeNumber = epNum,
                             sourceNovelText = segment
                         ),
-                        characters = newChars,
+                        characters = changedCharacters,
                         scenes = newScenes
                     )
                 )
@@ -835,7 +853,9 @@ class LlmScriptGenerator(
         tensionArcPreset: WebtoonTensionArcPreset = WebtoonTensionArcPreset.AUTO,
         relationshipContext: String = "",
         characterVoiceContext: String = "",
-        cloudSafetyTier: WebtoonCloudSafetyTier? = null
+        cloudSafetyTier: WebtoonCloudSafetyTier? = null,
+        initialWardrobe: WardrobeDishevelment = WardrobeDishevelment.NEAT,
+        initialCharWardrobes: Map<String, WardrobeDishevelment> = emptyMap()
     ): GeneratedScriptBundle {
         val remote = mode != ChapterScriptMode.LOCAL && config.apiKey.isNotBlank() && config.baseUrl.isNotBlank()
         val trimmedChapter = chapterText.trim()
@@ -858,6 +878,10 @@ class LlmScriptGenerator(
                 if (relationshipContext.isNotBlank()) add("rel=${relationshipContext.trim()}")
                 if (characterVoiceContext.isNotBlank()) add("voice=${characterVoiceContext.trim()}")
                 if (cloudSafetyTier != null) add("safety=${cloudSafetyTier.name}")
+                if (initialWardrobe != WardrobeDishevelment.NEAT) add("wardrobe=${initialWardrobe.name}")
+                if (initialCharWardrobes.isNotEmpty()) {
+                    add("charWardrobes=${initialCharWardrobes.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value.name}" }}")
+                }
             }
             val inputs = buildList {
                 add(config.baseUrl)
@@ -881,8 +905,9 @@ class LlmScriptGenerator(
             )
         }
 
-        if (trimmedChapter.length > LONG_CHAPTER_CHUNK_THRESHOLD) {
-            val chunks = NovelSegments.chunks(chapterText, DEFAULT_LONG_CHAPTER_CHUNK_CHARS, keepWhitespace = true)
+        val (chunkThreshold, maxChunkChars) = resolveChunkThresholdsForModel(config.modelName)
+        if (trimmedChapter.length > chunkThreshold) {
+            val chunks = NovelSegments.chunks(chapterText, maxChunkChars, keepWhitespace = true)
             require(chunks.joinToString("") == chapterText) { "章节分段未能完整保留原文" }
             require(!remote || chunks.all { it.length <= MAX_REMOTE_NOVEL_CHARS }) { "单段对白过长，请先将正文分段" }
             if (chunks.size > 1) {
@@ -905,7 +930,9 @@ class LlmScriptGenerator(
                         tensionArcPreset = tensionArcPreset,
                         relationshipContext = relationshipContext,
                         characterVoiceContext = characterVoiceContext,
-                        cloudSafetyTier = cloudSafetyTier
+                        cloudSafetyTier = cloudSafetyTier,
+                        initialWardrobe = initialWardrobe,
+                        initialCharWardrobes = initialCharWardrobes
                     )
                 }
             }
@@ -914,7 +941,7 @@ class LlmScriptGenerator(
         val (previousPinned, previousMemory) = splitPinnedDirectivesFromSummary(previousChapterSummary)
         val combinedSingleChunkContext = buildPinnedAndRollingContext(
             pinnedDirectives = combinePinnedDirectives(arcContextBlock, continuityDirectiveBlock, previousPinned),
-            rollingMemory = NovelHandoff.memory(previousMemory),
+            rollingMemory = NovelHandoff.memory(previousMemory, limit = SCRIPT_MEMORY_WINDOW_LIMIT),
             tailSummary = ""
         )
 
@@ -948,7 +975,9 @@ class LlmScriptGenerator(
                 tensionArcPreset = tensionArcPreset,
                 relationshipContext = relationshipContext,
                 characterVoiceContext = characterVoiceContext,
-                cloudSafetyTier = cloudSafetyTier
+                cloudSafetyTier = cloudSafetyTier,
+                prevWardrobe = initialWardrobe,
+                prevCharWardrobes = initialCharWardrobes
             )
         }
     }
@@ -1094,7 +1123,7 @@ class LlmScriptGenerator(
     ): List<FidelityDialoguePatch> = buildDeterministicFidelityPatchesImpl(episode = episode, orderedShots = orderedShots, missingDialogues = missingDialogues, characters = characters, scenes = scenes, lockedShotIds = lockedShotIds)
 
     companion object {
-        internal const val PANEL_RULES = "遵循项目画幅与视觉风格，每格定格一个动作或表情，保持视线方向和前后空间一致。用 WS 建立环境，MS/OTS 交代人物关系，CU/ECU 突出情绪。"
+        internal const val PANEL_RULES = "遵循项目画幅与视觉风格，每格定格一个动作或表情，保持视线方向和前后空间一致。用 WS 建立环境，MS/OTS 交代人物关系，CU/ECU 突出情绪。visualPrompt 仅写画面可见主体、动作、手眼微细节、景别、光影与场景；严禁将抽象情绪词（如绝望/心动/压抑/复杂）、文学比喻、对话引文或纯心理活动写入 visualPrompt，心理内容仅走 innerMonologue 或 narration。"
         private const val TOPTOON_PACING_AND_DUAL_SPEAKER_RULES = ToptoonScriptRules.PACING_AND_DUAL_SPEAKER_RULES
         internal val logger: Logger = Logger.getLogger(LlmScriptGenerator::class.java.name)
         fun parseShotDirectionHint(
@@ -1197,9 +1226,11 @@ class LlmScriptGenerator(
             )
         }
         internal const val MAX_REMOTE_NOVEL_CHARS = 24_000
-        internal const val MAX_STORY_BIBLE_SAMPLE_CHARS = 14_000
-        private const val DEFAULT_LLM_MAX_TOKENS = 8_192
-        internal const val MAX_CHUNK_HANDOFF_TAIL_CHARS = 350
+        internal const val MAX_STORY_BIBLE_SAMPLE_CHARS = 20_000
+        internal const val DEFAULT_LLM_MAX_TOKENS = 8_192
+        internal const val MAX_LLM_OUTPUT_TOKENS = 32_768
+        internal const val SCRIPT_MEMORY_WINDOW_LIMIT = 2_800
+        internal const val MAX_CHUNK_HANDOFF_TAIL_CHARS = 800
         internal const val MAX_EPISODES_PER_REQUEST = 120
         const val MAX_SHOTS_PER_CHAPTER = 120
         internal val CHARACTER_NAME_DELIMITER_REGEX = Regex("""[,，、/|+&;；\s()（）\[\]【】]+""")

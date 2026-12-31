@@ -55,7 +55,7 @@ object ComicRepair {
     )
 
     /** 仅当失败属于 1~3 项局部穿帮（文字/五官/手部/肢体/背景细节）时路由至局部重绘，保留构图与 180° 轴线。 */
-    fun isLocalizedDefect(report: ComicPanelQualityReport): Boolean {
+    fun isLocalizedDefect(report: ComicPanelQualityReport, panel: ComicPanel? = null): Boolean {
         if (report.passed || report.status == ComicQualityStatus.VISION_ERROR || report.status == ComicQualityStatus.NOT_CHECKED) {
             return false
         }
@@ -67,9 +67,10 @@ object ComicRepair {
         val diagnosis = segments.joinToString(" ")
         if (diagnosis.isBlank() || GLOBAL_FAILURE_KEYWORDS.containsMatchIn(diagnosis)) return false
         if (ComicQualityGate.hasUnnegatedRegexMatch(segments, Rule.STYLE.keywords)) return false
+        val suppressesWardrobe = panel?.director?.anyWardrobeSuppressesBase() == true
         return ComicQualityGate.hasUnnegatedRegexMatch(segments, Rule.TEXT.keywords) ||
             ComicQualityGate.hasUnnegatedRegexMatch(segments, Rule.FACE_HAIR.keywords) ||
-            ComicQualityGate.hasUnnegatedRegexMatch(segments, Rule.WARDROBE.keywords) ||
+            (!suppressesWardrobe && ComicQualityGate.hasUnnegatedRegexMatch(segments, Rule.WARDROBE.keywords)) ||
             ComicQualityGate.hasUnnegatedRegexMatch(segments, Rule.ARMS.keywords) ||
             ComicQualityGate.hasUnnegatedRegexMatch(segments, Rule.HANDS.keywords) ||
             ComicQualityGate.hasUnnegatedRegexMatch(segments, Rule.BODY.keywords) ||

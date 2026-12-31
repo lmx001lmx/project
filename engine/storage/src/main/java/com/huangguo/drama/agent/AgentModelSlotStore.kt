@@ -853,6 +853,7 @@ class AgentModelSlotStore(
     ): AgentExecutionConfig = ioMutex.withLock {
         val registry = _registryState.value.withCompatibleAssignments()
         val scriptProfile = registry.profileFor(AgentModelSlot.SCRIPT)
+            ?: registry.profileFor(AgentModelSlot.DIRECTOR)?.takeIf { it.supportsSlot(AgentModelSlot.SCRIPT) }
         val script = scriptProfile?.let {
             val existingLlm = secureConfigStore.getLegacyLlmConfig()
             val targetBaseUrl = scriptProfile.baseUrl.trim().ifBlank { existingLlm.baseUrl.trim() }
@@ -905,8 +906,7 @@ class AgentModelSlotStore(
             val targetModelName = imageProfile.modelName.ifBlank { targetType.defaultModel }
             val targetFamily = if (targetType == ImageProviderType.OPENAI_COMPAT) imageProfile.imageModelFamily else ImageModelFamily.AUTO
             val omitGptDefaults = targetType == ImageProviderType.OPENAI_COMPAT &&
-                (targetFamily == ImageModelFamily.AGNES_IMAGE_25_FLASH ||
-                    (targetFamily == ImageModelFamily.AUTO && targetModelName.lowercase().contains("agnes-image")))
+                com.huangguo.drama.domain.model.ImageModelCapabilityRegistry.isAgnesImage(targetModelName, targetFamily)
             existingImg.copy(
                 providerType = targetType,
                 baseUrl = targetBaseUrl,

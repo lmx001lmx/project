@@ -299,7 +299,7 @@ fun ComicBibleSheet(
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("云端安全视觉转译档位", fontWeight = FontWeight.Bold)
-                            Text("控制编剧与云端生图将高张力桥段自动转译为含蓄借位/剪影水雾，减少审核拒图。",
+                            Text("编剧与生图分别应用转译规则。支持转译的云端模型可使用借位、剪影等表达；Agnes 生图不应用此档位，也不会还原已转译的剧本。",
                                 fontSize = 12.sp, color = HuangguoColors.TextMuted)
                             val options = listOf<WebtoonCloudSafetyTier?>(null) + WebtoonCloudSafetyTier.entries
                             FlowRow(
@@ -331,7 +331,7 @@ fun ComicBibleSheet(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("单格参考图预算上限", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                                Text("单格参考图上限（Agnes 最多 4 张）", Modifier.weight(1f), fontWeight = FontWeight.Bold)
                                 Text(
                                     text = "${currentLimit} 张",
                                     color = HuangguoColors.MangoGold,

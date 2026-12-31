@@ -90,11 +90,14 @@ class NovelSourcePlan(
     private val mode: ChapterScriptMode,
     private val chapterNumber: Int,
     private val baseOffset: Int,
-    private val needsCreativeText: Boolean
+    private val needsCreativeText: Boolean,
+    private val initialConsecutiveSilentBeats: Int = 0
 ) {
     val startPosition get() = position(0)
     val creative = mode == ChapterScriptMode.CREATIVE || mode == ChapterScriptMode.TOPTOON_VISUAL
     val allowsSilentBeats = mode == ChapterScriptMode.TOPTOON_VISUAL
+    var trailingSilentBeats: Int = initialConsecutiveSilentBeats
+        private set
     private fun position(index: Int) = "第${chapterNumber}章第${baseOffset + (passages.getOrNull(index)?.start ?: source.length) + 1}字符"
     private val passages = NovelSourcePassage.segments(source)
     private fun id(index: Int) = "S" + (index + 1).toString().padStart(3, '0')
@@ -112,7 +115,7 @@ class NovelSourcePlan(
             "请求第${chapterNumber}章，模型返回第${episode.episodeNumber}章，已停止写入"
         }
         var next = 0
-        var consecutiveSilentBeats = 0
+        var consecutiveSilentBeats = initialConsecutiveSilentBeats
         val shots = episode.shots.mapIndexed { index, shot ->
             if (mode == ChapterScriptMode.TOPTOON_VISUAL && shot.sourceIds.isEmpty()) {
                 consecutiveSilentBeats++
@@ -138,6 +141,7 @@ class NovelSourcePlan(
                 narration = if (mode == ChapterScriptMode.FAITHFUL && shot.omitNarration) "" else part.narration
             )
         }
+        trailingSilentBeats = consecutiveSilentBeats
         if (response.truncated) {
             require(next < passages.size) { "模型截断但已引用全部原文，无法确认末镜完整，已停止续补" }
         } else {
@@ -146,9 +150,20 @@ class NovelSourcePlan(
             require(!needsCreativeText || shots.any { it.dialogue.isNotBlank() || it.narration.isNotBlank() }) {
                 "创意改编整章对白和旁白均为空，已停止写入，请核对模型输出"
             }
+            // Catch misplaced quoted dialogue even in intermediate chunks when all dialogue fields are empty.
+            if (creative && NovelSegments.quotes(source).isNotEmpty() && shots.all { it.dialogue.isBlank() }) {
+                val hasQuoteInVisual = shots.any { VISUAL_QUOTED_DIALOGUE_REGEX.containsMatchIn(it.visualPrompt) }
+                require(!hasQuoteInVisual) {
+                    "原文包含对白但所有分镜 dialogue 均为空，且对白疑似被写入 visualPrompt，已停止写入"
+                }
+            }
             require(next == passages.size) { "遗漏原文 ${id(next)} 起的片段（${position(next)}起），已停止写入" }
         }
         return response.copy(bundle = response.bundle.copy(episodes = listOf(episode.copy(shots = shots))))
+    }
+
+    private companion object {
+        val VISUAL_QUOTED_DIALOGUE_REGEX = Regex("""(?:“[^”]{2,}”|「[^」]{2,}」|"[^"]{2,}")""")
     }
 
     fun remainingTail(shots: List<GeneratedShotItem>): String {

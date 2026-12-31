@@ -232,20 +232,30 @@ fun formatRelationshipCardsForPrompt(cards: List<WebtoonRelationshipCard>): Stri
  */
 fun formatRelationshipVisualDirectives(
     cards: List<WebtoonRelationshipCard>,
-    activeCharacterNames: Collection<String>
+    activeCharacterNames: Collection<String>,
+    aliasesByCanonicalName: Map<String, Collection<String>> = emptyMap()
 ): String {
     if (cards.isEmpty() || activeCharacterNames.size < 2) return ""
-    val activeSet = activeCharacterNames
-        .map { it.trim().lowercase(Locale.ROOT) }
-        .filter { it.isNotEmpty() }
-        .toSet()
+    val canonicalNames = aliasesByCanonicalName.keys.mapTo(mutableSetOf()) { it.trim().lowercase(Locale.ROOT) }
+    val owners = mutableMapOf<String, MutableSet<String>>()
+    for ((name, aliases) in aliasesByCanonicalName) {
+        val key = name.trim().lowercase(Locale.ROOT)
+        if (key.isBlank()) continue
+        for (alias in aliases) owners.getOrPut(alias.trim().lowercase(Locale.ROOT)) { mutableSetOf() }.add(key)
+    }
+    fun resolve(raw: String): String? {
+        val key = raw.trim().lowercase(Locale.ROOT)
+        if (key.isEmpty()) return null
+        if (key in canonicalNames) return key
+        val candidates = owners[key] ?: return key
+        return candidates.singleOrNull()
+    }
+    val activeSet = activeCharacterNames.mapNotNull(::resolve).toSet()
     if (activeSet.size < 2) return ""
     val matched = cards.filter { card ->
-        val nameA = card.characterAName.trim()
-        val nameB = card.characterBName.trim()
-        nameA.isNotEmpty() && nameB.isNotEmpty() &&
-            nameA.lowercase(Locale.ROOT) in activeSet &&
-            nameB.lowercase(Locale.ROOT) in activeSet
+        val first = resolve(card.characterAName)
+        val second = resolve(card.characterBName)
+        first != null && second != null && first != second && first in activeSet && second in activeSet
     }
     if (matched.isEmpty()) return ""
     return matched.joinToString("\n") { card ->
@@ -283,7 +293,10 @@ suspend fun DramaRepository.formatRelationshipVisualDirectives(
 ): String = withContext(Dispatchers.IO) {
     if (activeCharacterNames.size < 2) return@withContext ""
     val state = readProjectWebtoonScriptState(relationshipStateFile(projectId), projectId)
-    com.huangguo.drama.data.formatRelationshipVisualDirectives(state.relationships, activeCharacterNames)
+    val aliasesByCanonical = runCatching {
+        dao.getCharacters(projectId).associate { it.name to it.toDomain().aliases }
+    }.getOrDefault(emptyMap())
+    com.huangguo.drama.data.formatRelationshipVisualDirectives(state.relationships, activeCharacterNames, aliasesByCanonical)
 }
 
 suspend fun DramaRepository.getProjectWebtoonScriptState(projectId: String): ProjectWebtoonScriptState =
@@ -389,12 +402,20 @@ suspend fun DramaRepository.acceptRelationshipProposal(
         val current = readProjectWebtoonScriptState(file, projectId)
         val proposal = current.pendingProposals.firstOrNull { it.id == proposalId } ?: return@withCanonicalPathLock current
         val matchIdx = current.relationships.indexOfFirst { card ->
-            (card.characterAName.equals(proposal.characterAName, true) && card.characterBName.equals(proposal.characterBName, true)) ||
+            val idMatch = proposal.characterAId.isNotBlank() && proposal.characterBId.isNotBlank() &&
+                ((card.characterAId == proposal.characterAId && card.characterBId == proposal.characterBId) ||
+                    (card.characterAId == proposal.characterBId && card.characterBId == proposal.characterAId))
+            val nameMatch = (card.characterAName.equals(proposal.characterAName, true) && card.characterBName.equals(proposal.characterBName, true)) ||
                 (card.characterAName.equals(proposal.characterBName, true) && card.characterBName.equals(proposal.characterAName, true))
+            idMatch || nameMatch
         }
         val updatedCards = if (matchIdx >= 0) {
             val old = current.relationships[matchIdx]
-            val swapped = !old.characterAName.equals(proposal.characterAName, true)
+            val swapped = if (proposal.characterAId.isNotBlank() && old.characterAId.isNotBlank()) {
+                old.characterAId != proposal.characterAId
+            } else {
+                !old.characterAName.equals(proposal.characterAName, true)
+            }
             val merged = old.copy(
                 intimacyStage = proposal.suggestedStage ?: old.intimacyStage,
                 powerDynamic = proposal.suggestedPowerDynamic ?: old.powerDynamic,

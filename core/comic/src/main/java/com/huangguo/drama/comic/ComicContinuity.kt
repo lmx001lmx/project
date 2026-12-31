@@ -190,6 +190,8 @@ object ComicContinuity {
             panel.visualPrompt + " " + panel.bubbles.joinToString(" ") { it.text }
         }
         val lighting = weatherTerms.firstOrNull { tailText.contains(it) }
+            ?: tail.lastOrNull { it.director?.lightingPreset?.isNotBlank() == true }
+                ?.director?.lightingPreset?.trim()?.takeIf { it.isNotEmpty() && !it.equals("AUTO", ignoreCase = true) }
             ?: bible?.scenes?.firstOrNull { it.sceneName.trim().equals(lastScene, true) }?.let {
                 listOf(it.timeAndWeather.trim(), it.lightingAnchors.trim()).filter(String::isNotEmpty).joinToString("，")
             }.orEmpty()
@@ -224,8 +226,23 @@ object ComicContinuity {
                 ?: tail.lastOrNull()
             val charTailText = characterTextFrom(tail, charName)
             val outfit = bibleByChar[key]?.outfitAt(chapterNo, (lastPanelForChar?.panelIndex ?: 0) + 1)
+            val plannedCharState = lastPanelForChar?.plannedStates
+                ?.firstOrNull { it.characterName.trim().equals(charName, ignoreCase = true) }
+            val directorWardrobe = lastPanelForChar?.director
+                ?.effectiveWardrobeStateFor(charName)
+                ?.takeIf { it.isNotBlank() && !it.equals("NEAT", ignoreCase = true) }
+            val resolvedWardrobeState = when {
+                plannedCharState != null &&
+                    !plannedCharState.dishevelment.equals(com.huangguo.drama.domain.model.CharacterSceneState.DISHEVELMENT_NEAT, ignoreCase = true) ->
+                    plannedCharState.toCompactPromptPhrase(includeWardrobe = true)
+                directorWardrobe != null -> directorWardrobe
+                else -> outfit?.wardrobePrompt?.trim().orEmpty()
+                    .ifBlank { outfit?.name?.trim().orEmpty() }
+                    .ifBlank { prevState?.wardrobeState.orEmpty() }
+            }
             val detectedInjury = detectInjury(charTailText, prevState?.injuryState.orEmpty())
             val detectedEmotion = emotionTerms.firstOrNull { charTailText.contains(it) }.orEmpty()
+                .ifBlank { plannedCharState?.mood?.trim().orEmpty() }
             val detectedItems = detectHeldItems(
                 charText = charTailText,
                 previousItems = prevState?.heldItems.orEmpty(),
@@ -235,9 +252,7 @@ object ComicContinuity {
                 characterName = charName,
                 outfitName = outfit?.name?.trim().orEmpty().ifBlank { prevState?.outfitName.orEmpty() },
                 outfitId = outfit?.id?.trim().orEmpty().ifBlank { prevState?.outfitId.orEmpty() },
-                wardrobeState = outfit?.wardrobePrompt?.trim().orEmpty()
-                    .ifBlank { outfit?.name?.trim().orEmpty() }
-                    .ifBlank { prevState?.wardrobeState.orEmpty() },
+                wardrobeState = resolvedWardrobeState,
                 injuryState = detectedInjury,
                 emotionState = detectedEmotion,
                 heldItems = detectedItems,

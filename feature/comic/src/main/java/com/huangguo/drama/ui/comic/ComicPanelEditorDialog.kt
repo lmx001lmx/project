@@ -188,6 +188,7 @@ fun ComicPanelEditorDialog(
     var gutterTransitionDraft by remember(panel.id) { mutableStateOf(panel.gutterTransition ?: WebtoonGutterTransition.DEFAULT) }
     var gutterMultiplierDraft by remember(panel.id) { mutableStateOf(panel.gutterHeightMultiplier) }
     var actionBeatDraft by remember(panel.id) { mutableStateOf(panel.actionBeat) }
+    var plannedDraft by remember(panel.id) { mutableStateOf(panel.plannedStates) }
     var eyeLineDraft by remember(panel.id) { mutableStateOf(panel.eyeLine) }
     val editableOcclusions = remember(panel.id) {
         mutableStateListOf<ComicOcclusionRegion>().apply { addAll(panel.occlusionRegions) }
@@ -205,7 +206,7 @@ fun ComicPanelEditorDialog(
         parsedCharacters != baseline.characterNames || aspectDraft != baseline.aspect ||
         lightingKeyDraft != baseline.lightingKey || trimmedAccentHint != baseline.accentColorHint ||
         trimmedModelOverride != baseline.modelOverride || actionBeatDraft != baseline.actionBeat ||
-        eyeLineDraft != baseline.eyeLine
+        eyeLineDraft != baseline.eyeLine || plannedDraft != baseline.plannedStates
     val hasDraft = drawingChanged || editableBubbles.toList() != baseline.bubbles || effectsDraft != baseline.effects ||
         editableOcclusions.toList() != baseline.occlusionRegions ||
         effectiveGutterTransition != baseline.gutterTransition ||
@@ -237,6 +238,7 @@ fun ComicPanelEditorDialog(
             gutterMultiplierDraft = panel.gutterHeightMultiplier
             actionBeatDraft = panel.actionBeat
             eyeLineDraft = panel.eyeLine
+            plannedDraft = panel.plannedStates
             editableBubbles.clear()
             editableBubbles.addAll(panel.bubbles)
             editableOcclusions.clear()
@@ -282,6 +284,7 @@ fun ComicPanelEditorDialog(
             gutterHeightMultiplier = gutterMultiplierDraft,
             actionBeat = actionBeatDraft,
             eyeLine = eyeLineDraft,
+            plannedStates = plannedDraft,
             effects = effectsDraft,
             occlusionRegions = editableOcclusions.toList(),
             bubbles = if (dropBlank) editableBubbles.filter { it.text.isNotBlank() } else editableBubbles.toList()
@@ -305,6 +308,7 @@ fun ComicPanelEditorDialog(
                 gutterMultiplierDraft = draft.gutterHeightMultiplier
                 actionBeatDraft = draft.actionBeat
                 eyeLineDraft = draft.eyeLine
+                plannedDraft = draft.plannedStates
                 editableBubbles.clear()
                 editableBubbles.addAll(draft.bubbles)
                 selectedBubbleIdx = selectedBubbleIdx.coerceAtMost((editableBubbles.size - 1).coerceAtLeast(0))
@@ -320,7 +324,10 @@ fun ComicPanelEditorDialog(
     }
 
     // 重绘 / 换图 / 恢复 / 局部重绘 / 同步全话前先落盘当前气泡与景别，避免动作覆盖未保存编辑。
-    fun requestSave(action: PanelPendingAction) {
+    fun requestSave(requested: PanelPendingAction) {
+        val action = if (requested is PanelPendingAction.Regenerate && trimmedModelOverride != baseline.modelOverride) {
+            requested.copy(withSelectedModel = true)
+        } else requested
         if (saving || isBusy) return
         if (action != PanelPendingAction.Dismiss && !hasDraft) {
             dispatchPending(action, baseline)
@@ -517,7 +524,7 @@ fun ComicPanelEditorDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("单格生图模型", color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("下次生图模型", color = HuangguoColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Text(
                                 text = if (trimmedModelOverride.isBlank()) "跟随全局默认" else formatModelOverrideBadge(trimmedModelOverride),
                                 color = HuangguoColors.MangoGold,
@@ -525,6 +532,7 @@ fun ComicPanelEditorDialog(
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
+                        Text(panel.imageProvenance(), color = HuangguoColors.TextSecondary, fontSize = 12.sp)
                         PanelModelQuickChips(
                             modelOverride = modelOverrideDraft,
                             enabled = !isBusy && !saving,
@@ -765,7 +773,7 @@ fun ComicPanelEditorDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text("历史成图 · 点击恢复可复用旧图（0 费用）", color = HuangguoColors.TextSecondary)
-                            Text("当前模型：${if (trimmedModelOverride.isBlank()) "跟随全局默认" else formatModelOverrideBadge(trimmedModelOverride)} · 历史项按入库存档顺序编号", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                            Text("${panel.imageProvenance()} · 历史项按入库存档顺序编号", color = HuangguoColors.TextMuted, fontSize = 11.sp)
                             if (activeComparePath != null) {
                                 Row(
                                     modifier = Modifier
@@ -778,7 +786,7 @@ fun ComicPanelEditorDialog(
                                     Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                                         Text("当前成图", color = HuangguoColors.MangoGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         Text(
-                                            text = "模型 ${if (panel.modelOverride.isBlank()) "默认" else formatModelOverrideBadge(panel.modelOverride)}" +
+                                            text = panel.imageProvenance() +
                                                 (panel.qualityScore.takeIf { it > 0 }?.let { " · ${it}分" } ?: ""),
                                             color = HuangguoColors.TextMuted,
                                             fontSize = 10.5.sp,
@@ -802,7 +810,7 @@ fun ComicPanelEditorDialog(
                                         Text(histLabel, color = HuangguoColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                         val histCandidate = panel.candidates.firstOrNull { it.imagePath == activeComparePath }
                                         Text(
-                                            text = "当前设定模型 ${formatModelOverrideBadge(trimmedModelOverride.ifBlank { "默认" })}" +
+                                            text = "历史模型未存档" +
                                                 (histCandidate?.qualityScore?.takeIf { it > 0 }?.let { " · ${it}分" } ?: ""),
                                             color = HuangguoColors.TextMuted,
                                             fontSize = 10.5.sp,
@@ -1038,6 +1046,9 @@ fun ComicPanelEditorDialog(
                                     .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                PanelSceneStates(parsedCharacters, plannedDraft, panel.observedStates, !saving && !isBusy) {
+                                    plannedDraft = it
+                                }
                                 OutlinedTextField(
                                     value = cameraAngleDraft,
                                     onValueChange = { cameraAngleDraft = it },
@@ -1730,7 +1741,7 @@ private const val MODEL_OVERRIDE_FLASH = "agnes-image-2.5-flash"
 
 private fun formatModelOverrideBadge(raw: String): String = when (raw) {
     MODEL_OVERRIDE_SUNBURST -> "Sunburst"
-    MODEL_OVERRIDE_FLASH -> "Flash"
+    MODEL_OVERRIDE_FLASH -> "Agnes Flash"
     else -> if (raw.length > 16) "${raw.take(16)}…" else raw
 }
 
@@ -1749,7 +1760,7 @@ private fun PanelModelQuickChips(
         listOf(
             "" to "跟随默认",
             MODEL_OVERRIDE_SUNBURST to "Sunburst",
-            MODEL_OVERRIDE_FLASH to "Flash"
+            MODEL_OVERRIDE_FLASH to "Agnes Flash"
         ).forEach { (id, label) ->
             PanelModelPill(label = label, selected = current == id, enabled = enabled, onClick = { onSelect(id) })
         }

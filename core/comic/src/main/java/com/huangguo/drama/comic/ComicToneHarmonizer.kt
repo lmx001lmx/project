@@ -29,7 +29,7 @@ object ComicToneHarmonizer {
 
     /**
      * 为同场景色调对齐选择最佳参考格下标（纯函数）：
-     * 优先选择非占位 `READY` 且 `modelOverride` 指向 `gpt-image`/`sunburst` 的分格，
+     * 优先选择非占位 `READY` 且 实际模型（旧图回退到 `modelOverride`）指向 `gpt-image`/`sunburst` 的分格，
      * 其次为未显式降级的中性 `READY` 分格，最后才是 `agnes-image`/`flash`；若无 `READY` 格则回退至 [fallbackIndex]。
      */
     fun selectBestReferencePanelIndex(
@@ -43,19 +43,10 @@ object ComicToneHarmonizer {
         for (i in panels.indices) {
             val panel = panels[i]
             if (panel.status != ComicPanelStatus.READY) continue
-            val override = panel.modelOverride.trim().lowercase(Locale.ROOT)
-            val family = modelFamilyByOverride[override]
-                ?: com.huangguo.drama.domain.model.ImageModelFamily.AUTO
-            val modelScore = when (family) {
-                com.huangguo.drama.domain.model.ImageModelFamily.GPT_IMAGE_26_SUNBURST -> 3
-                com.huangguo.drama.domain.model.ImageModelFamily.AGNES_IMAGE_25_FLASH -> 1
-                com.huangguo.drama.domain.model.ImageModelFamily.AUTO -> when {
-                    override.contains("gpt-image") || override.contains("sunburst") -> 3
-                    override.contains("agnes-image") || override.contains("flash") -> 1
-                    else -> 2
-                }
-            }
-            val score = (if (!panel.isPlaceholder) 10 else 0) + modelScore
+            val model = panel.actualModelName.ifBlank { panel.modelOverride }.trim().lowercase(Locale.ROOT)
+            val family = modelFamilyByOverride[model] ?: com.huangguo.drama.domain.model.ImageModelFamily.AUTO
+            val modelScore = com.huangguo.drama.domain.model.ImageModelCapabilityRegistry.toneReferenceScore(model, family)
+            val score = (if (panel.isPlaceholder) 0 else 1000) + modelScore * 101 + panel.qualityScore.coerceIn(0, 100)
             if (score > bestScore || (score == bestScore && i == fallbackIndex)) {
                 bestScore = score
                 bestIndex = i
@@ -207,16 +198,17 @@ object ComicToneHarmonizer {
         if (!targetFile.isFile || !referenceFile.isFile || targetFile.canonicalPath == referenceFile.canonicalPath) {
             return null
         }
+        val ext = targetFile.extension.lowercase(java.util.Locale.ROOT).takeIf { it in setOf("png", "jpg", "jpeg", "webp") } ?: "png"
         val dest = outputFile ?: File(
             targetFile.parentFile ?: return null,
-            "${targetFile.nameWithoutExtension}_harmonized.png"
+            "${targetFile.nameWithoutExtension}_harmonized.$ext"
         )
         if (dest.canonicalPath == targetFile.canonicalPath) {
             return if (harmonizeFileToReference(targetFile, referenceFile, strength)) dest else null
         }
         val parentDir = dest.parentFile ?: return null
         if (!parentDir.exists()) parentDir.mkdirs()
-        val tempFile = File.createTempFile(".harmonize_copy_", ".tmp", parentDir)
+        val tempFile = File.createTempFile(".harmonize_copy_", ".${dest.extension.ifBlank { ext }}", parentDir)
         return try {
             targetFile.copyTo(tempFile, overwrite = true)
             val applied = harmonizeFileToReference(tempFile, referenceFile, strength)
@@ -317,8 +309,13 @@ object ComicToneHarmonizer {
                 bmp.setPixels(row, 0, bmp.width, 0, ry, bmp.width, 1)
             }
             val tmp = File(targetFile.parentFile ?: return false, ".harmonize_${targetFile.name}")
+            val compressFormat = when (targetFile.extension.lowercase(java.util.Locale.ROOT)) {
+                "jpg", "jpeg" -> Bitmap.CompressFormat.JPEG
+                "webp" -> Bitmap.CompressFormat.WEBP
+                else -> Bitmap.CompressFormat.PNG
+            }
             val compressed = tmp.outputStream().use { out ->
-                bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                bmp.compress(compressFormat, 95, out)
             }
             if (compressed && tmp.isFile && tmp.length() > 0L) {
                 com.huangguo.drama.media.moveFileAtomically(tmp, targetFile)

@@ -88,6 +88,7 @@ import com.huangguo.drama.domain.model.SceneAsset
 import com.huangguo.drama.runCatchingCancellable
 import com.huangguo.drama.ui.comic.ComicBibleSheet
 import com.huangguo.drama.ui.comic.ComicCreationDialog
+import com.huangguo.drama.ui.comic.ComicCreationModels
 import com.huangguo.drama.ui.comic.ComicCreationRequest
 import com.huangguo.drama.ui.comic.ComicLibraryData
 import com.huangguo.drama.ui.comic.ComicReaderScreen
@@ -985,7 +986,16 @@ fun AgentDirectorScreen(
     }
 
     if (showComicCreationDialog) key(sessionState.sessionId, sessionState.projectId, activeProject?.id) {
+        var creationModels by remember { mutableStateOf<ComicCreationModels?>(null) }
+        val loadModels = comicStudioCallbacks.loadCreationModels
+        LaunchedEffect(showComicBibleFromDirector, comicStudioCallbacks.estimatedCostPerPanelCny) {
+            if (showComicBibleFromDirector || loadModels == null) return@LaunchedEffect
+            creationModels = runCatchingCancellable { loadModels() }.getOrElse {
+                ComicCreationModels("读取失败", "读取失败", "读取失败", 0.0)
+            }
+        }
         ComicCreationDialog(
+            creationModels = creationModels,
             projectTitle = activeProject?.title?.ifBlank { sessionState.projectTitle }
                 ?: sessionState.projectTitle.ifBlank { "当前小说" },
             availableChapterNumbers = availableComicChapterNumbers,

@@ -6,7 +6,8 @@ import com.huangguo.drama.domain.model.Episode
 internal data class ChapterAdaptationTargets(
     val single: Episode?,
     val pendingIds: List<String>,
-    val stale: Boolean = false
+    val stale: Boolean = false,
+    val batchEpisodeIds: Set<String> = emptySet()
 )
 
 /** 单章允许确认后重拆。前后台批量只处理点击时范围内有原文、无分镜的章节。 */

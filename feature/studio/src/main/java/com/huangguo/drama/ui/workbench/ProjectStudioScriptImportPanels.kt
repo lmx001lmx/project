@@ -126,7 +126,7 @@ internal fun NovelImportAndSettingsCard(
     onOpenQueue: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val controlsEnabled = !isBatchAdaptingFaithfully && !isAdaptingFaithfully && !editingChapters &&
+    val controlsEnabled = !isAdaptingFaithfully && !editingChapters &&
         !isGenerating && !isImportingNovel && !isImportingNovelFile
     Column(
         modifier = Modifier
@@ -362,6 +362,7 @@ internal fun NovelImportAndSettingsCard(
             Text("第${single.episodeNumber}章缺少原著正文，请先保存。", color = HuangguoColors.WarningInk, fontSize = 11.sp)
         }
         val target = parseShotTarget(shotCountText)
+        val canBatch = controlsEnabled && !isBatchAdaptingFaithfully && target != null && ids.isNotEmpty()
         ShotTargetField(shotCountText, onShotCountChange, controlsEnabled, "每章目标分镜数")
         Text("单章和批量拆解均使用此目标。优先保留完整原文，实际镜数可能不同。",
             color = HuangguoColors.TextMuted, fontSize = 11.sp)
@@ -374,17 +375,18 @@ internal fun NovelImportAndSettingsCard(
                 ChipButton(
                     label = if (isAdaptingFaithfully) "拆解中..." else "${mode.label} · 第${single.episodeNumber}章",
                     selected = true,
-                    enabled = controlsEnabled && target != null && single.sourceNovelText.isNotBlank()
+                    enabled = controlsEnabled && target != null && single.sourceNovelText.isNotBlank() &&
+                        single.id !in targets.batchEpisodeIds
                 ) { target?.let { onAdaptChapterFaithfully(single.id, it, mode) } }
             }
             ChipButton(
                 label = if (isBatchAdaptingFaithfully) "批量拆解中..." else "批量拆解${range}未拆章节（${ids.size}）",
-                selected = false, enabled = controlsEnabled && target != null && ids.isNotEmpty()
+                selected = false, enabled = canBatch
             ) { target?.let { onBatchAdaptChaptersFaithfully(ids, it, splitConcurrency) } }
             if (onEnqueueBackgroundBatchAdapt != null) {
                 ChipButton(
                     label = "后台拆解${range}未拆章节（${ids.size}）",
-                    selected = false, enabled = controlsEnabled && target != null && ids.isNotEmpty()
+                    selected = false, enabled = canBatch
                 ) { target?.let { onEnqueueBackgroundBatchAdapt(ids, it, splitConcurrency) } }
             }
             if (onImportStoryboardMarkdown != null) {

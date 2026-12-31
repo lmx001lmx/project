@@ -463,6 +463,7 @@ data class ComicStyleSnapshot(
     val loraWeight: Float = 0.75f,
     val tonePostProcess: ComicTonePostProcess? = null
 )
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ComicPanelCandidate(
     val id: String,
@@ -472,7 +473,10 @@ data class ComicPanelCandidate(
     val qualityStatus: ComicQualityStatus = ComicQualityStatus.NOT_CHECKED,
     val summary: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
-    val drawnStyle: ComicStyleSnapshot? = null
+    val drawnStyle: ComicStyleSnapshot? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val actualModelName: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val routeReason: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val review: ComicPanelQualityReport? = null
 )
 
 @Serializable
@@ -628,6 +632,7 @@ fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel): ComicP
         poseTemplateTag = merge(poseTemplateTag, expected.poseTemplateTag, draft.poseTemplateTag),
         director = merge(director, expected.director, draft.director),
         occlusionRegions = merge(occlusionRegions, expected.occlusionRegions, draft.occlusionRegions),
+        plannedStates = merge(plannedStates, expected.plannedStates, draft.plannedStates),
         modelOverride = merge(modelOverride, expected.modelOverride, draft.modelOverride)
     )
     return if (merged.visualPrompt != visualPrompt || merged.cameraAngle != cameraAngle ||
@@ -636,7 +641,7 @@ fun ComicPanel.mergeEditorDraft(expected: ComicPanel, draft: ComicPanel): ComicP
         merged.insetFocusPrompt != insetFocusPrompt ||
         merged.actionBeat != actionBeat ||
         merged.eyeLine != eyeLine ||
-        merged.director != director) merged.invalidateDrawing()
+        merged.director != director || merged.plannedStates != plannedStates) merged.invalidateDrawing()
     else if (merged.effects != effects || merged.bubbles != bubbles ||
         merged.occlusionRegions != occlusionRegions ||
         merged.gutterTransition != gutterTransition ||
@@ -835,7 +840,7 @@ fun ComicPanel.retryCategory(): ComicRetryCategory? {
     ) {
         return ComicRetryCategory.FAILED
     }
-    if (needsVisionReview() || qualityScore in 1 until ComicQualityGate.DEFAULT_PASS_THRESHOLD)
+    if (needsVisionReview() || hasLocalAspectFailure() || qualityScore in 1 until ComicQualityGate.DEFAULT_PASS_THRESHOLD)
         return ComicRetryCategory.PENDING_REVIEW
     return null
 }
@@ -855,6 +860,7 @@ fun ComicPanel.retryCategoryReason(category: ComicRetryCategory): String = when 
     ComicRetryCategory.PENDING_REVIEW -> {
         val usable = runCatching { isUsable() }.getOrDefault(false)
         when {
+            hasLocalAspectFailure() -> "画幅偏差过大，待复核"
             !usable && qualityStatus == ComicQualityStatus.VISION_ERROR -> "视觉质检异常，待复审"
             !usable && (status == ComicPanelStatus.PENDING || status == ComicPanelStatus.RENDERING) -> "草稿待审，尚未成图"
             !usable -> "成图待复核"

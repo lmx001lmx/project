@@ -135,7 +135,9 @@ data class WorkerCheckpoint(
     val comicChapterCount: Int = 0,
     val pauseReason: String = "",
     val pauseRefillable: Boolean = false,
-    val comicRouteDigest: String = ""
+    val comicRouteDigest: String = "",
+    val skippedModerationEpisodeIds: List<String> = emptyList(),
+    val preferFallbackModel: Boolean = false
 ) {
     companion object {
         const val PAUSE_REASON_MANUAL = "manual"
@@ -164,16 +166,18 @@ data class WorkerCheckpoint(
         enableAutoLipSync = enableAutoLipSync,
         maxBudgetCny = maxBudgetCny,
         targetShotCount = targetShotCount.coerceAtLeast(1),
+        maxConcurrency = maxConcurrency,
         batchId = if (mode == BatchGenerationWorker.MODE_BATCH_COMIC && workName == "batch_comic_$projectId") ""
             else workName.substringAfterLast("_run_", "").takeIf { it.matches(Regex("[a-f0-9]{32}")) }.orEmpty(),
         legacyComicLedgerId = if (mode == BatchGenerationWorker.MODE_BATCH_COMIC && workName == "batch_comic_$projectId") batchId else "",
         comicManifestPath = comicManifestPath,
-        comicRouteDigest = comicRouteDigest
+        comicRouteDigest = comicRouteDigest,
+        preferFallbackModel = preferFallbackModel
     )
 
     fun remainingEpisodeIds(): List<String> {
         if (episodeIds.isEmpty()) return emptyList()
-        val done = completedEpisodeIds.toSet()
+        val done = completedEpisodeIds.toSet() + skippedModerationEpisodeIds
         return episodeIds.filterNot { it in done }
     }
 }
@@ -340,6 +344,7 @@ class WorkerCheckpointStore(
         file: File, meta: ComicBatchJobMetadata, name: String, version: Long, cap: Double,
         recorded: Double, queuedRoutes: String, liveRoutes: String,
         legacyRoutes: String,
+        preferFallbackModel: Boolean = false,
         loadChapter: ((String) -> ComicChapter?)? = null
     ): Pair<ComicBatchJobMetadata, Double> = synchronized(ComicBatchCoordinator) {
         lock.withLock {
@@ -358,7 +363,7 @@ class WorkerCheckpointStore(
             val savedRoutes = current?.comicRouteDigest.orEmpty()
             // WorkManager keeps the original input even after this request migrates its checkpoint.
             val routes = if (retry && savedRoutes.isNotBlank()) savedRoutes else queuedRoutes.ifBlank { savedRoutes }
-            check(routes.isBlank() || routes == liveRoutes || routes == legacyRoutes) {
+            check((routes.isBlank() && !preferFallbackModel) || routes == liveRoutes || routes == legacyRoutes) {
                 "无法确认漫画模型与入队时一致，请从漫画创建页重新核对模型后续跑"
             }
             val balance = current?.carriedCostCny ?: ((current?.accumulatedCostCny ?: 0.0) - recorded).coerceAtLeast(0.0)
@@ -368,6 +373,7 @@ class WorkerCheckpointStore(
             val base = current ?: WorkerCheckpoint(name, scoped.mode, projectId = meta.projectId)
             writeUnlocked(base.copy(requestId = workerId, batchId = meta.batchId, comicManifestPath = file.canonicalPath,
                 comicRouteDigest = liveRoutes, comicChapterCount = meta.chapters.size,
+                preferFallbackModel = preferFallbackModel,
                 carriedCostCny = admission.second, accumulatedCostCny = admission.second + recorded, maxBudgetCny = cap,
                 paused = false, pauseReason = "", pauseRefillable = false,
                 lastStage = if (retry) base.lastStage else "准备执行漫画批次"), current)
@@ -393,6 +399,8 @@ class WorkerCheckpointStore(
                 comicChapterCount = chapterCount)
         }
         writeUnlocked(base.copy(paused = true, pauseReason = WorkerCheckpoint.PAUSE_REASON_TIMEOUT,
+            preferFallbackModel = base.preferFallbackModel || spec?.preferFallbackModel == true,
+            comicRouteDigest = spec?.takeIf { it.preferFallbackModel }?.comicRouteDigest ?: base.comicRouteDigest,
             pauseRefillable = false, lastStage = "后台运行时间已用完，请打开应用从断点恢复"), current).second
     }
 

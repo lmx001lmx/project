@@ -233,6 +233,18 @@ class MagpieImageTest {
         assertEquals(2, server.requestCount)
     }
 
+    @Test fun onlyFirstDataItemCanSupplyInlineArtwork() {
+        val staged = File(dir, "first-image")
+        val reader = ImageResponseReader(staged)
+        val payload = """{"meta":{"data":[{"b64_json":"ignored!"}]},
+            "data":[{"preview":{"url":"data:image/png;base64,ignored!"},"b64_json":"-_8="},
+            {"b64_json":"other!"}]}"""
+        val metadata = reader.read(Buffer().writeUtf8(payload).asResponseBody())
+        assertArrayEquals(byteArrayOf(0xfb.toByte(), 0xff.toByte()), staged.readBytes())
+        assertTrue(metadata.contains("ignored!") && metadata.contains("other!"))
+        assertFalse(metadata.contains("-_8="))
+    }
+
     @Test fun largeChunkedInlinePayloadIsStreamedAndInvalidEnvelopeNeverPublishes() {
         val staged = File(dir, "staging")
         val reader = ImageResponseReader(staged)

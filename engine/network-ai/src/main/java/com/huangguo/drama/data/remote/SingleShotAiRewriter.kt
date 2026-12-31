@@ -5,6 +5,7 @@ import com.huangguo.drama.agent.ScriptChatProtocol
 import com.huangguo.drama.agent.anthropicMessagesEndpoint
 import com.huangguo.drama.agent.extractScriptResponseText
 import com.huangguo.drama.agent.geminiGenerateContentEndpoint
+import com.huangguo.drama.agent.geminiStreamGenerateContentEndpoint
 import com.huangguo.drama.agent.inferLlmProviderKind
 import com.huangguo.drama.agent.putOpenAiGenerationOptions
 import com.huangguo.drama.agent.scriptChatProtocol
@@ -170,7 +171,10 @@ data class SlowMotionBeatItem(
     val eyeLine: WebtoonEyeLine = WebtoonEyeLine.NONE,
     val poseTemplateTag: String = "",
     val compositeLayout: WebtoonCompositeLayout = WebtoonCompositeLayout.NONE,
-    val gutterTransition: WebtoonGutterTransition = WebtoonGutterTransition.DEFAULT
+    val gutterTransition: WebtoonGutterTransition = WebtoonGutterTransition.DEFAULT,
+    val extraBubbles: List<WebtoonExtraBubble> = emptyList(),
+    val lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO,
+    val dominantCharacterId: String = ""
 )
 
 data class SlowMotionExpansionProposal(
@@ -295,11 +299,10 @@ class SingleShotAiRewriter(
                 }
                 val submission = currentCoroutineContext()[ModelSubmission]
                 try {
-                    val response = if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
-                        support.postJsonSseAssembled(endpoint, body, headers, protocol, timeoutSec)
-                    } else {
-                        support.postJson(endpoint, body, headers, timeoutSec = timeoutSec)
-                    }
+                    val targetEndpoint = if (protocol == ScriptChatProtocol.GEMINI) {
+                        geminiStreamGenerateContentEndpoint(endpoint, model)
+                    } else endpoint
+                    val response = support.postJsonSseAssembled(targetEndpoint, body, headers, protocol, timeoutSec)
                     if (submission?.unresolved == true && response.code !in 200..299) {
                         checkScriptResponse(response, protocol)
                         throw BudgetExceededException("HTTP ${response.code}，单镜改写费用待核实，已停止自动重试")
@@ -453,11 +456,10 @@ class SingleShotAiRewriter(
                 if (rpmLimit > 0) ProviderRpmLimiter.shared.acquire(rpmBucket, rpmLimit)
                 val submission = currentCoroutineContext()[ModelSubmission]
                 try {
-                    val response = if (protocol == ScriptChatProtocol.OPENAI || protocol == ScriptChatProtocol.ANTHROPIC) {
-                        support.postJsonSseAssembled(endpoint, body, headers, protocol, timeoutSec)
-                    } else {
-                        support.postJson(endpoint, body, headers, timeoutSec = timeoutSec)
-                    }
+                    val targetEndpoint = if (protocol == ScriptChatProtocol.GEMINI) {
+                        geminiStreamGenerateContentEndpoint(endpoint, model)
+                    } else endpoint
+                    val response = support.postJsonSseAssembled(targetEndpoint, body, headers, protocol, timeoutSec)
                     if (submission?.unresolved == true && response.code !in 200..299) {
                         checkScriptResponse(response, protocol)
                         throw BudgetExceededException("HTTP ${response.code}，慢动作扩镜费用待核实，已停止自动重试")
@@ -1030,7 +1032,16 @@ class SingleShotAiRewriter(
                         WebtoonGutterTransition.entries,
                         "gutterTransition",
                         "gutter_transition"
-                    )
+                    ),
+                    extraBubbles = parseExtraBubbles(item["extraBubbles"] ?: item["extra_bubbles"]),
+                    lightingPreset = item.firstEnumOrDefault(
+                        fallbackContext?.lightingPreset ?: WebtoonLightingPreset.AUTO,
+                        WebtoonLightingPreset.entries,
+                        "lightingPreset",
+                        "lighting_preset"
+                    ),
+                    dominantCharacterId = item.firstString("dominantCharacterId", "dominant_character_id", "dominantCharacter")
+                        ?.trim().orEmpty()
                 )
             }.take(5)
             if (parsed.size < 2) {
@@ -1052,12 +1063,12 @@ class SingleShotAiRewriter(
             val baseVisual = shot.visualPrompt.trim().ifBlank { "两人近距离对峙的暧昧瞬间" }
             val stages = WardrobeDishevelment.FULL_UNDRESS_PROGRESSION
             val startOrd = initialWardrobeState.ordinal
+            val allowFullUndress = isAgnesImageModel(targetModelName) ||
+                cloudSafetyTier == WebtoonCloudSafetyTier.RAW_UNCENSORED ||
+                startOrd >= WardrobeDishevelment.HEAVY_TENSION.ordinal
+            val maxOrd = if (allowFullUndress) stages.lastIndex else WardrobeDishevelment.OUTERWEAR_REMOVED.ordinal
             fun wardrobeForBeat(step: Int): WardrobeDishevelment =
-                if (startOrd >= WardrobeDishevelment.HEAVY_TENSION.ordinal) {
-                    initialWardrobeState
-                } else {
-                    stages[(startOrd + step).coerceAtMost(WardrobeDishevelment.HEAVY_TENSION.ordinal)]
-                }
+                stages[(startOrd + step).coerceIn(startOrd.coerceAtMost(stages.lastIndex), maxOrd)]
             val variant = shot.shotIndex.coerceAtLeast(0) % 3
             val breathSfxPool = listOf("屏息…", "唔…", "轻喘…", "嘶…")
             val breathSfx = breathSfxPool[(shot.shotIndex.coerceAtLeast(0) + startOrd) % breathSfxPool.size]
@@ -1156,6 +1167,19 @@ class SingleShotAiRewriter(
                 rationale = "已按顶通慢放节奏（眼神定格 → 局部细节 → 呼吸微表情 → 张力定格）拆解为 $safeCount 格微镜头。"
             )
         }
+
+        private fun parseExtraBubbles(raw: kotlinx.serialization.json.JsonElement?): List<WebtoonExtraBubble> =
+            (raw as? JsonArray).orEmpty()
+                .filterIsInstance<JsonObject>()
+                .mapNotNull { item ->
+                    val text = item.firstString("text", "content", "line")?.trim().orEmpty()
+                    if (text.isEmpty()) return@mapNotNull null
+                    val speaker = item.firstString("speaker", "character_name", "name")?.trim().orEmpty()
+                    val styleName = item.firstString("style", "bubble_style")?.trim()?.uppercase().orEmpty()
+                    val style = runCatching { WebtoonBubbleStyle.valueOf(styleName) }
+                        .getOrDefault(WebtoonBubbleStyle.STANDARD)
+                    WebtoonExtraBubble(speaker = speaker, text = text, style = style)
+                }
 
         private fun sanitizeRewrittenVisualPrompt(
             visualPrompt: String,

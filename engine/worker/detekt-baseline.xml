@@ -31,7 +31,7 @@
     <ID>LongMethod:BatchGenerationWorker.kt$BatchGenerationWorker$private suspend fun executeBatchComicWork( app: EngineWorkerHost, repository: DramaRepository, projectId: String, manifestFile: File, startedAtMs: Long, checkpointStore: WorkerCheckpointStore, workName: String, onProgress: suspend (Data) -&gt; Unit ): Result</ID>
     <ID>LongMethod:BatchGenerationWorker.kt$BatchGenerationWorker$private suspend fun runGeneration(): Result</ID>
     <ID>LongParameterList:BatchGenerationWorker.kt$BatchGenerationWorker$( app: EngineWorkerHost, repository: DramaRepository, projectId: String, manifestFile: File, startedAtMs: Long, checkpointStore: WorkerCheckpointStore, workName: String, onProgress: suspend (Data) -&gt; Unit )</ID>
-    <ID>LongParameterList:WorkerCheckpointStore.kt$WorkerCheckpointStore$( file: File, meta: ComicBatchJobMetadata, name: String, version: Long, cap: Double, recorded: Double, queuedRoutes: String, liveRoutes: String, legacyRoutes: String, loadChapter: ((String) -&gt; ComicChapter?)? = null )</ID>
+    <ID>LongParameterList:WorkerCheckpointStore.kt$WorkerCheckpointStore$( file: File, meta: ComicBatchJobMetadata, name: String, version: Long, cap: Double, recorded: Double, queuedRoutes: String, liveRoutes: String, legacyRoutes: String, preferFallbackModel: Boolean = false, loadChapter: ((String) -&gt; ComicChapter?)? = null )</ID>
     <ID>TooGenericExceptionCaught:BatchAdaptChapterRunner.kt$BatchAdaptChapterRunner$e: Exception</ID>
     <ID>TooGenericExceptionCaught:BatchAdaptChapterRunner.kt$BatchAdaptChapterRunner$err: Error</ID>
     <ID>TooGenericExceptionCaught:BatchAdaptChapterRunner.kt$BatchAdaptChapterRunner$err: Exception</ID>

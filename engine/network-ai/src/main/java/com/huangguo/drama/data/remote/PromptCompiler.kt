@@ -18,6 +18,7 @@ import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.CharacterContinuityProfile
 import com.huangguo.drama.domain.model.CharacterNameMatcher
 import com.huangguo.drama.domain.model.CharacterRoleTier
+import com.huangguo.drama.domain.model.CharacterSceneState
 import com.huangguo.drama.domain.model.ColorScriptPreset
 import com.huangguo.drama.domain.model.ContinuityV2Category
 import com.huangguo.drama.domain.model.DramaGenre
@@ -351,8 +352,8 @@ object PromptCompiler {
             char.name.trim().ifBlank { char.id.trim().ifBlank { "Character" } }
         }
         return if (ignoreWardrobeDetails) {
-            "多角度三视图面部与发型锚定（$cnTargets）：仅锁定正面、3/4侧、侧面及背影的面部特征与发型轮廓，不画回已褪去的基础服装 " +
-                "(Multi-angle turnaround face/hair lock for $enTargets: preserve facial features and hairstyle only; do not restore removed clothing)"
+            "多角度三视图面部与发型锚定（$cnTargets）：仅锁定正面、3/4侧、侧面及背影的面部特征与发型轮廓，身体按当前镜头可见状态自然呈现 " +
+                "(Multi-angle turnaround face/hair lock for $enTargets: preserve facial features and hairstyle only; match visible body state)"
         } else {
             "多角度三视图一致性锚定（$cnTargets）：严格锁定正面、3/4侧、侧面及背影的面部特征、发型轮廓与服装细节，避免跨机位换脸或服装突变 " +
                 "(Multi-angle turnaround consistency lock for $enTargets: strictly preserve facial features, hairstyle, and wardrobe details across front, three-quarter, side profile, and back camera angles; no face swapping or outfit drift)"
@@ -465,7 +466,8 @@ object PromptCompiler {
         scene: SceneAsset?,
         isImageToImage: Boolean,
         suppressedCostumeCharIds: Set<String> = emptySet(),
-        suppressAllGlobalCostumes: Boolean = false
+        suppressAllGlobalCostumes: Boolean = false,
+        includeTierBadge: Boolean = true
     ): String {
         if (resolvedContinuity == null) return ""
         val sourceStates = if (isImageToImage) {
@@ -502,11 +504,36 @@ object PromptCompiler {
         if (filtered.isEmpty()) return ""
         val prefix = if (isImageToImage) "图生图增量状态变化" else "跨集连续性状态锁定"
         val items = filtered.joinToString("；") { st ->
-            val tier = st.numericTier?.let { "Lv.$it " }.orEmpty()
+            val tier = if (includeTierBadge) st.numericTier?.let { "Lv.$it " }.orEmpty() else ""
             val subject = if (st.subjectId == "GLOBAL") "" else "${st.subjectName}："
             "$subject$tier${st.visualTag}".trim()
         }.take(MAX_CONTINUITY_DIRECTIVES_CHARS)
         return if (items.isBlank()) "" else "$prefix：$items"
+    }
+
+    /** 将分格级 CharacterSceneState 计划状态编译为简洁正向视觉锚点并注入生图提示词。 */
+    fun injectPlannedStates(
+        prompt: String,
+        plannedStates: List<CharacterSceneState>,
+        includeWardrobe: Boolean = true
+    ): String {
+        if (plannedStates.isEmpty()) return prompt
+        val phrases = plannedStates
+            .map { it.toCompactPromptPhrase(includeWardrobe = includeWardrobe).trim() }
+            .filter { it.isNotEmpty() }
+        if (phrases.isEmpty()) return prompt
+        val clause = "【状态延续】${phrases.joinToString("；")}"
+        if (prompt.contains("【状态延续】")) return prompt
+        return if (prompt.isBlank()) clause else "$prompt\n$clause"
+    }
+
+    private fun buildGutterTransitionMoodHint(gutterTransition: WebtoonGutterTransition?): String = when (gutterTransition) {
+        WebtoonGutterTransition.FADE_TO_DARK -> "过场气氛：画面边缘收暗过渡，情绪沉落蓄势"
+        WebtoonGutterTransition.DARK_SOLID -> "过场气氛：暗场低照度氛围，高对比情绪聚焦"
+        WebtoonGutterTransition.FADE_FROM_DARK -> "过场气氛：由暗转明苏醒感，柔和光线透入"
+        WebtoonGutterTransition.SOFT_MIST_FLASHBACK -> "过场气氛：雾边柔光回忆色调，低饱和度梦幻柔焦"
+        WebtoonGutterTransition.SILENT_PAUSE_WHITE -> "过场气氛：静默停顿呼吸感，留白与克制光影"
+        else -> ""
     }
 
     private enum class LightingSource { PRESET, CONTINUITY, COLOR_SCRIPT, SCENE, NONE }
@@ -532,7 +559,9 @@ object PromptCompiler {
         resolvedContinuity: ResolvedShotContinuity?,
         primaryCharacters: List<CharacterAsset>,
         colorScript: ColorScriptPreset?,
-        winningLightingSource: LightingSource = LightingSource.NONE
+        winningLightingSource: LightingSource = LightingSource.NONE,
+        includeAxisStaging: Boolean = true,
+        compactForCloudNl: Boolean = false
     ): String {
         if (resolvedContinuity == null && colorScript == null) return ""
         val hints = mutableListOf<String>()
@@ -554,7 +583,7 @@ object PromptCompiler {
             val label = colorScript.label.trim().ifBlank { colorScript.id }
             hints += "色彩脚本（$label）：${colorScript.lightingTokens.trim()}"
         }
-        if (resolvedContinuity != null && primaryCharacters.isNotEmpty()) {
+        if (resolvedContinuity != null && primaryCharacters.size >= 2 && includeAxisStaging) {
             val byId = primaryCharacters.associateBy { it.id }
             val leftNames = resolvedContinuity.stageLeftCharacterIds.mapNotNull { byId[it]?.name?.trim()?.takeIf(String::isNotEmpty) }
             val rightNames = resolvedContinuity.stageRightCharacterIds.mapNotNull { byId[it]?.name?.trim()?.takeIf(String::isNotEmpty) }
@@ -563,7 +592,8 @@ object PromptCompiler {
                     if (leftNames.isNotEmpty()) add("画面左侧朝右=${leftNames.joinToString("、")}")
                     if (rightNames.isNotEmpty()) add("画面右侧朝左=${rightNames.joinToString("、")}")
                 }.joinToString("，")
-                hints += "180°轴线站位：$staging"
+                val prefix = if (compactForCloudNl) "左右站位" else "180°轴线站位"
+                hints += "$prefix：$staging"
             }
         }
         if (resolvedContinuity?.isFlashback == true) {
@@ -633,11 +663,14 @@ object PromptCompiler {
         if (compactForCloudNl && project.visualStyle.isNotBlank()) {
             parts += "视觉画风：${project.visualStyle.trim()}"
         }
+        val isFacelessDetailInsert = detailInsertFocus != DetailInsertFocus.NONE || cameraAngle == ShotCameraAngle.DETAIL_INSERT
+        val isTightDetailOrEcu = isFacelessDetailInsert || shot.scale == ShotScale.ECU
         val hasPerCharWardrobe = primaryCharacters.any { lookupCharacterWardrobeState(it, characterWardrobeStates) != null }
         val directionNotes = buildList {
             if (cameraAngle.promptDirective.isNotBlank()) add(cameraAngle.promptDirective)
             if (povMode.promptDirective.isNotBlank()) add(povMode.promptDirective)
-            if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
+            val skipCompactBeatTopWhitespace = isTightDetailOrEcu && panelRhythm == WebtoonPanelRhythm.COMPACT_BEAT
+            if (!skipCompactBeatTopWhitespace && panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
             if (!suppressCompositePromptDirective && compositeLayout.promptDirective.isNotBlank()) {
                 val insetExtra = insetFocusPrompt.trim().takeIf { it.isNotEmpty() }?.let { "（小插格/副格聚焦：$it）" }.orEmpty()
                 add("${compositeLayout.promptDirective}$insetExtra")
@@ -651,10 +684,9 @@ object PromptCompiler {
             if (triadLayering.promptDirective.isNotBlank()) add(triadLayering.promptDirective)
             if (actionBeat.promptDirective.isNotBlank()) add(actionBeat.promptDirective)
             if (eyeLine.promptDirective.isNotBlank()) add(eyeLine.promptDirective)
-            val skipWardrobeForTightFraming = shot.scale == ShotScale.ECU ||
-                detailInsertFocus != DetailInsertFocus.NONE ||
-                cameraAngle == ShotCameraAngle.DETAIL_INSERT
-            if (!hasPerCharWardrobe && !skipWardrobeForTightFraming && wardrobeState.promptDirective.isNotBlank()) {
+            val gutterHint = buildGutterTransitionMoodHint(gutterTransition)
+            if (gutterHint.isNotEmpty()) add(gutterHint)
+            if (!hasPerCharWardrobe && !isTightDetailOrEcu && wardrobeState.promptDirective.isNotBlank()) {
                 add(wardrobeState.promptDirective)
             }
         }
@@ -687,7 +719,6 @@ object PromptCompiler {
         }
         parts += subject
 
-        val isFacelessDetailInsert = detailInsertFocus != DetailInsertFocus.NONE || cameraAngle == ShotCameraAngle.DETAIL_INSERT
         val suppressedCostumeCharIds = primaryCharacters
             .filter { resolveEffectiveWardrobeState(it, wardrobeState, characterWardrobeStates).suppressesBaseWardrobe }
             .mapTo(mutableSetOf()) { it.id }
@@ -757,7 +788,8 @@ object PromptCompiler {
             scene = scene,
             isImageToImage = isImageToImage,
             suppressedCostumeCharIds = suppressedCostumeCharIds,
-            suppressAllGlobalCostumes = allPrimarySuppressed
+            suppressAllGlobalCostumes = allPrimarySuppressed,
+            includeTierBadge = !compactForCloudNl
         )
         if (structuredContinuityHint.isNotEmpty()) {
             parts += structuredContinuityHint
@@ -773,7 +805,9 @@ object PromptCompiler {
             resolvedContinuity = resolvedContinuity,
             primaryCharacters = primaryCharacters,
             colorScript = colorScript,
-            winningLightingSource = winningLight
+            winningLightingSource = winningLight,
+            includeAxisStaging = !isTightDetailOrEcu && shot.scale != ShotScale.CU,
+            compactForCloudNl = compactForCloudNl
         )
         if (spatialLightingHint.isNotEmpty()) {
             parts += spatialLightingHint
@@ -781,8 +815,8 @@ object PromptCompiler {
 
         if (scene != null) {
             val sceneParts = buildList {
-                if (scene.name.isNotBlank()) add(scene.name.trim())
-                if (scene.environmentPrompt.isNotBlank()) add(scene.environmentPrompt.trim())
+                if (!isTightDetailOrEcu && scene.name.isNotBlank()) add(scene.name.trim())
+                if (!isTightDetailOrEcu && scene.environmentPrompt.isNotBlank()) add(scene.environmentPrompt.trim())
                 if (winningLight == LightingSource.SCENE && scene.lightingStyle.isNotBlank()) {
                     add("布光风格：${scene.lightingStyle.trim()}")
                 }
@@ -791,12 +825,14 @@ object PromptCompiler {
                 parts += "场景与光线：${sceneParts.joinToString("，")}"
             }
         }
-        val anchorHintKeyframe = listOfNotNull(
-            sceneSpatialAnchor?.formatPromptHint()?.takeIf { it.isNotBlank() },
-            sceneAnchorOverride.trim().takeIf { it.isNotEmpty() }?.let { "本镜空间锚点覆盖：$it" }
-        ).joinToString("；")
-        if (anchorHintKeyframe.isNotEmpty()) {
-            parts += anchorHintKeyframe
+        if (!isTightDetailOrEcu) {
+            val anchorHintKeyframe = listOfNotNull(
+                sceneSpatialAnchor?.formatPromptHint()?.takeIf { it.isNotBlank() },
+                sceneAnchorOverride.trim().takeIf { it.isNotEmpty() }?.let { "本镜空间锚点覆盖：$it" }
+            ).joinToString("；")
+            if (anchorHintKeyframe.isNotEmpty()) {
+                parts += anchorHintKeyframe
+            }
         }
 
         if (winningLight == LightingSource.PRESET && lightingPreset.positiveDirective.isNotBlank()) {
@@ -984,6 +1020,7 @@ object PromptCompiler {
 
         val isFacelessDetailInsert = cameraAngle == ShotCameraAngle.DETAIL_INSERT ||
             detailInsertFocus != DetailInsertFocus.NONE
+        val isTightDetailOrEcu = isFacelessDetailInsert || shot.scale == ShotScale.ECU
         if (!isFacelessDetailInsert && primaryCharacters.size >= 2) {
             sections += buildMultiCharacterIdentityLockChinese(
                 characters = primaryCharacters,
@@ -1019,7 +1056,8 @@ object PromptCompiler {
             scene = scene,
             isImageToImage = isImageToImage,
             suppressedCostumeCharIds = suppressedCostumeCharIdsDir,
-            suppressAllGlobalCostumes = allPrimarySuppressedDir
+            suppressAllGlobalCostumes = allPrimarySuppressedDir,
+            includeTierBadge = !compactForCloudNl
         )
         if (structuredContinuityHint.isNotEmpty()) {
             sections += "【跨集连续性约束】$structuredContinuityHint"
@@ -1035,7 +1073,9 @@ object PromptCompiler {
             resolvedContinuity = resolvedContinuity,
             primaryCharacters = primaryCharacters,
             colorScript = colorScript,
-            winningLightingSource = winningDirectorLight
+            winningLightingSource = winningDirectorLight,
+            includeAxisStaging = !isTightDetailOrEcu && shot.scale != ShotScale.CU,
+            compactForCloudNl = compactForCloudNl
         )
         if (spatialLightingHint.isNotEmpty()) {
             sections += "【光源与轴线约束】$spatialLightingHint"
@@ -1043,23 +1083,27 @@ object PromptCompiler {
 
         val sceneContent = if (scene != null) {
             val sceneParts = buildList {
-                if (scene.name.isNotBlank()) add(scene.name.trim())
-                if (scene.environmentPrompt.isNotBlank()) add(scene.environmentPrompt.trim())
+                if (!isTightDetailOrEcu && scene.name.isNotBlank()) add(scene.name.trim())
+                if (!isTightDetailOrEcu && scene.environmentPrompt.isNotBlank()) add(scene.environmentPrompt.trim())
                 if (winningDirectorLight == LightingSource.SCENE && scene.lightingStyle.isNotBlank()) {
                     add("布光：${scene.lightingStyle.trim()}")
                 }
             }
-            sceneParts.joinToString("，").ifBlank { "符合剧情氛围的场景细节与光影" }
+            sceneParts.joinToString("，").ifBlank {
+                if (isTightDetailOrEcu) "柔焦氛围光影背景" else "符合剧情氛围的场景细节与光影"
+            }
         } else {
-            "符合剧情氛围的场景细节与光影"
+            if (isTightDetailOrEcu) "柔焦氛围光影背景" else "符合剧情氛围的场景细节与光影"
         }
         sections += "【场景与布光】$sceneContent"
-        val anchorHintDirector = listOfNotNull(
-            sceneSpatialAnchor?.formatPromptHint()?.takeIf { it.isNotBlank() },
-            sceneAnchorOverride.trim().takeIf { it.isNotEmpty() }?.let { "本镜空间锚点覆盖：$it" }
-        ).joinToString("；")
-        if (anchorHintDirector.isNotEmpty()) {
-            sections += "【场景空间锚点】$anchorHintDirector"
+        if (!isTightDetailOrEcu) {
+            val anchorHintDirector = listOfNotNull(
+                sceneSpatialAnchor?.formatPromptHint()?.takeIf { it.isNotBlank() },
+                sceneAnchorOverride.trim().takeIf { it.isNotEmpty() }?.let { "本镜空间锚点覆盖：$it" }
+            ).joinToString("；")
+            if (anchorHintDirector.isNotEmpty()) {
+                sections += "【场景空间锚点】$anchorHintDirector"
+            }
         }
 
         val angleSuffix = if (cameraAngle != ShotCameraAngle.EYE_LEVEL) "，机位：${cameraAngle.label}" else ""
@@ -1070,7 +1114,8 @@ object PromptCompiler {
         val directionDirectives = buildList {
             if (cameraAngle.promptDirective.isNotBlank()) add(cameraAngle.promptDirective)
             if (povMode.promptDirective.isNotBlank()) add(povMode.promptDirective)
-            if (panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
+            val skipCompactBeatTopWhitespace = isTightDetailOrEcu && panelRhythm == WebtoonPanelRhythm.COMPACT_BEAT
+            if (!skipCompactBeatTopWhitespace && panelRhythm.promptDirective.isNotBlank()) add(panelRhythm.promptDirective)
             if (!suppressCompositePromptDirective && compositeLayout.promptDirective.isNotBlank()) {
                 val insetExtra = insetFocusPrompt.trim().takeIf { it.isNotEmpty() }?.let { "（小插格/副格聚焦：$it）" }.orEmpty()
                 add("${compositeLayout.promptDirective}$insetExtra")
@@ -1084,10 +1129,9 @@ object PromptCompiler {
             if (triadLayering.promptDirective.isNotBlank()) add(triadLayering.promptDirective)
             if (actionBeat.promptDirective.isNotBlank()) add(actionBeat.promptDirective)
             if (eyeLine.promptDirective.isNotBlank()) add(eyeLine.promptDirective)
-            val skipWardrobeForTightFraming = shot.scale == ShotScale.ECU ||
-                detailInsertFocus != DetailInsertFocus.NONE ||
-                cameraAngle == ShotCameraAngle.DETAIL_INSERT
-            if (!hasPerCharWardrobe && !skipWardrobeForTightFraming && wardrobeState.promptDirective.isNotBlank()) {
+            val gutterHint = buildGutterTransitionMoodHint(gutterTransition)
+            if (gutterHint.isNotEmpty()) add(gutterHint)
+            if (!hasPerCharWardrobe && !isTightDetailOrEcu && wardrobeState.promptDirective.isNotBlank()) {
                 add(wardrobeState.promptDirective)
             }
         }
@@ -1186,7 +1230,7 @@ object PromptCompiler {
             }
         }
         if (forceClearVariantWardrobe) {
-            append("，服饰状态锁：${effectiveWardrobe.shortBadge}（已清空基础服饰锚点，严禁画回原衣物）")
+            append("，服饰状态锁：${effectiveWardrobe.shortBadge}（仅按当前可见着装/皮肤状态绘制）")
         } else if (resolvedVariant != null && resolvedVariant.wardrobeOverride.isNotBlank()) {
             append("，当前覆盖服饰：")
             append(resolvedVariant.wardrobeOverride.trim())
@@ -1272,7 +1316,7 @@ object PromptCompiler {
         val domName = dominant.name.trim().ifBlank { "主体A" }
         val recName = receptive.name.trim().ifBlank { "主体B" }
         val spatialClause = if (effectiveAnchor != TwoShotSpatialAnchor.AUTO) {
-            "主客位空间槽位锁定：主体A「$domName」固定在${effectiveAnchor.dominantSlotDirective}，主体B「$recName」固定在${effectiveAnchor.receptiveSlotDirective}；"
+            "主客位空间槽位锁定：主体A「$domName」与主体B「$recName」严格按上方各自槽位站位与体型比例独立绘制；"
         } else {
             "主客位属性隔离：主体A「$domName」与主体B「$recName」分属独立画面区域；"
         }

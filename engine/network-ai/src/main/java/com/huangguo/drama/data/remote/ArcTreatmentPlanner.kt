@@ -20,7 +20,9 @@ data class ArcTreatmentChapterPlan(
     val targetShotCount: Int,
     val keyScenes: List<String> = emptyList(),
     val lookaheadPropsOrCostumes: List<String> = emptyList(),
-    val isClimaxAnchor: Boolean = false
+    val isClimaxAnchor: Boolean = false,
+    val intimacyBeatBudget: Int = 0,
+    val adultIntensityHint: String = ""
 )
 
 data class ArcTreatmentPlan(
@@ -59,6 +61,9 @@ object ArcTreatmentPlanner {
     private val CLIMAX_KEYWORDS = Regex(
         "高潮|决战|反转|揭晓|真相|摊牌|告白|订婚|退婚|突破|觉醒|背叛|死亡|爆炸|围杀|大婚|坠崖|重生|对决|巅峰|终局|" +
             "越界|试探|撞破|修罗场|把柄|条件交换|失控|壁咚|强吻|拥吻|初吻|同床|共度|事后|余韵|升温|误会|吃醋|占有|捉奸|秘密曝光|协议"
+    )
+    private val INTIMACY_KEYWORDS = Regex(
+        "越界|壁咚|强吻|拥吻|初吻|同床|共度|事后|余韵|暧昧|失控|低喘|耳语|褪|脱|锁骨|拥抱|贴近|亲密|占有"
     )
     private val PROP_OR_COSTUME_KEYWORDS = Regex(
         "(黑衣|白袍|战甲|铠甲|礼服|婚纱|斗篷|风衣|制服|长裙|玉佩|银戒|断剑|宝剑|长剑|匕首|密信|令牌|印章|合同|黑伞|面具|发簪|怀表|钥匙|药瓶|古籍|" +
@@ -102,7 +107,9 @@ object ArcTreatmentPlanner {
                   "targetShotCount": $safeTarget,
                   "keyScenes": ["必画名场面1"],
                   "lookaheadPropsOrCostumes": ["核心道具或服装"],
-                  "isClimaxAnchor": false
+                  "isClimaxAnchor": false,
+                  "intimacyBeatBudget": 0,
+                  "adultIntensityHint": "日常铺垫|暧昧升温|高张力亲密|余韵过渡"
                 }
               ]
             }
@@ -161,12 +168,27 @@ object ArcTreatmentPlanner {
                 .distinct()
                 .take(3)
                 .toList()
+            val sanitizedSynopsis = NEGATED_CLIMAX_REGEX.replace("${ch.title} ${ch.synopsis}", "")
+            val intimacyHits = INTIMACY_KEYWORDS.findAll(sanitizedSynopsis).count()
+            val intimacyBeatBudget = when {
+                intimacyHits >= 2 -> (budget * 0.4f).toInt().coerceAtLeast(4)
+                intimacyHits == 1 -> (budget * 0.25f).toInt().coerceAtLeast(2)
+                else -> 0
+            }
+            val adultIntensityHint = when {
+                intimacyHits >= 2 -> "高张力亲密"
+                intimacyHits == 1 -> "暧昧升温"
+                isClimax -> "戏剧高潮"
+                else -> "日常铺垫"
+            }
             ArcTreatmentChapterPlan(
                 episodeNumber = ch.episodeNumber,
                 targetShotCount = budget,
                 keyScenes = keyScenes,
                 lookaheadPropsOrCostumes = lookaheadCues,
-                isClimaxAnchor = isClimax
+                isClimaxAnchor = isClimax,
+                intimacyBeatBudget = intimacyBeatBudget,
+                adultIntensityHint = adultIntensityHint
             )
         }
 
@@ -202,7 +224,12 @@ object ArcTreatmentPlanner {
                     targetShotCount = budget,
                     keyScenes = obj.stringListField("keyScenes").take(5),
                     lookaheadPropsOrCostumes = obj.stringListField("lookaheadPropsOrCostumes").take(6),
-                    isClimaxAnchor = obj.booleanField("isClimaxAnchor") ?: false
+                    isClimaxAnchor = obj.booleanField("isClimaxAnchor") ?: false,
+                    intimacyBeatBudget = (obj.intField("intimacyBeatBudget")
+                        ?: fallback.planFor(ep)?.intimacyBeatBudget ?: 0).coerceIn(0, budget),
+                    adultIntensityHint = (obj["adultIntensityHint"] as? JsonPrimitive)?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: fallback.planFor(ep)?.adultIntensityHint.orEmpty()
                 )
             }
             .sortedBy { it.episodeNumber }

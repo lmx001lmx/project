@@ -10,6 +10,7 @@ import com.huangguo.drama.data.remote.PromptCompiler
 import com.huangguo.drama.domain.NovelFidelityChecker
 import com.huangguo.drama.domain.model.ActiveContinuityState
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.withScriptDetails
 import com.huangguo.drama.domain.model.CharacterContinuityProfile
 import com.huangguo.drama.domain.model.CharacterRoleTier
 import com.huangguo.drama.domain.model.ColorScriptPreset
@@ -91,6 +92,25 @@ class ContinuityPhase2Test {
         environmentPrompt = "二楼木质廊柱",
         lightingStyle = "暖黄灯笼"
     )
+
+    @Test
+    fun scriptDetailsRespectConcurrentRenameAndExplicitDeletions() {
+        val live = lin.copy(name = "林远", aliases = listOf("小远"), wardrobePrompt = "", appearancePrompt = "手动修改")
+        val generated = lin.copy(aliases = lin.aliases + "林少侠", appearancePrompt = "旧版设定")
+        val merged = live.withScriptDetails(generated, baseline = lin)
+        assertEquals(live.copy(aliases = listOf("小远", "林少侠")), merged)
+    }
+
+    @Test
+    fun scriptDetailsPreserveExistingEditsAndAccumulateAliases() {
+        val original = lin.copy(wardrobePrompt = "")
+        val first = original.withScriptDetails(lin.copy(aliases = listOf("小林"), appearancePrompt = "覆盖外貌"))
+        val second = first.withScriptDetails(lin.copy(aliases = listOf("小林", "林少侠"), wardrobePrompt = "覆盖服饰"))
+        assertEquals(original.aliases + listOf("小林", "林少侠"), second.aliases)
+        assertEquals(lin.appearancePrompt, second.appearancePrompt)
+        assertEquals(lin.wardrobePrompt, second.wardrobePrompt)
+        assertEquals(lin.id, second.id)
+    }
 
     @Test
     fun parser_handlesValidPayload_alignment_truncation_confidence_andUnknownEnums() {
@@ -181,7 +201,7 @@ class ContinuityPhase2Test {
         val ev1 = ch.events[0]
         assertEquals("char_lin", ev1.subjectId)
         assertEquals("林渊", ev1.subjectName)
-        assertTrue(ev1.visualTag.length <= 15)
+        assertEquals("玄色暗纹劲装披旧斗篷腰悬青铜玉佩长靴沾满泥泞雨点", ev1.visualTag)
         assertFalse(ev1.visualTag.startsWith("，"))
         assertEquals("var_cloak", ev1.variantId)
         assertEquals(ReviewStatus.AUTO_ACCEPTED, ev1.reviewStatus)
@@ -228,7 +248,7 @@ class ContinuityPhase2Test {
         assertFalse(fallback.generatedByLlm)
         assertEquals(1, fallback.events.size)
         assertEquals(ReviewStatus.PENDING_REVIEW, fallback.events.single().reviewStatus)
-        assertTrue(fallback.events.single().visualTag.length <= 15)
+        assertTrue(fallback.events.single().visualTag.length <= 32)
         assertEquals("char_lin", fallback.events.single().subjectId)
     }
 

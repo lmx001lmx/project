@@ -4,6 +4,7 @@ import com.huangguo.drama.data.local.EpisodeSummaryRow
 import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.data.local.toEntity
 import com.huangguo.drama.domain.model.CharacterAsset
+import com.huangguo.drama.domain.model.withScriptDetails
 import com.huangguo.drama.domain.model.DramaProject
 import com.huangguo.drama.domain.model.Episode
 import com.huangguo.drama.domain.model.SceneAsset
@@ -39,6 +40,23 @@ internal suspend fun DramaRepository.insertScriptAssets(
         scenes.all { it.projectId == projectId && it.id.isNotBlank() }) { "生成素材归属异常" }
     if (characters.isNotEmpty()) dao.insertImportedCharacters(characters.map { it.toEntity() })
     if (scenes.isNotEmpty()) dao.insertImportedScenes(scenes.map { it.toEntity() })
+}
+
+/** Call only after validating or reloading the character list in the same Room transaction. */
+internal suspend fun DramaRepository.saveScriptCharacterChanges(
+    projectId: String, existing: List<CharacterAsset>, changes: List<CharacterAsset>, scenes: List<SceneAsset>
+) {
+    val current = existing.associateBy { it.id }
+    val (updates, additions) = changes.partition { it.id in current }
+    insertScriptAssets(projectId, additions, scenes)
+    val enriched = updates.mapNotNull { incoming ->
+        val before = current.getValue(incoming.id)
+        require(before.projectId == projectId && incoming.projectId == projectId && incoming.name == before.name) {
+            "生成角色与现有角色不匹配"
+        }
+        before.withScriptDetails(incoming).takeUnless { it == before }?.toEntity()
+    }
+    if (enriched.isNotEmpty()) dao.upsertCharacters(enriched)
 }
 
 internal fun checkGeneratedShots(
@@ -79,7 +97,7 @@ suspend fun DramaRepository.appendScript(
     require(episodes.isNotEmpty() && episodes.all { it.episodeNumber > lastNumber } &&
         episodes.distinctBy { it.episodeNumber }.size == episodes.size) { "生成章节序号冲突" }
     checkGeneratedShots(project.id, episodes, shots, characters.orEmpty() + newCharacters, scenes.orEmpty() + newScenes)
-    insertScriptAssets(project.id, newCharacters, newScenes)
+    saveScriptCharacterChanges(project.id, characters.orEmpty(), newCharacters, newScenes)
     dao.insertImportedEpisodes(episodes.map { it.toEntity() })
     if (shots.isNotEmpty()) dao.insertImportedShots(shots.map { it.toEntity() })
     val latest = checkNotNull(dao.getProject(project.id))

@@ -248,7 +248,7 @@ suspend fun DramaRepository.expandShotToSlowMotionBeats(
         tensionArcGuidance = scriptState?.tensionArcPreset?.takeIf { it != WebtoonTensionArcPreset.AUTO }?.let { "${it.label}：${it.promptGuidance}" }.orEmpty()
     )
     val targetModelName = withContext(Dispatchers.IO) {
-        runCatching { configStore.imageConfigForShot(targetSettings?.profileId.orEmpty()).modelName }.getOrNull()
+        runCatching { resolveShotImageConfig(target, targetSettings ?: ShotImageSettings()).modelName }.getOrNull()
     }.orEmpty()
     val cloudSafetyTier = withContext(Dispatchers.IO) {
         runCatching { ComicBibleStore(sidecarRootDir).loadBible(project.id)?.cloudSafetyTier }.getOrNull()
@@ -541,7 +541,7 @@ suspend fun DramaRepository.resolveShotRewriteModelContext(
     val shot = dao.getShot(cleanId)?.toDomain() ?: return@withContext "" to null
     val settings = runCatching { readShotImageSettings(shot) }.getOrNull()
     val modelName = runCatching {
-        configStore.imageConfigForShot(settings?.profileId.orEmpty()).modelName
+        resolveShotImageConfig(shot, settings ?: ShotImageSettings()).modelName
     }.getOrNull().orEmpty()
     val safetyTier = runCatching {
         ComicBibleStore(sidecarRootDir).loadBible(shot.projectId)?.cloudSafetyTier

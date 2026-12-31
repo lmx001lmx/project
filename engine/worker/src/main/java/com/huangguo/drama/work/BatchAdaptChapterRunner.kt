@@ -158,7 +158,6 @@ import com.huangguo.drama.work.BatchGenerationWorker.Companion.classifyWorkerErr
 import com.huangguo.drama.work.BatchGenerationWorker.Companion.defaultNotificationTitleForMode
 import com.huangguo.drama.work.BatchGenerationWorker.Companion.executeBatchAdaptChaptersWork
 import com.huangguo.drama.work.BatchGenerationWorker.Companion.hasSafeBatteryForGeneration
-import com.huangguo.drama.work.BatchGenerationWorker.Companion.isAgnesOrFlashImageModel
 import com.huangguo.drama.work.BatchGenerationWorker.Companion.isBatteryLevelSafe
 import com.huangguo.drama.work.BatchGenerationWorker.Companion.isMediaProcessingMode
 import com.huangguo.drama.work.BatchGenerationWorker.Companion.isModerationRefusal
@@ -283,7 +282,10 @@ internal object BatchAdaptChapterRunner {
         }
 
         val completed = doneIds.toHashSet()
-        val pending = allEpisodeIds.indices.filter { allEpisodeIds[it] !in completed && allEpisodeIds[it] !in alreadyPopulated }
+        val previouslySkipped = existingCheckpoint?.skippedModerationEpisodeIds.orEmpty().toHashSet()
+        val pending = allEpisodeIds.indices.filter {
+            allEpisodeIds[it] !in completed && allEpisodeIds[it] !in alreadyPopulated && allEpisodeIds[it] !in previouslySkipped
+        }
         val pendingIndices = if (safeConcurrency == 1 && episodeIds != allEpisodeIds) {
             val order = episodeIds.withIndex().associate { it.value to it.index }
             pending.sortedBy { order[allEpisodeIds[it]] ?: Int.MAX_VALUE }
@@ -339,7 +341,23 @@ internal object BatchAdaptChapterRunner {
 
                 if (checkpointStore != null && allEpisodeIds.isNotEmpty()) {
                     var adaptedTotal = doneIds.size
-                    val skippedModerationIds = java.util.concurrent.CopyOnWriteArrayList<String>()
+                    val skippedModerationIds = java.util.concurrent.CopyOnWriteArrayList<String>(
+                        existingCheckpoint?.skippedModerationEpisodeIds.orEmpty()
+                    )
+                    fun persistModerationSkip(id: String) {
+                        skippedModerationIds.addIfAbsent(id)
+                        checkpointStore.update(resolvedWorkName) { current ->
+                            val base = current ?: WorkerCheckpoint(resolvedWorkName, MODE_BATCH_ADAPT_CHAPTERS, projectId = cleanProjectId)
+                            val checked = base.completedEpisodeIds.toSet() + alreadyPopulated + skippedModerationIds
+                            base.copy(
+                                episodeIds = allEpisodeIds, targetShotCount = safeTargetShotCount, maxConcurrency = safeConcurrency,
+                                skippedModerationEpisodeIds = skippedModerationIds.toList(),
+                                currentIndex = allEpisodeIds.indexOfFirst { it !in checked }.takeIf { it >= 0 } ?: total,
+                                progressPercent = allEpisodeIds.count { it in checked } * 100 / total,
+                                updatedAtMs = System.currentTimeMillis()
+                            )
+                        }
+                    }
                     val adaptLogger = java.util.logging.Logger.getLogger("BatchGenerationWorker")
 
                     if (safeConcurrency > 1 && pendingIndices.size > 1) {
@@ -409,7 +427,7 @@ internal object BatchAdaptChapterRunner {
                                                 if (isModerationRefusal(stepErr)) {
                                                     adaptLogger.warning("批量拆解章节 $epId 触发审核拦截，已跳过不中断其余章节：${stepErr.message}")
                                                     stateMutex.withLock {
-                                                        if (epId !in skippedModerationIds) skippedModerationIds += epId
+                                                        persistModerationSkip(epId)
                                                         val doneNow = completedCheckedRef.incrementAndGet()
                                                         val pct = ((doneNow.toFloat() / total.toFloat()) * 100f)
                                                             .toInt()
@@ -673,7 +691,7 @@ internal object BatchAdaptChapterRunner {
                             if (stepErr is CancellationException || stepErr is Error) throw stepErr
                             if (isModerationRefusal(stepErr)) {
                                 adaptLogger.warning("批量拆解章节 $epId 触发审核拦截，已跳过不中断其余章节：${stepErr.message}")
-                                if (epId !in skippedModerationIds) skippedModerationIds += epId
+                                persistModerationSkip(epId)
                                 val skippedPct = ((chapterOrdinal.toFloat() / total.toFloat()) * 100f)
                                     .toInt()
                                     .coerceIn(0, 100)

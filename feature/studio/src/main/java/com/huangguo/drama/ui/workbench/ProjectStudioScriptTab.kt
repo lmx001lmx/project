@@ -35,7 +35,7 @@ internal fun ProjectStudioScriptTabHost(
     onImportNovelSplitEpisodes: suspend (projectId: String, novelText: String, episodeCount: Int, targetShots: Int) -> Result<List<Episode>> = { _, _, _, _ -> Result.failure(UnsupportedOperationException("未配置小说拆集")) },
     onImportNovelFile: (suspend (projectId: String, file: File) -> Result<String>)? = null,
     onAdaptChapterFaithfully: (suspend (input: ChapterAdaptationInput, targetShotCount: Int) -> Result<List<StoryboardShot>>)? = null,
-    onBatchAdaptChaptersFaithfully: (suspend (projectId: String, episodeIds: List<String>, targetShotCount: Int, maxConcurrency: Int) -> Result<Int>)? = null,
+    onBatchAdaptChaptersFaithfully: ForegroundChapterBatch? = null,
     onUpdateEpisodeNovelSource: (suspend (episodeId: String, title: String, sourceNovelText: String) -> Episode?)? = null,
     onOpenQueue: () -> Unit,
     bookRemainingCost: ProductionCostEstimate?,
@@ -89,11 +89,10 @@ internal fun ProjectStudioScriptTabHost(
             }
         )
     }
-    var batchDetails by remember(project.id) { mutableStateOf<String?>(null) }
-    batchDetails?.let { details ->
+    session.batchDetails?.let { details ->
         BatchSplitDetailsDialog(
             details = details,
-            onDismiss = { batchDetails = null }
+            onDismiss = { session.batchDetails = null }
         )
     }
     cutRequest?.let { request ->
@@ -128,8 +127,8 @@ internal fun ProjectStudioScriptTabHost(
         val adapter = onAdaptChapterFaithfully
         if (adapter == null) {
             session.statusBanner = "当前环境暂未接入原著忠实拆解服务"
-        } else if (!session.isAdaptingFaithfully && !session.isBatchAdaptingFaithfully && !session.isGeneratingScript && !session.isImportingNovel && !session.isImportingNovelFile) {
-            scope.launch {
+        } else if (session.canAdaptEpisode(epId)) {
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                 session.isAdaptingFaithfully = true
                 session.statusBanner = "正在按「${input.mode.label}」拆解第${input.episode.episodeNumber}章分镜（目标 ${targetShots} 镜）..."
                 try {
@@ -196,6 +195,7 @@ internal fun ProjectStudioScriptTabHost(
         isImportingNovelFile = session.isImportingNovelFile,
         isAdaptingFaithfully = session.isAdaptingFaithfully,
         isBatchAdaptingFaithfully = session.isBatchAdaptingFaithfully,
+        batchEpisodeIds = session.foregroundBatch?.episodeIds.orEmpty(),
         isContinuingNext = session.isContinuingNextEpisode,
         onAdaptChapterFaithfully = { epId, targetShots, mode ->
             val episode = episodes.firstOrNull { it.id == epId }
@@ -214,33 +214,8 @@ internal fun ProjectStudioScriptTabHost(
                 session.statusBanner = "所选范围内没有待拆解的章节"
             } else if (batchAdapter == null) {
                 session.statusBanner = "当前环境暂未接入批量原著忠实拆解服务"
-            } else if (!session.isBatchAdaptingFaithfully && !session.isAdaptingFaithfully && !session.isGeneratingScript && !session.isImportingNovel && !session.isImportingNovelFile) {
-                scope.launch {
-                    session.isBatchAdaptingFaithfully = true
-                    session.statusBanner = "正在按原著拆解 ${episodeIds.size} 章（每章目标 ${targetShots} 镜，${maxConcurrency} 线程）..."
-                    try {
-                        val res = batchAdapter(project.id, episodeIds, targetShots, maxConcurrency)
-                        session.statusBanner = res.fold(
-                            onSuccess = { adaptedCount ->
-                                if (adaptedCount > 0) {
-                                    "批量忠实拆解完成：本次新增拆解 $adaptedCount 章"
-                                } else {
-                                    "本次范围内没有待拆解的章节"
-                                }
-                            },
-                            onFailure = { err ->
-                                batchDetails = err.message ?: "未知错误"
-                                "批量忠实拆解未全部完成，续跑会跳过已有分镜的章节。"
-                            }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        session.statusBanner = "批量忠实拆解失败：${e.message ?: "未知错误"}"
-                    } finally {
-                        session.isBatchAdaptingFaithfully = false
-                    }
-                }
+            } else if (!session.isBatchAdaptingFaithfully && session.canAdapt) {
+                scope.startForegroundBatch(session, batchAdapter, project.id, episodeIds, targetShots, maxConcurrency)
             }
         },
         onImportNovelFile = { file ->

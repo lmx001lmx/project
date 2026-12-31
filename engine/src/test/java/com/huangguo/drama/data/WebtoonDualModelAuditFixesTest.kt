@@ -878,6 +878,11 @@ class WebtoonDualModelAuditFixesTest {
         val directives = formatRelationshipVisualDirectives(cards, listOf("林夏", "江叙"))
         assertTrue(directives.contains("关系站位(林夏×江叙)"))
         assertTrue(formatRelationshipVisualDirectives(cards, listOf("林夏")).isEmpty())
+        val aliases = mapOf("林夏" to listOf("小夏", "林总"), "林秋" to listOf("林总"))
+        assertEquals(directives, formatRelationshipVisualDirectives(cards, listOf("小夏", "江叙"), aliases))
+        assertTrue(formatRelationshipVisualDirectives(cards, listOf("林总", "江叙"), aliases).isEmpty())
+        assertTrue(formatRelationshipVisualDirectives(cards, listOf("小夏", "江叙"),
+            aliases + ("小夏" to emptyList<String>())).isEmpty())
     }
 
     @Test

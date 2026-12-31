@@ -35,15 +35,19 @@ class ImageResponseReader(private val staged: File) {
         var lastString = ""
         var afterColon = false
         var extracted = false
+        val containerStack = ArrayDeque<JsonFrame>()
         while (!input.exhausted()) {
             if (json.size >= MAX_METADATA) throw ResponseTooLargeException("生图响应元数据超过上限")
             val c = next()
             json.writeByte(c)
             if (c != '"'.code) {
+                updateJsonFrames(containerStack, c, lastString, afterColon)
                 if (!c.toChar().isWhitespace()) afterColon = c == ':'.code
+                if (c == ','.code || c == ']'.code || c == '}'.code) lastString = ""
                 continue
             }
-            val inline = afterColon && !extracted && (lastString == "b64_json" ||
+            val atData0Field = isData0ImageField(containerStack, lastString)
+            val inline = afterColon && !extracted && atData0Field && (lastString == "b64_json" ||
                 (lastString == "url" && input.request(5) && input.peek().readUtf8(5).equals("data:", true)))
             afterColon = false
             if (inline && input.request(1) && input.buffer[0].toInt() != '"'.code) {
@@ -66,6 +70,26 @@ class ImageResponseReader(private val staged: File) {
             json.writeByte('"'.code)
         }
         return json.readUtf8()
+    }
+
+    private data class JsonFrame(val isArray: Boolean, var arrayIndex: Int = 0, val keyName: String = "")
+
+    private fun updateJsonFrames(stack: ArrayDeque<JsonFrame>, c: Int, lastString: String, afterColon: Boolean) {
+        when (c) {
+            '{'.code -> stack.addLast(JsonFrame(isArray = false, keyName = if (afterColon) lastString else ""))
+            '['.code -> stack.addLast(JsonFrame(isArray = true, arrayIndex = 0, keyName = if (afterColon) lastString else ""))
+            '}'.code, ']'.code -> if (stack.isNotEmpty()) stack.removeLast()
+            ','.code -> stack.lastOrNull()?.let { if (it.isArray) it.arrayIndex++ }
+        }
+    }
+
+    private fun isData0ImageField(stack: ArrayDeque<JsonFrame>, fieldKey: String): Boolean {
+        if (fieldKey != "b64_json" && fieldKey != "url") return false
+        if (stack.size != 3) return false
+        val root = stack[0]
+        val dataArr = stack[1]
+        val itemObj = stack[2]
+        return !root.isArray && dataArr.isArray && dataArr.keyName == "data" && !itemObj.isArray && dataArr.arrayIndex == 0
     }
 
     private inline fun decodeString(next: () -> Int) {
@@ -99,6 +123,8 @@ class ImageResponseReader(private val staged: File) {
                     break
                 }
                 if (ch == ' '.code) continue
+                if (ch == '-'.code) ch = '+'.code
+                if (ch == '_'.code) ch = '/'.code
                 if (ch !in 0..127 || padded) throw IOException("Base64 图片格式无效")
                 if (ch == ','.code && bytes == 0L && used in 12..256) {
                     val prefix = String(encoded, 0, used, Charsets.US_ASCII)

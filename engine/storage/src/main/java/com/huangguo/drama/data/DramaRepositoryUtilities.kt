@@ -772,7 +772,8 @@ internal suspend fun DramaRepository.preflightAgentSlotsCoreImpl(): PreflightAge
         director = resolve(AgentModelSlot.DIRECTOR),
         vision = resolve(AgentModelSlot.VISION),
         script = resolve(AgentModelSlot.SCRIPT),
-        image = resolve(AgentModelSlot.IMAGE)
+        image = resolve(AgentModelSlot.IMAGE),
+        imageFallback = resolve(AgentModelSlot.IMAGE_FALLBACK)
     )
 }
 
