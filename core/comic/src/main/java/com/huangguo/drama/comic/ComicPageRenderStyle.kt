@@ -9,6 +9,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * 可配置的漫画页面渲染样式（配色、字体、描边粗细与拟声字旋转角度）。
