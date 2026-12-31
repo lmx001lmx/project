@@ -79,7 +79,19 @@ data class GeneratedKeyframeResult(
 
 typealias ImageGenerationResult = GeneratedKeyframeResult
 
-import com.huangguo.drama.data.remote.ImageGenerationService.Companion.*
+import com.huangguo.drama.data.remote.ImageGenerationService.Companion.DEFAULT_IMAGE_SIZE
+import com.huangguo.drama.data.remote.ImageGenerationService.Companion.LEGACY_PORTRAIT_IMAGE_SIZE
+import com.huangguo.drama.data.remote.ImageGenerationService.Companion.LOCAL_WIDTH
+import com.huangguo.drama.data.remote.ImageGenerationService.Companion.LOCAL_HEIGHT
+import com.huangguo.drama.data.remote.ImageGenerationService.Companion.LOCAL_LANDSCAPE_WIDTH
+import com.huangguo.drama.data.remote.ImageGenerationService.Companion.LOCAL_LANDSCAPE_HEIGHT
+import com.huangguo.drama.data.remote.ImageGenerationService.Companion.TURNAROUND_WIDTH
+import com.huangguo.drama.data.remote.ImageGenerationService.Companion.TURNAROUND_HEIGHT
+import com.huangguo.drama.data.remote.ImageGenerationService.Companion.MAX_TURNAROUND_STORY_BIBLE_CHARS
+import com.huangguo.drama.data.remote.ImageGenerationService.Companion.DASH_POLL_INTERVAL_MS
+import com.huangguo.drama.data.remote.ImageGenerationService.Companion.MAX_DASH_POLL_ATTEMPTS
+import com.huangguo.drama.data.remote.ImageGenerationService.Companion.MAX_RATE_LIMIT_RETRIES
+import com.huangguo.drama.data.remote.ImageGenerationService.Companion.MAX_DASH_POLL_TRANSIENT_RETRIES
 
 /** 脱卸/半褪镜头复用统一头部肖像裁剪实现（含 16:9 四视图定妆表正面裁剪回退），阻断全衣纹理泄露。 */
 internal fun ImageGenerationService.cropCharacterHeadPortrait(sourceFile: File): File? =

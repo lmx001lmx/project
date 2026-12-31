@@ -18,8 +18,21 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.joinAll
 import kotlin.concurrent.withLock
 
-import com.huangguo.drama.comic.ComicBookStore.Companion.*
 import com.huangguo.drama.comic.ComicBookStore.ComicSnapshotEntry
+import com.huangguo.drama.comic.ComicBookStore.Task
+import com.huangguo.drama.comic.ComicBookStore.Companion.activeBundleJournals
+import com.huangguo.drama.comic.ComicBookStore.Companion.tasks
+import com.huangguo.drama.comic.ComicBookStore.Companion.MAX_PANEL_CANDIDATES
+import com.huangguo.drama.comic.ComicBookStore.Companion.MAX_SNAPSHOT_DEPTH
+import com.huangguo.drama.comic.ComicBookStore.Companion.CHAPTER_FILE_NAME
+import com.huangguo.drama.comic.ComicBookStore.Companion.MEDIA_DIR_NAME
+import com.huangguo.drama.comic.ComicBookStore.Companion.EXPORTS_DIR_NAME
+import com.huangguo.drama.comic.ComicBookStore.Companion.TRASH_DIR_NAME
+import com.huangguo.drama.comic.ComicBookStore.Companion.FIDELITY_DIALOGUE_REGEX
+import com.huangguo.drama.comic.ComicBookStore.Companion.FIDELITY_STRIP_REGEX
+import com.huangguo.drama.comic.ComicBookStore.Companion.SAFE_SEGMENT_REGEX
+import com.huangguo.drama.comic.ComicBookStore.Companion.REVISION_FILE_REGEX
+import com.huangguo.drama.comic.ComicBookStore.Companion.CANDIDATE_FILE_REGEX
 
 private fun ComicBookStore.moveDirectoryForTrashOrRestore(source: File, destination: File) {
     ensureDirectory(destination.parentFile ?: throw IOException("目标目录缺少父目录"))
