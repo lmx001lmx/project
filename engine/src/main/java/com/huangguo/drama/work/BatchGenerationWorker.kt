@@ -1,5 +1,6 @@
 package com.huangguo.drama.work
 
+import com.huangguo.drama.data.remote.classifyForWorker
 import com.huangguo.drama.data.remote.isModerationRefusal as isRemoteModerationRefusal
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
@@ -1191,13 +1192,7 @@ class BatchGenerationWorker(
             }
         }
 
-        private val HTTP_401_403_REGEX = Regex("(?<!\\d)(401|403)(?!\\d)")
-        private val HTTP_402_REGEX = Regex("(?<!\\d)402(?!\\d)")
-        private val HTTP_429_REGEX = Regex("(?<!\\d)429(?!\\d)")
-        private val HTTP_5XX_REGEX = Regex("(?<!\\d)5\\d{2}(?!\\d)")
-        private val MODERATION_BLOCK_REGEX = Regex(
-            "(?i)(content[_\\s-]?policy|moderation[_\\s-]?blocked|safety[_\\s-]?filter|policy[_\\s-]?violation|nsfw|unsafe\\s+content|sensitive\\s+content|审核拦截|内容审核|风控|违规内容|敏感内容)"
-        )
+        // 错误分类与审核拒图正则已统一收口至 RemoteErrorClassifier（core/domain）
 
         internal const val SUNBURST_MAX_CONCURRENCY = 2
 
@@ -1247,98 +1242,8 @@ class BatchGenerationWorker(
             }
         }
 
-        fun classifyWorkerError(throwable: Throwable): Pair<String, Boolean> {
-            val chain = generateSequence(throwable) { it.cause }.take(6).toList()
-            if (chain.any { it is BudgetExceededException }) {
-                return ERROR_CATEGORY_BUDGET to false
-            }
-            if (chain.any { it is IllegalArgumentException }) {
-                return ERROR_CATEGORY_INVALID_INPUT to false
-            }
-
-            val combinedMessage = chain
-                .mapNotNull { it.message?.trim()?.takeIf(String::isNotEmpty) }
-                .joinToString(" | ")
-            val lower = combinedMessage.lowercase(Locale.ROOT)
-            val httpCode = chain.filterIsInstance<AdapterException>()
-                .firstOrNull { it.httpCode in 400..599 }?.httpCode ?: 0
-            // 优先识别审核拒图（HTTP 400/422/451 或消息含 content_policy/moderation/风控），避免被泛化为 invalid_input。
-            if (httpCode == 451 || MODERATION_BLOCK_REGEX.containsMatchIn(combinedMessage)) {
-                return ERROR_CATEGORY_MODERATION to false
-            }
-            when (httpCode) {
-                401, 403 -> return ERROR_CATEGORY_AUTH to false
-                402 -> return ERROR_CATEGORY_QUOTA to false
-                408 -> return ERROR_CATEGORY_TIMEOUT to true
-                429 -> return ERROR_CATEGORY_RATE_LIMIT to true
-                in 400..499 -> return ERROR_CATEGORY_INVALID_INPUT to false
-                in 500..599 -> return ERROR_CATEGORY_SERVER to true
-            }
-
-            if (lower.contains("预算熔断") || lower.contains("超出预算") || lower.contains("预算超限") || lower.contains("预算已超限") ||
-                lower.contains("budget exceeded")) return ERROR_CATEGORY_BUDGET to false
-
-            if (HTTP_401_403_REGEX.containsMatchIn(lower) ||
-                lower.contains("unauthorized") ||
-                lower.contains("forbidden") ||
-                lower.contains("invalid api key") ||
-                lower.contains("invalid_api_key") ||
-                lower.contains("authentication") ||
-                lower.contains("鉴权") ||
-                lower.contains("未授权")
-            ) {
-                return ERROR_CATEGORY_AUTH to false
-            }
-
-            if (HTTP_402_REGEX.containsMatchIn(lower) ||
-                lower.contains("payment required") ||
-                lower.contains("insufficient_quota") ||
-                lower.contains("insufficient balance") ||
-                lower.contains("quota exceeded") ||
-                lower.contains("余额不足") ||
-                lower.contains("欠费") ||
-                lower.contains("额度不足")
-            ) {
-                return ERROR_CATEGORY_QUOTA to false
-            }
-
-            if (HTTP_429_REGEX.containsMatchIn(lower) ||
-                lower.contains("too many requests") ||
-                lower.contains("rate limit") ||
-                lower.contains("rate_limit") ||
-                lower.contains("限流")
-            ) {
-                return ERROR_CATEGORY_RATE_LIMIT to true
-            }
-
-            if (chain.any { it is SocketTimeoutException || it is TimeoutException } ||
-                lower.contains("timeout") ||
-                lower.contains("timed out") ||
-                lower.contains("超时")
-            ) {
-                return ERROR_CATEGORY_TIMEOUT to true
-            }
-
-            if (HTTP_5XX_REGEX.containsMatchIn(lower) ||
-                lower.contains("internal server error") ||
-                lower.contains("bad gateway") ||
-                lower.contains("service unavailable") ||
-                lower.contains("gateway timeout")
-            ) {
-                return ERROR_CATEGORY_SERVER to true
-            }
-
-            if (chain.any { it is UnknownHostException || it is ConnectException || it is IOException } ||
-                lower.contains("network") ||
-                lower.contains("connection reset") ||
-                lower.contains("unable to resolve host") ||
-                lower.contains("网络")
-            ) {
-                return ERROR_CATEGORY_NETWORK to true
-            }
-
-            return ERROR_CATEGORY_UNKNOWN to true
-        }
+        fun classifyWorkerError(throwable: Throwable): Pair<String, Boolean> =
+            throwable.classifyForWorker()
 
         fun resolveNotificationId(workKey: String?): Int {
             val normalized = workKey?.trim().orEmpty()

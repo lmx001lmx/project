@@ -44,7 +44,7 @@ enum class ComicAspectRatio(
     val displayName: String,
     val width: Int,
     val height: Int
-) {
+) : AspectSpec {
     PORTRAIT_3_4("3:4", "3:4 页漫竖版", 960, 1280),
     PORTRAIT_4_5("4:5", "4:5 竖版特写", 896, 1120),
     PORTRAIT_9_16("9:16", "9:16 条漫长图", 720, 1280),
@@ -55,6 +55,9 @@ enum class ComicAspectRatio(
     SQUARE_1_1("1:1", "1:1 正方形", 1024, 1024),
     LANDSCAPE_21_9("21:9", "21:9 超宽跨页", 1344, 576);
 
+    override val ratioLabel: String get() = ratio
+    override val widthRatio: Float get() = width.toFloat()
+    override val heightRatio: Float get() = height.toFloat()
     val imageSize: String get() = "${width}x${height}"
     val isLandscape: Boolean get() = width >= height
 

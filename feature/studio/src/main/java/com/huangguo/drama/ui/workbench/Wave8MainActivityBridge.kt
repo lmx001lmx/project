@@ -47,6 +47,7 @@ import com.huangguo.drama.data.deleteWebtoonPoseTemplate
 import com.huangguo.drama.data.listWebtoonPoseTemplates
 import com.huangguo.drama.data.updateWebtoonPoseTemplateMeta
 import com.huangguo.drama.data.ShotImageSettings
+import com.huangguo.drama.data.ShotSettingsMapper
 import com.huangguo.drama.data.WebtoonTensionArcPreset
 import com.huangguo.drama.domain.model.WebtoonActionBeat
 import com.huangguo.drama.domain.model.WebtoonCompositeLayout
@@ -462,7 +463,7 @@ fun Wave8StudioModalHost(
             rewriteModelContext.value = loaded[5] as Pair<String, WebtoonCloudSafetyTier?>
         }
         val curSettings = shotSettingsState.value
-        val rewriteContext = ShotRewriteContext(
+        val rewriteContext = ShotSettingsMapper.toRewriteContext(
             projectTitle = project.title,
             aspectRatio = project.aspectRatio,
             visualStyle = project.visualStyle,
@@ -470,22 +471,12 @@ fun Wave8StudioModalHost(
             previousShot = epShots.getOrNull(idx - 1),
             currentShot = targetShot,
             nextShot = epShots.getOrNull(idx + 1),
+            settings = curSettings,
             characterNotes = characters.filter { it.id in targetShot.characterIds }.joinToString("；") { "${it.name}：${it.appearancePrompt}" },
             relationshipContext = relationshipContextState.value,
             characterVoiceContext = voiceContextState.value,
             sceneAnchorHint = sceneAnchorState.value,
-            actionBeat = curSettings?.actionBeat ?: WebtoonActionBeat.NONE,
-            eyeLine = curSettings?.eyeLine ?: WebtoonEyeLine.NONE,
-            poseTemplateTag = curSettings?.poseTemplateTag.orEmpty(),
-            compositeLayout = curSettings?.compositeLayout ?: WebtoonCompositeLayout.NONE,
-            gutterTransition = curSettings?.gutterTransition ?: WebtoonGutterTransition.DEFAULT,
-            tensionArcGuidance = tensionArcGuidanceState.value,
-            microExpression = curSettings?.microExpression ?: WebtoonMicroExpression.NONE,
-            detailInsertFocus = curSettings?.detailInsertFocus ?: DetailInsertFocus.NONE,
-            spatialAnchor = curSettings?.spatialAnchor ?: TwoShotSpatialAnchor.AUTO,
-            heightContrast = curSettings?.heightContrast ?: TwoShotHeightContrast.AUTO,
-            wardrobeState = curSettings?.wardrobeState ?: WardrobeDishevelment.NEAT,
-            povMode = curSettings?.povMode ?: ShotPovMode.NONE
+            tensionArcGuidance = tensionArcGuidanceState.value
         )
         // Key on stable identity so async context hydration never destroys active rewrite state.
         androidx.compose.runtime.key(project.id, targetShot.id, llmConfig) {

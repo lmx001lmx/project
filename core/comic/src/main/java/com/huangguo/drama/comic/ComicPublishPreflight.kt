@@ -652,7 +652,11 @@ data class ComicBookPublishConfig(
  * 仅保存可复用的导出规格与署名字段，不缓存 `customCoverPath`、`orderedChapterIds` 与 `allowOldImages`。
  */
 object ComicPublishPreferencesStore {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        coerceInputValues = true
+    }
 
     private fun prefsFile(rootFilesDir: File, projectId: String): File {
         val key = projectId.trim().ifBlank { "default" }
@@ -1318,6 +1322,7 @@ object ComicPublishExporter {
     private val bundleJson = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+        coerceInputValues = true
         prettyPrint = true
     }
 
@@ -2269,19 +2274,23 @@ object ComicPublishExporter {
                 secondaryCropFocusY = panel.secondaryCropFocusY,
                 compositeSecondaryRatio = panel.compositeSecondaryRatio,
                 compositeDiagonalAngleOffset = panel.compositeDiagonalAngleOffset,
-                insetFocusPrompt = panel.insetFocusPrompt,
+                insetFocusPrompt = "",
                 actionBeat = panel.actionBeat.name.takeIf { it != "NONE" },
                 eyeLine = panel.eyeLine.name.takeIf { it != "NONE" },
                 poseTemplateTag = panel.poseTemplateTag,
                 lightingKey = panel.lightingKey?.name,
                 accentColorHint = panel.accentColorHint,
-                safeZoneHint = panel.safeZoneHint,
+                safeZoneHint = "",
                 cameraAngle = panel.cameraAngle,
                 characterNames = panel.characterNames,
                 sceneName = panel.sceneName,
-                modelOverride = panel.modelOverride,
+                modelOverride = "",
                 effects = panel.effects,
-                drawnStyle = panel.drawnStyle,
+                drawnStyle = panel.drawnStyle?.copy(
+                    prompt = "",
+                    negativePrompt = "",
+                    loraName = ""
+                ),
                 director = panel.director,
                 occlusionRegions = panel.occlusionRegions,
                 bubbles = panel.bubbles.map { bubble ->

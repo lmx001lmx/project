@@ -5,7 +5,10 @@ plugins {
     alias(libs.plugins.kotlin.compose) apply false
     alias(libs.plugins.kotlin.serialization) apply false
     alias(libs.plugins.ksp) apply false
+    alias(libs.plugins.detekt) apply false
 }
+
+val detektVersion = libs.versions.detekt.get()
 
 // APK metadata and engine diagnostics must agree for every CI build.
 val ciRunNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull() ?: 1
@@ -33,6 +36,25 @@ subprojects {
     pluginManager.withPlugin("org.jetbrains.kotlin.android") {
         extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension> {
             compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        }
+        pluginManager.apply("io.gitlab.arturbosch.detekt")
+        extensions.configure<io.gitlab.arturbosch.detekt.extensions.DetektExtension> {
+            toolVersion = detektVersion
+            buildUponDefaultConfig = true
+            parallel = true
+            config.setFrom(rootProject.files("config/detekt/detekt.yml"))
+            baseline = file("detekt-baseline.xml")
+        }
+        tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
+            jvmTarget = "17"
+            exclude("**/build/**", "**/generated/**")
+            reports {
+                html.required.set(true)
+                xml.required.set(true)
+                sarif.required.set(true)
+                txt.required.set(false)
+                md.required.set(false)
+            }
         }
     }
 }

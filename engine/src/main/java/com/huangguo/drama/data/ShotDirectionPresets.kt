@@ -1,6 +1,7 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.comic.ComicSfxFont
+import com.huangguo.drama.domain.model.PromptDirectiveSpec
 import com.huangguo.drama.domain.model.ShotScale
 import com.huangguo.drama.domain.model.ComfyUiControlNetPreprocessor
 import com.huangguo.drama.domain.model.ComfyUiLoraEntry
@@ -94,11 +95,11 @@ enum class WebtoonPanelRhythm(
  */
 @Serializable
 enum class WebtoonLightingPreset(
-    val label: String,
+    override val label: String,
     val shortBadge: String,
     val positiveDirective: String,
     val antiDriftNegativeTokens: String
-) {
+) : PromptDirectiveSpec {
     AUTO(
         label = "跟随场景",
         shortBadge = "默认光影",
@@ -128,7 +129,9 @@ enum class WebtoonLightingPreset(
         shortBadge = "微红特写",
         positiveDirective = "现代韩漫顶通系情绪张力特写光影，浅景深柔焦虚化背景，精细刻画双眸水光折射、微乱碎发、双颊与耳尖自然绯红红晕及锁骨微汗光泽，柔和漫反射凸显肌肤质感",
         antiDriftNegativeTokens = TOPTOON_ANTI_DRIFT_NEGATIVE
-    )
+    );
+
+    override val promptDirective: String get() = positiveDirective
 }
 
 /**

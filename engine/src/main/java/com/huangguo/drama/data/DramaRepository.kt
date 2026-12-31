@@ -286,6 +286,7 @@ class DramaRepository(
     val repoJson = Json {
         ignoreUnknownKeys = true
         isLenient = true
+        coerceInputValues = true
     }
     val costLedgerFile: File = File(shotsDir.parentFile ?: shotsDir, "actual_cost_ledger.jsonl")
     val actualCostLedger: ActualCostLedgerWriter = ActualCostLedgerWriter(
@@ -2486,6 +2487,8 @@ class DramaRepository(
         return if (db != null) {
             db.withTransaction { block() }
         } else {
+            java.util.logging.Logger.getLogger("DramaRepository")
+                .warning("roomDatabase unresolved; falling back to non-transactional execution")
             block()
         }
     }

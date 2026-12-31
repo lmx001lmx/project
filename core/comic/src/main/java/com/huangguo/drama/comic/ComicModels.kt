@@ -2,6 +2,7 @@ package com.huangguo.drama.comic
 
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
+import com.huangguo.drama.domain.model.AspectSpec
 import com.huangguo.drama.domain.model.WebtoonActionBeat
 import com.huangguo.drama.domain.model.WebtoonCompositeLayout
 import com.huangguo.drama.domain.model.WebtoonEyeLine
@@ -206,10 +207,10 @@ enum class ComicArtStyle(
 
 @Serializable
 enum class ComicPanelAspect(
-    val ratioLabel: String,
-    val widthRatio: Float,
-    val heightRatio: Float
-) {
+    override val ratioLabel: String,
+    override val widthRatio: Float,
+    override val heightRatio: Float
+) : AspectSpec {
     WIDE_16_9("16:9", 16f, 9f),
     ULTRAWIDE_21_9("21:9", 21f, 9f),
     STANDARD_4_3("4:3", 4f, 3f),
@@ -221,7 +222,7 @@ enum class ComicPanelAspect(
     TALL_9_21("9:21", 9f, 21f),
     PORTRAIT_2_3("2:3", 2f, 3f);
 
-    val aspectRatio: Float
+    override val aspectRatio: Float
         get() = widthRatio / heightRatio
 }
 

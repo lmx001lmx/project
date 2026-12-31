@@ -85,6 +85,24 @@ jobs:
       - name: Run Lint Debug
         run: ./gradlew lintDebug --stacktrace --console=plain
 
+      - name: Run Detekt
+        run: |
+          if find . -name 'detekt-baseline.xml' -not -path '*/build/*' | grep -q .; then
+            ./gradlew detekt --stacktrace --console=plain
+          else
+            echo "::notice::No detekt-baseline.xml found; running detekt in report-only mode."
+            ./gradlew detekt --continue --stacktrace --console=plain || echo "::warning::Detekt reported findings before baseline generation."
+          fi
+
+      - name: Upload Detekt reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: detekt-reports
+          path: |
+            **/build/reports/detekt/
+          if-no-files-found: warn
+
       - name: Upload Lint reports
         if: always()
         uses: actions/upload-artifact@v4

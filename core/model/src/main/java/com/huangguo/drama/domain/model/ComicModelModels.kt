@@ -99,38 +99,17 @@ data class ImageModelConfig(
 ) {
     fun usesMagpie(): Boolean = providerType == ImageProviderType.OPENAI_COMPAT && magpieMode
 
-    fun gptImageGeneration(): String? = when (modelFamily) {
-        ImageModelFamily.GPT_IMAGE_26_SUNBURST -> "2"
-        ImageModelFamily.AGNES_IMAGE_25_FLASH -> null
-        ImageModelFamily.AUTO -> GPT_IMAGE.find(modelName.trim())?.groupValues?.get(1)
-    }
+    fun gptImageGeneration(): String? =
+        ImageModelCapabilityRegistry.gptImageGeneration(modelName, modelFamily)
 
-    fun isAgnesImage(): Boolean = when (modelFamily) {
-        ImageModelFamily.AGNES_IMAGE_25_FLASH -> true
-        ImageModelFamily.GPT_IMAGE_26_SUNBURST -> false
-        ImageModelFamily.AUTO -> {
-            val m = modelName.trim().lowercase()
-            m.contains("agnes-image") || m.startsWith("agnes-") || m.contains("/agnes-")
-        }
-    }
+    fun isAgnesImage(): Boolean =
+        ImageModelCapabilityRegistry.isAgnesImage(modelName, modelFamily)
 
-    fun isAgnes25Flash(): Boolean = when (modelFamily) {
-        ImageModelFamily.AGNES_IMAGE_25_FLASH -> true
-        ImageModelFamily.GPT_IMAGE_26_SUNBURST -> false
-        ImageModelFamily.AUTO -> {
-            val m = modelName.trim().lowercase().replace('.', '-')
-            isAgnesImage() && (m.contains("2-5") || m.contains("2-1"))
-        }
-    }
+    fun isAgnes25Flash(): Boolean =
+        ImageModelCapabilityRegistry.isAgnes25Flash(modelName, modelFamily)
 
-    fun supportsAgnesRatioParam(): Boolean = when (modelFamily) {
-        ImageModelFamily.AGNES_IMAGE_25_FLASH -> true
-        ImageModelFamily.GPT_IMAGE_26_SUNBURST -> false
-        ImageModelFamily.AUTO -> {
-            val m = modelName.trim().lowercase().replace('.', '-')
-            isAgnesImage() && m.contains("2-5")
-        }
-    }
+    fun supportsAgnesRatioParam(): Boolean =
+        ImageModelCapabilityRegistry.supportsAgnesRatioParam(modelName, modelFamily)
 
     fun usesReferenceMask(): Boolean = usesMagpie() && gptImageGeneration() == null
 
@@ -185,7 +164,6 @@ data class ImageModelConfig(
             modelFamily == other.modelFamily
 
     companion object {
-        private val GPT_IMAGE = Regex("""(?:^|[/:])gpt-image-(\d+)(?:[-./:]|$)""", RegexOption.IGNORE_CASE)
         const val DEFAULT_CLOUD_REFERENCE_LIMIT: Int = 4
         const val MAX_DIRECT_EDIT_REFERENCE_LIMIT: Int = 10
         const val DEFAULT_MAX_RETRIES: Int = 3

@@ -132,21 +132,12 @@ suspend fun DramaRepository.applySingleShotRewrite(
     if (!sfxText.isNullOrBlank() || !extraBubbles.isNullOrEmpty() || !innerMonologue.isNullOrBlank() || proposal != null) {
         runCatching {
             val prevSettings = readShotImageSettings(saved)
-            val mergedSettings = prevSettings.copy(
-                innerMonologue = innerMonologue?.trim()?.takeIf { it.isNotEmpty() } ?: prevSettings.innerMonologue,
-                sfxText = sfxText?.trim()?.takeIf { it.isNotEmpty() } ?: prevSettings.sfxText,
-                extraBubbles = extraBubbles?.filter { it.text.isNotBlank() }?.takeIf { it.isNotEmpty() } ?: prevSettings.extraBubbles,
-                microExpression = proposal?.microExpression ?: prevSettings.microExpression,
-                detailInsertFocus = proposal?.detailInsertFocus ?: prevSettings.detailInsertFocus,
-                spatialAnchor = proposal?.spatialAnchor ?: prevSettings.spatialAnchor,
-                heightContrast = proposal?.heightContrast ?: prevSettings.heightContrast,
-                wardrobeState = proposal?.wardrobeState ?: prevSettings.wardrobeState,
-                povMode = proposal?.povMode ?: prevSettings.povMode,
-                actionBeat = proposal?.actionBeat ?: prevSettings.actionBeat,
-                eyeLine = proposal?.eyeLine ?: prevSettings.eyeLine,
-                poseTemplateTag = proposal?.poseTemplateTag ?: prevSettings.poseTemplateTag,
-                compositeLayout = proposal?.compositeLayout ?: prevSettings.compositeLayout,
-                gutterTransition = proposal?.gutterTransition ?: prevSettings.gutterTransition
+            val mergedSettings = ShotSettingsMapper.mergeProposal(
+                base = prevSettings,
+                proposal = proposal,
+                innerMonologue = innerMonologue,
+                sfxText = sfxText,
+                extraBubbles = extraBubbles
             )
             if (mergedSettings != prevSettings) {
                 writeShotImageSettings(saved, mergedSettings)
@@ -210,28 +201,10 @@ suspend fun DramaRepository.applySlowMotionExpansion(
 
     withContext(Dispatchers.IO) {
         expandedShots.forEachIndexed { beatIdx, newShot ->
-            val beat = beats[beatIdx]
-            val mergedSettings = baseSettings.copy(
-                cameraAngle = beat.cameraAngle,
-                panelRhythm = beat.panelRhythm,
-                twoShotStaging = if (beat.twoShotStaging != TwoShotStaging.NONE) beat.twoShotStaging else baseSettings.twoShotStaging,
-                wardrobeState = beat.wardrobeState,
-                bubbleStyle = beat.bubbleStyle,
-                sfxText = beat.sfxText.trim(),
-                innerMonologue = beat.innerMonologue.trim(),
-                povMode = beat.povMode,
-                microExpression = beat.microExpression,
-                detailInsertFocus = beat.detailInsertFocus,
-                spatialAnchor = beat.spatialAnchor,
-                heightContrast = beat.heightContrast,
-                actionBeat = beat.actionBeat,
-                eyeLine = beat.eyeLine,
-                poseTemplateTag = beat.poseTemplateTag.ifBlank { baseSettings.poseTemplateTag },
-                compositeLayout = beat.compositeLayout,
-                gutterTransition = beat.gutterTransition,
-                chainPreviousKeyframe = if (beatIdx > 0) true else baseSettings.chainPreviousKeyframe,
-                denoiseStrength = if (beatIdx > 0) (baseSettings.denoiseStrength ?: 0.55f) else baseSettings.denoiseStrength,
-                keyframeHistory = if (beatIdx == 0) baseSettings.keyframeHistory else emptyList()
+            val mergedSettings = ShotSettingsMapper.mergeSlowMotionBeat(
+                base = baseSettings,
+                beat = beats[beatIdx],
+                beatIndex = beatIdx
             )
             runCatching { writeShotImageSettings(newShot, mergedSettings) }
         }
@@ -263,28 +236,18 @@ suspend fun DramaRepository.expandShotToSlowMotionBeats(
         .joinToString("；") { "${it.name}：${it.appearancePrompt}" }
     val targetSettings = withContext(Dispatchers.IO) { runCatching { readShotImageSettings(target) }.getOrNull() }
     val scriptState = withContext(Dispatchers.IO) { runCatching { getProjectWebtoonScriptState(project.id) }.getOrNull() }
-    val context = ShotRewriteContext(
+    val context = ShotSettingsMapper.toRewriteContext(
         projectTitle = project.title,
         episodeTitle = episode?.title.orEmpty(),
         previousShot = epShots.getOrNull(idx - 1),
         currentShot = target,
         nextShot = epShots.getOrNull(idx + 1),
+        settings = targetSettings,
         characterNotes = charNotes,
         aspectRatio = project.aspectRatio,
         visualStyle = project.visualStyle,
         relationshipContext = scriptState?.relationships?.let { formatRelationshipCardsForPrompt(it) }.orEmpty(),
-        actionBeat = targetSettings?.actionBeat ?: com.huangguo.drama.domain.model.WebtoonActionBeat.NONE,
-        eyeLine = targetSettings?.eyeLine ?: com.huangguo.drama.domain.model.WebtoonEyeLine.NONE,
-        poseTemplateTag = targetSettings?.poseTemplateTag.orEmpty(),
-        compositeLayout = targetSettings?.compositeLayout ?: com.huangguo.drama.domain.model.WebtoonCompositeLayout.NONE,
-        gutterTransition = targetSettings?.gutterTransition ?: com.huangguo.drama.domain.model.WebtoonGutterTransition.DEFAULT,
-        tensionArcGuidance = scriptState?.tensionArcPreset?.takeIf { it != WebtoonTensionArcPreset.AUTO }?.let { "${it.label}：${it.promptGuidance}" }.orEmpty(),
-        microExpression = targetSettings?.microExpression ?: WebtoonMicroExpression.NONE,
-        detailInsertFocus = targetSettings?.detailInsertFocus ?: DetailInsertFocus.NONE,
-        spatialAnchor = targetSettings?.spatialAnchor ?: TwoShotSpatialAnchor.AUTO,
-        heightContrast = targetSettings?.heightContrast ?: TwoShotHeightContrast.AUTO,
-        wardrobeState = targetSettings?.wardrobeState ?: WardrobeDishevelment.NEAT,
-        povMode = targetSettings?.povMode ?: ShotPovMode.NONE
+        tensionArcGuidance = scriptState?.tensionArcPreset?.takeIf { it != WebtoonTensionArcPreset.AUTO }?.let { "${it.label}：${it.promptGuidance}" }.orEmpty()
     )
     val targetModelName = withContext(Dispatchers.IO) {
         runCatching { configStore.imageConfigForShot(targetSettings?.profileId.orEmpty()).modelName }.getOrNull()
