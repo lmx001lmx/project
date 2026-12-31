@@ -323,11 +323,11 @@ object BatchGenerationScheduler : BatchWorkSchedulerPort {
     override suspend fun enqueueBatchAdaptChapters(
         context: Context,
         projectId: String,
-        episodeIds: List<String> = emptyList(),
-        targetShotCount: Int = 8,
-        maxConcurrency: Int = 1,
-        policy: BackgroundWorkPolicy = BackgroundWorkPolicy.SAFE_DEFAULT,
-        ignorePowerLimits: Boolean = false
+        episodeIds: List<String>,
+        targetShotCount: Int,
+        maxConcurrency: Int,
+        policy: BackgroundWorkPolicy,
+        ignorePowerLimits: Boolean
     ): String {
         val cleanProjectId = projectId.trim()
         require(cleanProjectId.isNotEmpty()) { "projectId 不能为空" }
@@ -854,7 +854,8 @@ object BatchGenerationScheduler : BatchWorkSchedulerPort {
         }
     }
 
-    override suspend fun pruneCompletedWork(context: Context) = withContext(Dispatchers.IO) {
+    override suspend fun pruneCompletedWork(context: Context) {
+        withContext(Dispatchers.IO) {
         scheduling.withLock {
             val manager = WorkManager.getInstance(context)
             manager.pruneWork().result.awaitOperation()
@@ -870,6 +871,7 @@ object BatchGenerationScheduler : BatchWorkSchedulerPort {
             WorkerPayloadManifestStore(context).pruneOrphanedManifests(
                 protectedManifestRefs = activeManifestRefs
             )
+        }
         }
     }
 
