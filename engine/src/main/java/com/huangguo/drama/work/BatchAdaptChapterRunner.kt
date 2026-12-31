@@ -168,7 +168,6 @@ import com.huangguo.drama.work.BatchGenerationWorker.Companion.isSafeTimeoutExce
 import com.huangguo.drama.work.BatchGenerationWorker.Companion.isSunburstOrGptImageModel
 import com.huangguo.drama.work.BatchGenerationWorker.Companion.loadWorkPolicySafely
 import com.huangguo.drama.work.BatchGenerationWorker.Companion.parseEpisodeIds
-import com.huangguo.drama.work.BatchGenerationWorker.Companion.readCumulativeCostCny
 import com.huangguo.drama.work.BatchGenerationWorker.Companion.resolveDualModelConcurrencyLimit
 import com.huangguo.drama.work.BatchGenerationWorker.Companion.resolveEpisodeIds
 import com.huangguo.drama.work.BatchGenerationWorker.Companion.resolveForegroundServiceType
