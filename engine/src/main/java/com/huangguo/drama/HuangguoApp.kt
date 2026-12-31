@@ -43,7 +43,10 @@ import com.huangguo.drama.data.remote.ImageHostUploader
 import com.huangguo.drama.data.remote.LlmScriptGenerator
 import com.huangguo.drama.data.remote.ProviderCircuitBreaker
 import com.huangguo.drama.data.remote.SingleShotAiRewriter
+import com.huangguo.drama.data.EngineRuntimeBridge
 import com.huangguo.drama.work.BatchGenerationScheduler
+import com.huangguo.drama.work.EngineWorkerBridge
+import com.huangguo.drama.work.EngineWorkerHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -63,7 +66,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-class HuangguoApp : Application(), ImageLoaderFactory {
+class HuangguoApp : Application(), ImageLoaderFactory, EngineWorkerHost {
 
     private val appExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         Log.e(TAG, "Uncaught exception in appScope", throwable)
@@ -76,22 +79,26 @@ class HuangguoApp : Application(), ImageLoaderFactory {
         private set
     lateinit var singleShotAiRewriter: SingleShotAiRewriter
         private set
-    lateinit var agentModelSlotStore: AgentModelSlotStore
+    override lateinit var agentModelSlotStore: AgentModelSlotStore
         private set
     lateinit var agentSessionStore: AgentSessionStore
         private set
     lateinit var agentSkillStore: AgentSkillStore
         private set
-    lateinit var novelAgentClient: NovelAgentClient
+    override lateinit var novelAgentClient: NovelAgentClient
         private set
-    lateinit var comicBookStore: ComicBookStore
+    override lateinit var comicBookStore: ComicBookStore
         private set
-    lateinit var comicGenerationPipeline: ComicGenerationPipeline
+    override lateinit var comicGenerationPipeline: ComicGenerationPipeline
         private set
     lateinit var novelAgentCore: NovelAgentCore
         private set
 
-    fun getRepositoryOrNull(): DramaRepository? =
+    override val applicationContextOrNull: Context? get() = applicationContext
+
+    override val databaseOrNull: androidx.room.RoomDatabase? get() = if (::database.isInitialized) database else null
+
+    override fun getRepositoryOrNull(): DramaRepository? =
         if (::repository.isInitialized) repository else null
 
     override fun newImageLoader(): ImageLoader {
@@ -122,6 +129,9 @@ class HuangguoApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        EngineRuntimeBridge.storageHost = this
+        EngineRuntimeBridge.batchWorkScheduler = BatchGenerationScheduler
+        EngineWorkerBridge.host = this
         installUncaughtCrashLogger()
 
         database = DramaDatabase.build(this)

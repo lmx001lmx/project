@@ -1,0 +1,165 @@
+package com.huangguo.drama.data
+
+import com.huangguo.drama.data.remote.HttpCallResult
+import com.huangguo.drama.data.remote.BudgetLedgerCoordinator
+import com.huangguo.drama.data.remote.BudgetReservation
+import com.huangguo.drama.domain.model.ActualCostLedgerEntry
+import com.huangguo.drama.domain.model.ImageModelConfig
+import com.huangguo.drama.domain.model.StoryboardShot
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/** Dispatch only the rows and model configurations captured for this operation. */
+class MediaGenerationPlan(
+    val shots: List<StoryboardShot> = emptyList(),
+    val image: ImageModelConfig? = null,
+    val routing: ProjectModelRoutingConfig? = null,
+    val shotImages: Map<String, ImageModelConfig> = emptyMap(),
+    val verifyInputs: suspend () -> Unit
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<MediaGenerationPlan>
+
+    fun imageFor(shotId: String): ImageModelConfig = checkNotNull(shotImages[shotId] ?: image)
+
+    fun requireOriginal(shot: StoryboardShot) = check(shot in shots) { "分镜已变化，请重新核对生成任务" }
+}
+
+/** Narrow the plan to the result of our own conditional prompt or tail-frame write. */
+suspend fun <T> withCommittedShot(original: StoryboardShot, saved: StoryboardShot, block: suspend () -> T): T {
+    val plan = currentCoroutineContext()[MediaGenerationPlan] ?: return block()
+    plan.requireOriginal(original)
+    check(original.id == saved.id && original.episodeId == saved.episodeId && original.projectId == saved.projectId)
+    if (original == saved) return block()
+    return withContext(MediaGenerationPlan(listOf(saved), plan.image, plan.routing, plan.shotImages, plan.verifyInputs)) {
+        block()
+    }
+}
+
+internal suspend fun DramaRepository.verifyMediaPlanImage(config: ImageModelConfig, shotId: String? = null) {
+    currentCoroutineContext()[MediaGenerationPlan]?.let { plan ->
+        val expected = if (shotId == null) plan.image else plan.imageFor(shotId)
+        check(expected == config) { "生图模型已变化，请重新核对生成任务" }
+        plan.verifyInputs()
+    }
+}
+
+
+
+
+/** A durable receipt wins over a stranded journal file after an interrupted cleanup. */
+suspend fun DramaRepository.pendingModelCharges(): List<BudgetReservation> = BudgetLedgerCoordinator.withLedgerLock {
+    val pending = BudgetLedgerCoordinator.pendingReservations(costLedgerFile)
+        .filter { BudgetLedgerCoordinator.canReconcileModel(it) || BudgetLedgerCoordinator.canReconcileVideo(it) }
+    if (pending.isEmpty()) return@withLedgerLock emptyList()
+    pending.outstandingAfter(readActualCostLedgerEntriesImpl(strict = true)).filter { item ->
+        if (item.amountCny <= 1e-9) BudgetLedgerCoordinator.releaseReservation(item)
+        item.amountCny > 1e-9
+    }.sortedByDescending { it.createdAtMs }
+}
+
+/** The original task ID is kept on the receipt for historical video charges. */
+suspend fun DramaRepository.reconcileModelCharge(
+    reservationId: String, charged: Boolean, originalTaskId: String = ""
+): Result<Unit> = runSuspendCatching {
+    require(reservationId.isNotBlank())
+    check(currentCoroutineContext()[OperationCosts] == null) { "请在模型操作结束后核销" }
+    withContext(NonCancellable) {
+        BudgetLedgerCoordinator.withLedgerLock {
+            val item = pendingModelCharges().singleOrNull { it.id == reservationId }
+                ?: error("该预留正在执行、已核销或不属于可核销的模型请求")
+            val video = item.videoShotId.isNotBlank()
+            val supplied = originalTaskId.trim()
+            require(supplied.isEmpty() || (video && charged && supplied.matches(Regex("[A-Za-z0-9_-][A-Za-z0-9._:-]{0,255}")))) {
+                "请填写原视频任务 ID，而非查询地址"
+            }
+            val taskId = item.acceptedTaskId.ifBlank { supplied }
+            if (video) {
+                check(charged || taskId.isBlank()) { "服务商已接单，请核实原任务扣费情况，不能按未接单释放" }
+                check(supplied.isBlank() || supplied == taskId) { "原任务 ID 已变化，请刷新核对" }
+            }
+            val stage = when {
+                video -> "VIDEO"
+                item.label.contains("配音") -> "TTS"
+                item.label.startsWith("对口型") -> "LIP_SYNC"
+                item.label in setOf("DIRECTOR", "SCRIPT", "VISION") -> item.label
+                item.label.contains("图") || item.label.contains("帧") -> "IMAGE"
+                else -> "MODEL"
+            }
+            val receipt = ActualCostLedgerEntry(
+                id = "model_resolution_${item.id}", timestamp = item.createdAtMs, projectId = item.projectId,
+                shotId = item.videoShotId, providerId = item.videoProviderId.ifBlank { stage.lowercase() },
+                providerName = item.label, modelName = item.videoModel,
+                action = if (charged) "MODEL_CONFIRMED_CHARGED" else "MODEL_CONFIRMED_UNCHARGED",
+                outcome = if (charged) "SUCCEEDED" else "NOT_CHARGED", stage = stage,
+                durationSeconds = 0, quantity = 1.0, unit = "request", amountCny = if (charged) item.amountCny else 0.0,
+                reservationId = item.id, operationId = item.operationId, taskId = if (video) taskId else item.requestFingerprint,
+                batchOperationId = item.batchOperationId, costBasis = "manual_reservation_reconciliation"
+            )
+            check(actualCostLedger.appendWithStatus(receipt)) { "费用记录写入失败，已保留待核销请求" }
+            BudgetLedgerCoordinator.releaseReservation(item)
+        }
+    }
+}
+
+/** Includes pending estimates across operations. The actual-cost view shows settled entries only. */
+suspend fun DramaRepository.projectBudgetUsageCny(projectId: String): Double = BudgetLedgerCoordinator.withLedgerLock {
+    val id = projectId.trim()
+    val actual = getProjectActualCostCny(id, strict = true)
+    val pending = BudgetLedgerCoordinator.pendingReservations(costLedgerFile).filter { it.projectId == id }
+    actual + pending.outstandingAfter(readActualCostLedgerEntriesImpl(strict = true)).sumOf { it.amountCny }
+}
+
+suspend fun DramaRepository.batchCostCny(operationId: String): Double = BudgetLedgerCoordinator.withLedgerLock {
+    require(operationId.isNotBlank())
+    val entries = readBudgetEntries().filter {
+        it.operationId == operationId || it.batchOperationId == operationId
+    }
+    check(entries.all { it.amountCny.isFinite() && it.amountCny >= 0.0 }) { "批次账本金额无效" }
+    val pending = BudgetLedgerCoordinator.pendingReservations(costLedgerFile)
+        .filter { it.operationId == operationId || it.batchOperationId == operationId }
+        .outstandingAfter(entries).sumOf { it.amountCny }
+    entries.sumOf { it.amountCny } + pending
+}
+
+
+
+/** Agent tools install a stricter request gate. Other callers still settle every HTTP response. */
+suspend fun <T> DramaRepository.withScriptBilling(projectId: String, block: suspend () -> T): T {
+    val root = scriptCheckpointRoot()
+    currentCoroutineContext()[ScriptRequestBudget]?.let { inherited ->
+        return withContext(ScriptRequestBudget(root, inherited.post)) { block() }
+    }
+    val budget = ScriptRequestBudget(root) { amount, model, _, send ->
+        withModelCallBudget(projectId, amount, "SCRIPT", model,
+            accepted = { it.isSuccessful }, request = send)
+    }
+    return withContext(budget) { block() }
+}
+
+/** Use the same atomic reservations as media. Record an estimate only for a successful remote response. */
+suspend fun <T> DramaRepository.withModelCallBudget(
+    projectId: String,
+    estimate: Double,
+    stage: String,
+    modelName: String,
+    accepted: (T) -> Boolean = { true },
+    beforeReserve: suspend () -> Unit = {},
+    request: suspend () -> T
+): T = withMediaBudgetReservation(projectId, estimate, stage, beforeReserve) { charge ->
+    val response = request()
+    if (accepted(response)) {
+        charge(ActualCostLedgerEntry(
+            id = UUID.randomUUID().toString(), timestamp = System.currentTimeMillis(),
+            projectId = projectId, shotId = "", providerId = "llm", providerName = stage,
+            modelName = modelName, stage = stage, action = "MODEL_REQUEST",
+            durationSeconds = 0, quantity = 1.0, unit = "request", amountCny = estimate,
+            costBasis = "payload_size_estimate"
+        ))
+    }
+    response
+}

@@ -90,9 +90,19 @@ jobs:
           if find . -name 'detekt-baseline.xml' -not -path '*/build/*' | grep -q .; then
             ./gradlew detekt --stacktrace --console=plain
           else
-            echo "::notice::No detekt-baseline.xml found; running detekt in report-only mode."
+            echo "::notice::No detekt-baseline.xml found; generating baselines and running detekt in report-only mode."
+            ./gradlew detektBaseline --continue --stacktrace --console=plain || echo "::warning::detektBaseline had partial warnings."
             ./gradlew detekt --continue --stacktrace --console=plain || echo "::warning::Detekt reported findings before baseline generation."
           fi
+
+      - name: Upload Detekt baselines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: detekt-baselines
+          path: |
+            **/detekt-baseline.xml
+          if-no-files-found: ignore
 
       - name: Upload Detekt reports
         if: always()
