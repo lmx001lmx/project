@@ -1,6 +1,7 @@
 package com.huangguo.drama.data
 
 import com.huangguo.drama.data.local.ProjectSidecarRegistry
+import com.huangguo.drama.data.local.toDomain
 import com.huangguo.drama.domain.model.ChapterContinuityEvents
 import com.huangguo.drama.domain.model.ContinuityV2Category
 import com.huangguo.drama.domain.model.StoryboardShot
@@ -296,7 +297,11 @@ suspend fun DramaRepository.formatRelationshipVisualDirectives(
     val aliasesByCanonical = runCatching {
         dao.getCharacters(projectId).associate { it.name to it.toDomain().aliases }
     }.getOrDefault(emptyMap())
-    com.huangguo.drama.data.formatRelationshipVisualDirectives(state.relationships, activeCharacterNames, aliasesByCanonical)
+    com.huangguo.drama.data.formatRelationshipVisualDirectives(
+        cards = state.relationships,
+        activeCharacterNames = activeCharacterNames,
+        aliasesByCanonicalName = aliasesByCanonical
+    )
 }
 
 suspend fun DramaRepository.getProjectWebtoonScriptState(projectId: String): ProjectWebtoonScriptState =
