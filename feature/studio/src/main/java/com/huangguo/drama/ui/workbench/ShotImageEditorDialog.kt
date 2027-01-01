@@ -3,6 +3,7 @@ package com.huangguo.drama.ui.workbench
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -13,6 +14,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -160,6 +164,10 @@ internal fun ShotImageEditorDialog(
             }
         }
     }
+    val isReadOnly = readOnly || onSave == null
+    fun copyPrompt() {
+        onCopy(if (preview.separateNegative && negative.isNotBlank()) "$prompt\n\nNegative: $negative" else prompt)
+    }
     fun dismiss() {
         if (saving) return
         if (!hasChanges) onDismiss() else discard = true
@@ -192,29 +200,44 @@ internal fun ShotImageEditorDialog(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .safeDrawingPadding(),
+                .safeDrawingPadding()
+                .imePadding()
+                .padding(12.dp),
             contentAlignment = Alignment.Center
         ) {
-            val maxDialogHeight = (maxHeight * 0.94f)
-                .coerceAtMost(maxHeight - 24.dp)
+            val maxDialogHeight = (maxHeight * 0.92f)
+                .coerceAtMost(maxHeight)
                 .coerceAtLeast(0.dp)
             Surface(
                 modifier = Modifier
-                    .padding(12.dp)
                     .widthIn(max = 580.dp)
                     .fillMaxWidth()
                     .heightIn(max = maxDialogHeight),
                 shape = RoundedCornerShape(20.dp), color = HuangguoColors.SurfaceCard
             ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text("镜 #${shot.shotIndex} · ${activeMode.label}", Modifier.weight(1f), color = HuangguoColors.TextPrimary,
                         fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                    ChipButton("复制提示词", false) {
-                        onCopy(if (preview.separateNegative && negative.isNotBlank()) "$prompt\n\nNegative: $negative" else prompt)
+                    OutlinedButton(
+                        onClick = ::copyPrompt,
+                        modifier = Modifier.height(36.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = HuangguoColors.TextPrimary),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                    ) { Text("复制", fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                    IconButton(onClick = ::dismiss, enabled = !saving, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = HuangguoColors.TextSecondary)
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
+                ) {
                     ShotImageMode.entries.forEach { mode ->
                         ChipButton(mode.label, activeMode == mode, enabled) {
                             draft = draft.copy(mode = mode)
@@ -223,7 +246,7 @@ internal fun ShotImageEditorDialog(
                     }
                     Text("两模式独立保存，互不覆盖", color = HuangguoColors.TextMuted, fontSize = 11.sp)
                 }
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                Column(Modifier.weight(1f, fill = false).padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val hasUndressedLockNow = draft.wardrobeState.suppressesBaseWardrobe ||
                         draft.characterWardrobeStates.values.any { it.suppressesBaseWardrobe }
@@ -1332,30 +1355,134 @@ internal fun ShotImageEditorDialog(
                         "约 ${preview.estimatedTokens} tokens · " else ""
                     Text("${estimate}下方保存按钮仅保存本镜设置。仅保存不会生图或修改剧本。",
                         color = HuangguoColors.TextMuted, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
                 }
                 val warning = when {
-                    readOnly || onSave == null -> "当前分镜已锁定、已变化或正在处理，仅可查看"
+                    isReadOnly -> "分镜已锁定或处理中，当前仅可查看"
                     refsOverLimit -> "请移除超出上限的手选图片"
                     prompt.isBlank() -> "${activeMode.label}最终提示词不能为空"
                     missingI2IRefs -> "图生图模式至少需要 1 张参考图，可仅保存草稿，或添加参考图/开启自动补图后再生成"
                     else -> error
                 }
-                if (warning != null) Text(warning, color = HuangguoColors.WarningInk, fontSize = 12.sp, maxLines = 3)
-                Box(Modifier.fillMaxWidth().height(1.dp).background(HuangguoColors.SurfaceElevated))
-                Row(
-                    Modifier.fillMaxWidth().navigationBarsPadding(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically
+                val isErrorBanner = !isReadOnly && (error != null || refsOverLimit || prompt.isBlank())
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(HuangguoColors.InsetSurface),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
-                    ChipButton(if (readOnly) "关闭" else "取消", false, !saving, ::dismiss)
-                    if (!readOnly && onSave != null) {
-                        ChipButton("仅保存", false, canSave) { save(false) }
-                        val actionLabel = when {
-                            saving -> "保存中…"
-                            hasKeyframe -> "保存并重绘"
-                            else -> "保存并生成"
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(HuangguoColors.BorderSubtle))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (warning != null) {
+                            val inkColor = if (isErrorBanner) HuangguoColors.ErrorInk else HuangguoColors.WarningInk
+                            val bgColor = if (isErrorBanner) HuangguoColors.ErrorSoftBg else HuangguoColors.WarningSoftBg
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(bgColor)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isReadOnly) Icons.Rounded.Lock else Icons.Rounded.Warning,
+                                    contentDescription = null,
+                                    tint = inkColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = warning,
+                                    color = inkColor,
+                                    fontSize = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
-                        ChipButton(actionLabel, true, canSaveAndGenerate) { save(true) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isReadOnly) {
+                                OutlinedButton(
+                                    onClick = ::copyPrompt,
+                                    modifier = Modifier.weight(1f).height(48.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = HuangguoColors.TextPrimary)
+                                ) { Text("复制提示词", fontSize = 14.sp, fontWeight = FontWeight.Medium) }
+                                Button(
+                                    onClick = ::dismiss,
+                                    modifier = Modifier.weight(1f).height(48.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = HuangguoColors.SurfaceElevated,
+                                        contentColor = HuangguoColors.TextPrimary
+                                    )
+                                ) { Text("关闭", fontSize = 14.sp, fontWeight = FontWeight.Medium) }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { save(false) },
+                                    enabled = canSave && hasChanges,
+                                    modifier = Modifier.weight(1f).height(48.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, HuangguoColors.BorderSubtle),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = HuangguoColors.TextPrimary,
+                                        disabledContentColor = HuangguoColors.TextMuted
+                                    )
+                                ) { Text("仅保存", fontSize = 14.sp, fontWeight = FontWeight.Medium) }
+                                val actionLabel = when {
+                                    saving -> "保存中…"
+                                    hasKeyframe && hasChanges -> "保存并重绘"
+                                    hasKeyframe -> "重新生成"
+                                    hasChanges -> "保存并生成"
+                                    else -> "直接生成"
+                                }
+                                Button(
+                                    onClick = { save(true) },
+                                    enabled = canSaveAndGenerate,
+                                    modifier = Modifier.weight(1.5f).height(48.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = HuangguoColors.MangoGold,
+                                        contentColor = Color.White,
+                                        disabledContainerColor = if (saving) HuangguoColors.MangoGold.copy(alpha = 0.8f)
+                                            else HuangguoColors.SurfaceElevated,
+                                        disabledContentColor = HuangguoColors.TextMuted
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp)
+                                ) {
+                                    if (saving) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color.White
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("保存中…", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                    } else {
+                                        Text(actionLabel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                        if (hasChanges) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Box(
+                                                Modifier.size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.White.copy(alpha = 0.92f))
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
