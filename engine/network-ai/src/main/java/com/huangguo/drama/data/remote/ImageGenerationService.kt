@@ -616,8 +616,9 @@ class ImageGenerationService(
             rawSize.equals("720*1280", ignoreCase = true) ||
             rawSize.equals("1280*720", ignoreCase = true)
         val panelPreset = comicImageSize(ratioTrimmed) ?: ComicAspectRatio.fromRatio(ratioTrimmed).imageSize
-        if (config.providerType == ImageProviderType.OPENAI_COMPAT && !isDefaultOrBlank &&
-            (comicStaging || ((config.usesMagpie() || config.isAgnesImage()) && rawSize.endsWith("K", true) && ratioTrimmed.isNotBlank()))) {
+        val usesTierWithRatio = (config.usesMagpie() || config.isAgnesImage()) &&
+            rawSize.endsWith("K", true) && ratioTrimmed.isNotBlank()
+        if (config.providerType == ImageProviderType.OPENAI_COMPAT && !isDefaultOrBlank && (comicStaging || usesTierWithRatio)) {
             return sizedForAspect(config, rawSize, panelPreset)
         }
         val requestedSize = when {

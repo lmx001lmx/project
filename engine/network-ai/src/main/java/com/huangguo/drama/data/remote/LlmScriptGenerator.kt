@@ -842,6 +842,25 @@ class LlmScriptGenerator(
         return checkpoints.resume("novel", project.id, *keyInputs) { adaptSegments() }
     }
 
+    private fun buildChapterCheckpointExtraDigestParts(
+        tensionArcPreset: WebtoonTensionArcPreset,
+        relationshipContext: String,
+        characterVoiceContext: String,
+        targetAgnesImage: Boolean,
+        cloudSafetyTier: WebtoonCloudSafetyTier?,
+        initialWardrobe: WardrobeDishevelment,
+        initialCharWardrobes: Map<String, WardrobeDishevelment>
+    ): List<String> = buildList {
+        if (tensionArcPreset != WebtoonTensionArcPreset.AUTO) add("arc=${tensionArcPreset.name}")
+        if (relationshipContext.isNotBlank()) add("rel=${relationshipContext.trim()}")
+        if (characterVoiceContext.isNotBlank()) add("voice=${characterVoiceContext.trim()}")
+        if (targetAgnesImage) add("agnes=1") else if (cloudSafetyTier != null) add("safety=${cloudSafetyTier.name}")
+        if (initialWardrobe != WardrobeDishevelment.NEAT) add("wardrobe=${initialWardrobe.name}")
+        if (initialCharWardrobes.isNotEmpty()) {
+            add("charWardrobes=${initialCharWardrobes.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value.name}" }}")
+        }
+    }
+
     suspend fun adaptNovelChapterFaithfully(
         config: LlmModelConfig,
         project: DramaProject,
@@ -879,17 +898,15 @@ class LlmScriptGenerator(
         // Even a single chunk can lead to more paid requests when a truncated tail is continued.
         suspend fun withCheckpoint(work: suspend () -> GeneratedScriptBundle): GeneratedScriptBundle {
             if (!remote) return work()
-            val extraDigestParts = buildList {
-                if (tensionArcPreset != WebtoonTensionArcPreset.AUTO) add("arc=${tensionArcPreset.name}")
-                if (relationshipContext.isNotBlank()) add("rel=${relationshipContext.trim()}")
-                if (characterVoiceContext.isNotBlank()) add("voice=${characterVoiceContext.trim()}")
-                val targetAgnesImage = currentCoroutineContext()[ScriptImageModelTarget]?.targetAgnesImage == true
-                if (targetAgnesImage) add("agnes=1") else if (cloudSafetyTier != null) add("safety=${cloudSafetyTier.name}")
-                if (initialWardrobe != WardrobeDishevelment.NEAT) add("wardrobe=${initialWardrobe.name}")
-                if (initialCharWardrobes.isNotEmpty()) {
-                    add("charWardrobes=${initialCharWardrobes.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value.name}" }}")
-                }
-            }
+            val extraDigestParts = buildChapterCheckpointExtraDigestParts(
+                tensionArcPreset = tensionArcPreset,
+                relationshipContext = relationshipContext,
+                characterVoiceContext = characterVoiceContext,
+                targetAgnesImage = currentCoroutineContext()[ScriptImageModelTarget]?.targetAgnesImage == true,
+                cloudSafetyTier = cloudSafetyTier,
+                initialWardrobe = initialWardrobe,
+                initialCharWardrobes = initialCharWardrobes
+            )
             val inputs = buildList {
                 add(config.baseUrl)
                 add(config.modelName)

@@ -1059,6 +1059,57 @@ class SingleShotAiRewriter(
             return Result.success(SlowMotionExpansionProposal(beats = parsed, rationale = rationale))
         }
 
+        private fun slowMotionBeatPrompts(baseVisual: String, variant: Int): Triple<String, String, String> {
+            val beat1 = when (variant) {
+                0 -> "$baseVisual；第一拍定格双方贴近时的眼神交锋，睫毛轻颤，柔光勾勒眼底水光"
+                1 -> "$baseVisual；斜侧浅景深定格逼近瞬间，呼吸距离缩至毫厘，目光压迫感拉满"
+                else -> "$baseVisual；低光轮廓勾勒侧颜与颈侧线条，空气凝固，眼神短暂回避后再度相撞"
+            }
+            val beat2 = when (variant) {
+                0 -> "$baseVisual；局部微距特写：修长手指缓缓收紧衣领与手腕，指节泛白，衣料轻褶摩擦"
+                1 -> "$baseVisual；无脸局部特写：指腹掠过微散领口与肩线，布料褶皱被拉出细密张力"
+                else -> "$baseVisual；近距微距特写：掌心稳稳扣住腰侧与袖口边缘，细微颤动与阴影层次清晰"
+            }
+            val beat3 = when (variant) {
+                0 -> "$baseVisual；微表情慢放：呼吸停顿、双颊与耳尖染上自然红晕，唇瓣微启带气音张力"
+                1 -> "$baseVisual；特写慢放：眉心微蹙又放松，眼尾泛红，气息起伏间话语半吞半吐"
+                else -> "$baseVisual；近景微表情：喉结轻动、鼻尖与耳廓泛热，克制情绪在眼神里彻底松动"
+            }
+            return Triple(beat1, beat2, beat3)
+        }
+
+        private fun buildSlowMotionClimaxAndAfterglowBeats(
+            shot: StoryboardShot,
+            baseVisual: String,
+            wardrobeForBeat: (Int) -> WardrobeDishevelment,
+            sanitize: (String) -> String
+        ): List<SlowMotionBeatItem> = listOf(
+            SlowMotionBeatItem(
+                scale = ShotScale.MS,
+                visualPrompt = sanitize("$baseVisual；双人空间张力高潮定格，光影明暗对比拉满，情绪与肢体层次清晰"),
+                dialogue = "",
+                emotionMood = "高潮张力",
+                cameraAngle = ShotCameraAngle.LOW_ANGLE,
+                panelRhythm = WebtoonPanelRhythm.FULL_BLEED_HERO,
+                twoShotStaging = if (shot.characterIds.size >= 2) TwoShotStaging.OVER_DOMINANT else TwoShotStaging.NONE,
+                wardrobeState = wardrobeForBeat(3),
+                sfxText = "扑通|咚—",
+                microExpression = WebtoonMicroExpression.SWEAT_FLUSHED_BREATH
+            ),
+            SlowMotionBeatItem(
+                scale = ShotScale.CU,
+                visualPrompt = sanitize("$baseVisual；余韵缓释特写，散落碎发与微湿锁骨在逆光中留白，视线久久未移开"),
+                dialogue = "",
+                emotionMood = "余韵留白",
+                cameraAngle = ShotCameraAngle.EYE_LEVEL,
+                panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
+                wardrobeState = wardrobeForBeat(4),
+                bubbleStyle = WebtoonBubbleStyle.MONOLOGUE_GRADIENT,
+                sfxText = "呼…",
+                microExpression = WebtoonMicroExpression.AFTERGLOW_SOFT
+            )
+        )
+
         fun buildLocalSlowMotionFallback(
             shot: StoryboardShot,
             beatCount: Int = 4,
@@ -1080,21 +1131,7 @@ class SingleShotAiRewriter(
             val variant = shot.shotIndex.coerceAtLeast(0) % 3
             val breathSfxPool = listOf("屏息…", "唔…", "轻喘…", "嘶…")
             val breathSfx = breathSfxPool[(shot.shotIndex.coerceAtLeast(0) + startOrd) % breathSfxPool.size]
-            val beat1Prompt = when (variant) {
-                0 -> "$baseVisual；第一拍定格双方贴近时的眼神交锋，睫毛轻颤，柔光勾勒眼底水光"
-                1 -> "$baseVisual；斜侧浅景深定格逼近瞬间，呼吸距离缩至毫厘，目光压迫感拉满"
-                else -> "$baseVisual；低光轮廓勾勒侧颜与颈侧线条，空气凝固，眼神短暂回避后再度相撞"
-            }
-            val beat2Prompt = when (variant) {
-                0 -> "$baseVisual；局部微距特写：修长手指缓缓收紧衣领与手腕，指节泛白，衣料轻褶摩擦"
-                1 -> "$baseVisual；无脸局部特写：指腹掠过微散领口与肩线，布料褶皱被拉出细密张力"
-                else -> "$baseVisual；近距微距特写：掌心稳稳扣住腰侧与袖口边缘，细微颤动与阴影层次清晰"
-            }
-            val beat3Prompt = when (variant) {
-                0 -> "$baseVisual；微表情慢放：呼吸停顿、双颊与耳尖染上自然红晕，唇瓣微启带气音张力"
-                1 -> "$baseVisual；特写慢放：眉心微蹙又放松，眼尾泛红，气息起伏间话语半吞半吐"
-                else -> "$baseVisual；近景微表情：喉结轻动、鼻尖与耳廓泛热，克制情绪在眼神里彻底松动"
-            }
+            val (beat1Prompt, beat2Prompt, beat3Prompt) = slowMotionBeatPrompts(baseVisual, variant)
             val template = listOf(
                 SlowMotionBeatItem(
                     scale = ShotScale.CU,
@@ -1137,40 +1174,11 @@ class SingleShotAiRewriter(
                         WebtoonMicroExpression.BITING_LIP_TENSE
                     }
                 ),
-                SlowMotionBeatItem(
-                    scale = ShotScale.MS,
-                    visualPrompt = sanitizeRewrittenVisualPrompt(
-                        "$baseVisual；双人空间张力高潮定格，光影明暗对比拉满，情绪与肢体层次清晰",
-                        targetModelName,
-                        cloudSafetyTier,
-                        targetModelFamily
-                    ),
-                    dialogue = "",
-                    emotionMood = "高潮张力",
-                    cameraAngle = ShotCameraAngle.LOW_ANGLE,
-                    panelRhythm = WebtoonPanelRhythm.FULL_BLEED_HERO,
-                    twoShotStaging = if (shot.characterIds.size >= 2) TwoShotStaging.OVER_DOMINANT else TwoShotStaging.NONE,
-                    wardrobeState = wardrobeForBeat(3),
-                    sfxText = "扑通|咚—",
-                    microExpression = WebtoonMicroExpression.SWEAT_FLUSHED_BREATH
-                ),
-                SlowMotionBeatItem(
-                    scale = ShotScale.CU,
-                    visualPrompt = sanitizeRewrittenVisualPrompt(
-                        "$baseVisual；余韵缓释特写，散落碎发与微湿锁骨在逆光中留白，视线久久未移开",
-                        targetModelName,
-                        cloudSafetyTier,
-                        targetModelFamily
-                    ),
-                    dialogue = "",
-                    emotionMood = "余韵留白",
-                    cameraAngle = ShotCameraAngle.EYE_LEVEL,
-                    panelRhythm = WebtoonPanelRhythm.LONG_EMOTION,
-                    wardrobeState = wardrobeForBeat(4),
-                    bubbleStyle = WebtoonBubbleStyle.MONOLOGUE_GRADIENT,
-                    sfxText = "呼…",
-                    microExpression = WebtoonMicroExpression.AFTERGLOW_SOFT
-                )
+            ) + buildSlowMotionClimaxAndAfterglowBeats(
+                shot = shot,
+                baseVisual = baseVisual,
+                wardrobeForBeat = ::wardrobeForBeat,
+                sanitize = { sanitizeRewrittenVisualPrompt(it, targetModelName, cloudSafetyTier, targetModelFamily) }
             )
             return SlowMotionExpansionProposal(
                 beats = template.take(safeCount),

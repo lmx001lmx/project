@@ -411,10 +411,10 @@ class AgnesAndSunburstAdaptationTest {
             targetAgnesImage = true
         )
         val sysContent = agnesMessages.first().content.orEmpty()
-        assertTrue("漫画剧本系统提示词应包含 Agnes 适配规则", sysContent.contains("Agnes Image 2.5 Flash"))
+        assertTrue("漫画剧本系统提示词应包含 Agnes 适配规则", sysContent.contains("【目标生图模型适配：Agnes Image 2.5 Flash】"))
         assertTrue(
             "Agnes 规则应插入在 JSON Schema 之前",
-            sysContent.indexOf("Agnes Image 2.5 Flash") < sysContent.indexOf("【JSON Schema】")
+            sysContent.indexOf("【目标生图模型适配：Agnes Image 2.5 Flash】") < sysContent.indexOf("【JSON Schema】")
         )
 
         // 3. SingleShotAiRewriter injects Agnes rewrite guidance for relay alias bound to AGNES_IMAGE_25_FLASH

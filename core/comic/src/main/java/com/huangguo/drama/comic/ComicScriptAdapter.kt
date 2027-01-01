@@ -442,7 +442,7 @@ object ComicScriptAdapter {
         val rules = ToptoonScriptRules.AGNES_25_FLASH_SCRIPT_RULES
         return messages.mapIndexed { idx, msg ->
             val currentContent = msg.content.orEmpty()
-            if (idx == 0 && msg.role == "system" && !currentContent.contains("Agnes Image 2.5 Flash")) {
+            if (idx == 0 && msg.role == "system" && !currentContent.contains("【目标生图模型适配：Agnes Image 2.5 Flash】")) {
                 val anchor = "\n【JSON Schema】"
                 val updated = if (currentContent.contains(anchor)) {
                     currentContent.replaceFirst(anchor, "\n$rules\n$anchor")
