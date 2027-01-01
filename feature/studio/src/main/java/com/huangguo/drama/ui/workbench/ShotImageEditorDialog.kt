@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1485,6 +1486,7 @@ internal fun ShotImageEditorDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ShotWardrobeDirectionCard(
     draft: ShotImageSettings,
@@ -1506,7 +1508,7 @@ private fun ShotWardrobeDirectionCard(
             color = if (draft.wardrobeState == WardrobeDishevelment.NEAT) HuangguoColors.TextPrimary else HuangguoColors.MangoGold,
             fontSize = 12.sp, fontWeight = FontWeight.SemiBold
         )
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             WardrobeDishevelment.entries.forEach { state ->
                 ChipButton(state.label, draft.wardrobeState == state, enabled) { onDraftChange(draft.copy(wardrobeState = state)) }
             }
@@ -1514,13 +1516,13 @@ private fun ShotWardrobeDirectionCard(
         if (shotCharacterIds.size >= 2) {
             shotCharacterIds.take(3).forEachIndexed { cIdx, cid ->
                 val charState = draft.characterWardrobeStates[cid]
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("角${cIdx + 1}衣", color = HuangguoColors.TextMuted, fontSize = 11.sp)
                     ChipButton("跟随整镜", charState == null, enabled) {
                         onDraftChange(draft.copy(characterWardrobeStates = draft.characterWardrobeStates - cid))
                     }
                     WardrobeDishevelment.entries.forEach { st ->
-                        ChipButton(st.shortBadge, charState == st, enabled) {
+                        ChipButton(st.label, charState == st, enabled) {
                             onDraftChange(draft.copy(characterWardrobeStates = draft.characterWardrobeStates + (cid to st)))
                         }
                     }

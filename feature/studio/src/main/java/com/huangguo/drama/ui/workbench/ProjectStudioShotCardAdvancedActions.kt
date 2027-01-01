@@ -1076,15 +1076,7 @@ private fun ShotRegionRepairDialog(
     }
 }
 
-private val WARDROBE_REPAIR_CHOICES: List<WardrobeDishevelment?> = listOf(
-    null,
-    WardrobeDishevelment.SLIGHTLY_LOOSE,
-    WardrobeDishevelment.DISHEVELED_FLUSHED,
-    WardrobeDishevelment.OUTERWEAR_REMOVED,
-    WardrobeDishevelment.INNERWEAR_HALF_OFF,
-    WardrobeDishevelment.FULLY_UNDRESSED_DRAPED
-)
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ShotRepairWardrobePicker(
     selected: WardrobeDishevelment?,
@@ -1095,7 +1087,6 @@ private fun ShotRepairWardrobePicker(
     var expanded by remember { mutableStateOf(false) }
     val label = when (selected) {
         null -> "保持原服装"
-        WardrobeDishevelment.NEAT -> "恢复整洁常态"
         else -> selected.label
     }
     Column(
@@ -1117,25 +1108,19 @@ private fun ShotRepairWardrobePicker(
             }
         }
         if (expanded || selected != null) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            FlowRow(
+                Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ChipButton("保持原服装", selected == null, !busy) {
                     expanded = false
                     onSelect(null)
                 }
-                ChipButton("恢复整洁", selected == WardrobeDishevelment.NEAT, !busy) {
-                    expanded = false
-                    onSelect(WardrobeDishevelment.NEAT)
-                }
-                WARDROBE_REPAIR_CHOICES.drop(1).forEach { st ->
-                    if (st != null) {
-                        ChipButton(st.shortBadge, selected == st, !busy) {
-                            expanded = false
-                            onSelect(st)
-                        }
+                WardrobeDishevelment.entries.forEach { st ->
+                    ChipButton(st.label, selected == st, !busy) {
+                        expanded = false
+                        onSelect(st)
                     }
                 }
             }
