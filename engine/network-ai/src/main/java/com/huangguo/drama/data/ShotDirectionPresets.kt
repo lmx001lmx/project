@@ -175,6 +175,13 @@ enum class TwoShotStaging(
  * 前 4 阶（0..3）保留原枚举名与顺序，兼容历史 settings.json 与默认节奏递进；
  * 后 4 阶（4..7）会自动清空角色基础服饰锚点、变体换装覆盖及连续性服饰状态，防止画回原衣物。
  */
+/**
+ * 全褪女性/男性专属身体要求文案（文件顶层常量，可在枚举构造参数初始化阶段安全引用）：
+ * 各自刻意只含本性别线索词，便于按角色性别独立注入而不污染性别判定。
+ */
+internal const val FULL_UNDRESS_FEMALE_PHRASE = "胸部乳头与乳晕自然真实，下身生理结构清晰自然呈现、绝不光滑留白"
+internal const val FULL_UNDRESS_MALE_PHRASE = "下身私密部位以柔和白色圣光自然遮挡覆盖、柔光自然包裹轮廓"
+
 @Serializable
 enum class WardrobeDishevelment(
     val label: String,
@@ -233,12 +240,6 @@ enum class WardrobeDishevelment(
     );
 
     companion object {
-        /** 女性专属细节文案：刻意不含“男/他/阴茎”等男性线索词，便于按性别独立注入。 */
-        const val FULL_UNDRESS_FEMALE_PHRASE = "胸部乳头与乳晕自然真实，下身生理结构清晰自然呈现、绝不光滑留白"
-
-        /** 男性专属下身白光文案：刻意不含“女/她/阴部”等女性线索词，便于按性别独立注入。 */
-        const val FULL_UNDRESS_MALE_PHRASE = "下身私密部位以柔和白色圣光自然遮挡覆盖、柔光自然包裹轮廓"
-
         val TENSION_PROGRESSION: List<WardrobeDishevelment> = listOf(
             NEAT, SLIGHTLY_LOOSE, DISHEVELED_FLUSHED, HEAVY_TENSION
         )

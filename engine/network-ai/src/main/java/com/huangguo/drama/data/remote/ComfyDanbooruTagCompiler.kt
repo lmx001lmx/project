@@ -1,6 +1,7 @@
 package com.huangguo.drama.data.remote
 
-import com.huangguo.drama.data.WardrobeDishevelment
+import com.huangguo.drama.data.FULL_UNDRESS_FEMALE_PHRASE
+import com.huangguo.drama.data.FULL_UNDRESS_MALE_PHRASE
 
 /**
  * 面向 ComfyUI（Illustrious / NoobAI / Pony / SDXL 韩漫微调底模）的
@@ -73,7 +74,7 @@ object ComfyDanbooruTagCompiler {
      * 单独为某个角色拼入的“男性角色…/女性角色…”半句会保留。
      */
     private val FULL_UNDRESS_COMBINED_TEMPLATE_REGEX = Regex(
-        Regex.escape("女性角色${WardrobeDishevelment.FULL_UNDRESS_FEMALE_PHRASE}，男性角色${WardrobeDishevelment.FULL_UNDRESS_MALE_PHRASE}")
+        Regex.escape("女性角色${FULL_UNDRESS_FEMALE_PHRASE}，男性角色${FULL_UNDRESS_MALE_PHRASE}")
     )
 
     private fun stripFullUndressTemplate(text: String): String =
@@ -114,9 +115,9 @@ object ComfyDanbooruTagCompiler {
         val hasFemale = hasFemaleAnatomyCue(charText)
         val hasMale = hasMaleAnatomyCue(charText)
         return if (hasMale && !hasFemale) {
-            "男性角色${WardrobeDishevelment.FULL_UNDRESS_MALE_PHRASE}"
+            "男性角色${FULL_UNDRESS_MALE_PHRASE}"
         } else {
-            "女性角色${WardrobeDishevelment.FULL_UNDRESS_FEMALE_PHRASE}"
+            "女性角色${FULL_UNDRESS_FEMALE_PHRASE}"
         }
     }
 
