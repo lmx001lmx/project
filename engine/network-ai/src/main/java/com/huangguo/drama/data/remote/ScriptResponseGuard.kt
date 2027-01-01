@@ -74,7 +74,7 @@ internal fun isVisualRefusal(text: String): Boolean =
     isScriptRefusal(text) && isScriptRefusal(NovelQuotes.withoutDialogue(text, " "))
 
 /**
- * 顶通节奏改编与创意改编中，模型按精简 JSON 省略空 dialogue/narration 键时补为 ""
+ * 顶通节奏改编允许零台词静音呼吸格，模型按精简 JSON 省略空 dialogue/narration 键时补为 ""
  * （Kotlin 数据类默认值同样是空字符串）；显式写 null 或非字符串值仍保留给 checkStoryboardPayload 拦截。
  */
 internal fun normalizeStoryboardTextFields(root: JsonObject, fillMissingTextFields: Boolean): JsonObject {
