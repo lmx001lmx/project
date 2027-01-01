@@ -52,7 +52,6 @@
     <ID>CyclomaticComplexMethod:DramaRepositoryExportDomain.kt$suspend fun DramaRepository.restoreImportedSidecar( newProjectId: String, sidecar: SidecarRestorePayload )</ID>
     <ID>CyclomaticComplexMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl( shotId: String, count: Int ): Result&lt;Int&gt;</ID>
     <ID>CyclomaticComplexMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.prepareShotImage( shot: StoryboardShot ): PreparedShotImage</ID>
-    <ID>CyclomaticComplexMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.repairShotRegionImpl( shotId: String, instruction: String, denoiseStrength: Float? = null, maskLocalPath: String? = null ): Result&lt;StoryboardShot&gt;</ID>
     <ID>CyclomaticComplexMethod:DramaRepositoryMediaDomain.kt$private suspend fun DramaRepository.buildLedgerContext(strict: Boolean, entries: List&lt;ActualCostLedgerEntry&gt;): LedgerContext</ID>
     <ID>CyclomaticComplexMethod:DramaRepositoryMediaDomain.kt$suspend fun &lt;T&gt; DramaRepository.withMediaBudgetReservation( projectId: String, estimatedCostCny: Double, stageLabel: String, beforeReserve: suspend () -&gt; Unit = {}, beforeDispatch: suspend () -&gt; Unit = {}, reserveOnFirstPost: Boolean = false, block: suspend (charge: suspend (ActualCostLedgerEntry) -&gt; Unit) -&gt; T ): T</ID>
     <ID>CyclomaticComplexMethod:DramaRepositoryMediaDomain.kt$suspend fun DramaRepository.generateShotKeyframeImpl( shotId: String, expected: StoryboardShot? = null, expectedConfig: ImageModelConfig? = null ): Result&lt;StoryboardShot&gt;</ID>
@@ -115,7 +114,6 @@
     <ID>LongMethod:DramaRepositoryExportDomain.kt$suspend fun DramaRepository.restoreImportedSidecar( newProjectId: String, sidecar: SidecarRestorePayload )</ID>
     <ID>LongMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl( shotId: String, count: Int ): Result&lt;Int&gt;</ID>
     <ID>LongMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.prepareShotImage( shot: StoryboardShot ): PreparedShotImage</ID>
-    <ID>LongMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.repairShotRegionImpl( shotId: String, instruction: String, denoiseStrength: Float? = null, maskLocalPath: String? = null ): Result&lt;StoryboardShot&gt;</ID>
     <ID>LongMethod:DramaRepositoryMediaDomain.kt$suspend fun DramaRepository.generateShotKeyframeImpl( shotId: String, expected: StoryboardShot? = null, expectedConfig: ImageModelConfig? = null ): Result&lt;StoryboardShot&gt;</ID>
     <ID>LongMethod:DramaRepositoryScriptDomain.kt$internal suspend fun DramaRepository.extractStoryBibleFromNovelImpl(projectId: String): Result&lt;Pair&lt;Int, Int&gt;&gt;</ID>
     <ID>LongMethod:DramaRepositoryScriptDomain.kt$internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String): Result&lt;Episode&gt;</ID>
@@ -209,5 +207,7 @@
     <ID>CyclomaticComplexMethod:WebtoonRelationshipStore.kt$suspend fun DramaRepository.acceptRelationshipProposal( projectId: String, proposalId: String ): ProjectWebtoonScriptState</ID>
     <ID>CyclomaticComplexMethod:ShotImageSettings.kt$private fun mergePanelDirectorEditsIntoSettings( base: ShotImageSettings, panel: com.huangguo.drama.comic.ComicPanel, characters: List&lt;com.huangguo.drama.domain.model.CharacterAsset&gt; ): ShotImageSettings</ID>
     <ID>CyclomaticComplexMethod:ComicStoryboardSync.kt$private fun mergeComicPanelIntoShotSettings( base: ShotImageSettings, panel: ComicPanel, characters: List&lt;com.huangguo.drama.domain.model.CharacterAsset&gt; ): ShotImageSettings</ID>
+    <ID>CyclomaticComplexMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.repairShotRegionImpl( shotId: String, instruction: String, denoiseStrength: Float? = null, maskLocalPath: String? = null, wardrobeEdit: WardrobeDishevelment? = null ): Result&lt;StoryboardShot&gt;</ID>
+    <ID>LongMethod:DramaRepositoryMediaDomain.kt$internal suspend fun DramaRepository.repairShotRegionImpl( shotId: String, instruction: String, denoiseStrength: Float? = null, maskLocalPath: String? = null, wardrobeEdit: WardrobeDishevelment? = null ): Result&lt;StoryboardShot&gt;</ID>
   </CurrentIssues>
 </SmellBaseline>

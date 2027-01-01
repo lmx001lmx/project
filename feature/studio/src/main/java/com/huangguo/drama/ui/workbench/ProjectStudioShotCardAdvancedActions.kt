@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
@@ -81,6 +82,7 @@ import com.huangguo.drama.data.ReviewIssueTag
 import com.huangguo.drama.data.ShotImageMode
 import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.data.ShotReviewNote
+import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.ui.theme.HuangguoColors
 import kotlinx.coroutines.CoroutineScope
@@ -728,7 +730,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
             keyframeLocalPath = shot.keyframeLocalPath,
             busy = repairingRegion,
             onDismiss = { if (!repairingRegion) showRepairDialog = false },
-            onConfirm = { instruction, denoise, strokes, rectBoxes, canvasSize ->
+            onConfirm = { instruction, denoise, strokes, rectBoxes, canvasSize, wardrobeEdit ->
                 showRepairDialog = false
                 repairingRegion = true
                 onWave8BusyChange(true)
@@ -746,7 +748,7 @@ internal fun ShotAdvancedActionsAndDrawersSection(
                                 )
                             }
                         } else null
-                        wave8Actions.onRepairShotRegion.invoke(shot.id, instruction, denoise, maskPath).fold(
+                        wave8Actions.onRepairShotRegion.invoke(shot.id, instruction, denoise, maskPath, wardrobeEdit).fold(
                             onSuccess = {
                                 val modeNote = when {
                                     rectBoxes.isNotEmpty() -> "（已按语义框选遮罩精修）"
@@ -841,11 +843,12 @@ private fun ShotRegionRepairDialog(
     keyframeLocalPath: String,
     busy: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (instruction: String, denoise: Float, strokes: List<RepairMaskStroke>, rectBoxes: List<NormalizedMaskBox>, canvasSize: IntSize) -> Unit
+    onConfirm: (instruction: String, denoise: Float, strokes: List<RepairMaskStroke>, rectBoxes: List<NormalizedMaskBox>, canvasSize: IntSize, wardrobeEdit: WardrobeDishevelment?) -> Unit
 ) {
     var selectedPreset by remember(shotId) { mutableStateOf<WebtoonRepairSemanticPreset?>(WebtoonRepairSemanticPreset.HANDS) }
     var instruction by remember(shotId) { mutableStateOf(WebtoonRepairSemanticPreset.HANDS.instruction) }
     var denoise by remember(shotId) { mutableStateOf(WebtoonRepairSemanticPreset.HANDS.recommendedDenoise) }
+    var repairWardrobe by remember(shotId) { mutableStateOf<WardrobeDishevelment?>(null) }
     var brushSizePx by remember(shotId) { mutableStateOf(38f) }
     var strokes by remember(shotId) { mutableStateOf<List<RepairMaskStroke>>(emptyList()) }
     var rectBoxes by remember(shotId) { mutableStateOf<List<NormalizedMaskBox>>(emptyList()) }
@@ -995,6 +998,7 @@ private fun ShotRegionRepairDialog(
                     WebtoonRepairSemanticPreset.entries.forEach { preset ->
                         ChipButton(preset.label, selectedPreset == preset, !busy) {
                             selectedPreset = preset
+                            repairWardrobe = null
                             instruction = preset.instruction
                             denoise = preset.recommendedDenoise
                             rectBoxes = listOf(preset.resolveBoxAroundFace(detectedFaceBox))
@@ -1005,6 +1009,25 @@ private fun ShotRegionRepairDialog(
                     text = if (detectedFaceBox != null) "已基于画面人脸/肤色簇动态定位修复框（可继续拖动涂抹微调）" else "未检出明显人脸区域，当前使用默认构图框（建议手动微调）",
                     fontSize = 10.5.sp,
                     color = if (detectedFaceBox != null) HuangguoColors.MangoGold else HuangguoColors.TextMuted
+                )
+                ShotRepairWardrobePicker(
+                    selected = repairWardrobe,
+                    busy = busy,
+                    denoise = denoise,
+                    onSelect = { state ->
+                        repairWardrobe = state
+                        if (state != null) {
+                            selectedPreset = null
+                            if (state.promptDirective.isNotBlank() && denoise < 0.6f) denoise = 0.68f
+                            if (strokes.isEmpty()) {
+                                rectBoxes = if (state == WardrobeDishevelment.NEAT) {
+                                    emptyList()
+                                } else {
+                                    listOf(NormalizedMaskBox(0.14f, 0.24f, 0.86f, 0.92f))
+                                }
+                            }
+                        }
+                    }
                 )
                 OutlinedTextField(
                     value = instruction,
@@ -1045,9 +1068,88 @@ private fun ShotRegionRepairDialog(
                         selected = true,
                         enabled = !busy && instruction.isNotBlank()
                     ) {
-                        onConfirm(instruction.trim(), denoise, strokes, rectBoxes, canvasSize)
+                        onConfirm(instruction.trim(), denoise, strokes, rectBoxes, canvasSize, repairWardrobe)
                     }
                 }
+            }
+        }
+    }
+}
+
+private val WARDROBE_REPAIR_CHOICES: List<WardrobeDishevelment?> = listOf(
+    null,
+    WardrobeDishevelment.SLIGHTLY_LOOSE,
+    WardrobeDishevelment.DISHEVELED_FLUSHED,
+    WardrobeDishevelment.OUTERWEAR_REMOVED,
+    WardrobeDishevelment.INNERWEAR_HALF_OFF,
+    WardrobeDishevelment.FULLY_UNDRESSED_DRAPED
+)
+
+@Composable
+private fun ShotRepairWardrobePicker(
+    selected: WardrobeDishevelment?,
+    busy: Boolean,
+    denoise: Float,
+    onSelect: (WardrobeDishevelment?) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val label = when (selected) {
+        null -> "保持原服装"
+        WardrobeDishevelment.NEAT -> "恢复整洁常态"
+        else -> selected.label
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(HuangguoColors.InsetSurface)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("服装 / 褪衣选项", fontSize = 12.sp, color = HuangguoColors.TextPrimary, fontWeight = FontWeight.Medium)
+                Text("当前：$label", fontSize = 11.sp, color = HuangguoColors.TextMuted)
+            }
+            androidx.compose.material3.TextButton(onClick = { expanded = !expanded }, enabled = !busy) {
+                Text(if (expanded) "收起" else "选择", fontSize = 12.sp)
+                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
+            }
+        }
+        if (expanded || selected != null) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ChipButton("保持原服装", selected == null, !busy) {
+                    expanded = false
+                    onSelect(null)
+                }
+                ChipButton("恢复整洁", selected == WardrobeDishevelment.NEAT, !busy) {
+                    expanded = false
+                    onSelect(WardrobeDishevelment.NEAT)
+                }
+                WARDROBE_REPAIR_CHOICES.drop(1).forEach { st ->
+                    if (st != null) {
+                        ChipButton(st.shortBadge, selected == st, !busy) {
+                            expanded = false
+                            onSelect(st)
+                        }
+                    }
+                }
+            }
+        }
+        if (selected != null && selected.promptDirective.isNotBlank()) {
+            Text(
+                text = "将叠加：${selected.promptDirective}",
+                fontSize = 11.sp,
+                color = HuangguoColors.MangoGold
+            )
+            if (denoise < 0.65f) {
+                Text("提示：当前重绘幅度 ${String.format(Locale.US, "%.2f", denoise)} 偏低，衣服可能改不动，建议调到 0.65~0.78。", fontSize = 10.5.sp, color = HuangguoColors.WarningInk)
+            } else if (selected.suppressesBaseWardrobe) {
+                Text("已启用防穿回负向约束，涂抹/框选对应身体区域后重绘效果更准。", fontSize = 10.5.sp, color = HuangguoColors.TextMuted)
             }
         }
     }

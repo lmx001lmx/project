@@ -230,8 +230,8 @@ fun buildStudioWave8Actions(
             withContext(Dispatchers.IO) { runCatchingCancellable { repo.saveCharacterContinuityProfile(projectId, profile).getOrThrow() } }
         }
     ),
-    onRepairShotRegion = { shotId, instruction, denoise, maskLocalPath ->
-        withContext(Dispatchers.IO) { repo.repairShotRegion(shotId, instruction, denoise, maskLocalPath) }
+    onRepairShotRegion = { shotId, instruction, denoise, maskLocalPath, wardrobeEdit ->
+        withContext(Dispatchers.IO) { repo.repairShotRegion(shotId, instruction, denoise, maskLocalPath, wardrobeEdit) }
     },
     onRestoreKeyframeVersion = { shotId, historyPath ->
         withContext(Dispatchers.IO) { repo.restoreShotKeyframeVersion(shotId, historyPath) }

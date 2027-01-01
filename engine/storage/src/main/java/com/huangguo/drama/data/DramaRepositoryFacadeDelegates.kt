@@ -206,8 +206,9 @@ internal suspend fun DramaRepository.repairShotRegionCoreImpl(
     shotId: String,
     instruction: String,
     denoiseStrength: Float? = null,
-    maskLocalPath: String? = null
-): Result<StoryboardShot> = repairShotRegionImpl(shotId, instruction, denoiseStrength, maskLocalPath)
+    maskLocalPath: String? = null,
+    wardrobeEdit: WardrobeDishevelment? = null
+): Result<StoryboardShot> = repairShotRegionImpl(shotId, instruction, denoiseStrength, maskLocalPath, wardrobeEdit)
 
 internal suspend fun DramaRepository.generateShotKeyframeCandidatesCoreImpl(
     shotId: String,

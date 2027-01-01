@@ -426,6 +426,21 @@ internal fun ShotImageEditorDialog(
                                 fontSize = 12.sp, color = HuangguoColors.TextMuted)
                         } else Text("当前模型参考图上限为 0，无法图生图，请切换模型或改用「文生图」。", fontSize = 12.sp, color = HuangguoColors.WarningInk)
                     }
+                    ShotWardrobeDirectionCard(
+                        draft = draft,
+                        shotCharacterIds = preview.shot.characterIds,
+                        isI2I = isI2I,
+                        hasCustomPrompt = promptOverride != null,
+                        enabled = enabled,
+                        onDraftChange = { next ->
+                            draft = next
+                            error = null
+                        },
+                        onResetPromptOverride = {
+                            draft = draft.withPromptOverride(activeMode, null)
+                            error = null
+                        }
+                    )
                     // Korean webtoon direction tags: camera angle, panel rhythm, and Toptoon lighting preset
                     Column(
                         modifier = Modifier
@@ -668,52 +683,6 @@ internal fun ShotImageEditorDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("仪态", color = HuangguoColors.TextMuted, fontSize = 11.sp)
-                            WardrobeDishevelment.entries.forEach { state ->
-                                ChipButton(state.shortBadge, draft.wardrobeState == state, enabled) {
-                                    draft = draft.copy(wardrobeState = state)
-                                    error = null
-                                }
-                            }
-                        }
-                        if (preview.shot.characterIds.size >= 2) {
-                            preview.shot.characterIds.take(3).forEachIndexed { cIdx, cid ->
-                                val charState = draft.characterWardrobeStates[cid]
-                                Row(
-                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("角${cIdx + 1}衣", color = HuangguoColors.TextMuted, fontSize = 11.sp)
-                                    ChipButton("跟随整镜", charState == null, enabled) {
-                                        val nextMap = draft.characterWardrobeStates.toMutableMap().apply { remove(cid) }
-                                        draft = draft.copy(characterWardrobeStates = nextMap)
-                                        error = null
-                                    }
-                                    WardrobeDishevelment.entries.forEach { st ->
-                                        ChipButton(st.shortBadge, charState == st, enabled) {
-                                            val nextMap = draft.characterWardrobeStates.toMutableMap().apply { put(cid, st) }
-                                            draft = draft.copy(characterWardrobeStates = nextMap)
-                                            error = null
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (draft.wardrobeState.suppressesBaseWardrobe ||
-                            draft.characterWardrobeStates.values.any { it.suppressesBaseWardrobe }
-                        ) {
-                            Text(
-                                text = "已启用褪衣防穿回锁：自动清空对应角色基础服饰、变体换装与连续性服饰锚点，防止跨格画回原衣物。",
-                                color = HuangguoColors.MangoGold,
-                                fontSize = 11.sp
-                            )
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
                             Text("防崩", color = HuangguoColors.TextMuted, fontSize = 11.sp)
                             ToptoonNegativePreset.entries.forEach { negPreset ->
                                 ChipButton(negPreset.shortBadge, draft.negativePreset == negPreset, enabled) {
@@ -945,7 +914,7 @@ internal fun ShotImageEditorDialog(
                         }
                         val presetNote = when {
                             promptOverride != null ->
-                                "当前为自定义提示词，机位/格高/光影预设仅在「自动」模式下自动拼接（可点下方恢复自动）。"
+                                "当前为自定义提示词，服装/机位/格高/光影预设仅在「自动」模式下自动拼接（可点下方恢复自动）。"
                             draft.lightingPreset != WebtoonLightingPreset.AUTO ->
                                 "已启用「${draft.lightingPreset.label}」：保存后将自动注入顶通系韩漫光影与防跑偏负向词。"
                             draft.cameraAngle != ShotCameraAngle.EYE_LEVEL || draft.panelRhythm != WebtoonPanelRhythm.STANDARD ->
@@ -1514,4 +1483,61 @@ internal fun ShotImageEditorDialog(
         confirmButton = { TextButton(onClick = onDismiss) { Text("放弃修改") } },
         dismissButton = { TextButton(onClick = { discard = false }) { Text("继续编辑") } }
     )
+}
+
+@Composable
+private fun ShotWardrobeDirectionCard(
+    draft: ShotImageSettings,
+    shotCharacterIds: List<String>,
+    isI2I: Boolean,
+    hasCustomPrompt: Boolean,
+    enabled: Boolean,
+    onDraftChange: (ShotImageSettings) -> Unit,
+    onResetPromptOverride: () -> Unit
+) {
+    val suppressesAny = draft.wardrobeState.suppressesBaseWardrobe ||
+        draft.characterWardrobeStates.values.any { it.suppressesBaseWardrobe }
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(HuangguoColors.InsetSurface).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = "服装 / 仪态 · 当前：${draft.wardrobeState.label}",
+            color = if (draft.wardrobeState == WardrobeDishevelment.NEAT) HuangguoColors.TextPrimary else HuangguoColors.MangoGold,
+            fontSize = 12.sp, fontWeight = FontWeight.SemiBold
+        )
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            WardrobeDishevelment.entries.forEach { state ->
+                ChipButton(state.label, draft.wardrobeState == state, enabled) { onDraftChange(draft.copy(wardrobeState = state)) }
+            }
+        }
+        if (shotCharacterIds.size >= 2) {
+            shotCharacterIds.take(3).forEachIndexed { cIdx, cid ->
+                val charState = draft.characterWardrobeStates[cid]
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("角${cIdx + 1}衣", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+                    ChipButton("跟随整镜", charState == null, enabled) {
+                        onDraftChange(draft.copy(characterWardrobeStates = draft.characterWardrobeStates - cid))
+                    }
+                    WardrobeDishevelment.entries.forEach { st ->
+                        ChipButton(st.shortBadge, charState == st, enabled) {
+                            onDraftChange(draft.copy(characterWardrobeStates = draft.characterWardrobeStates + (cid to st)))
+                        }
+                    }
+                }
+            }
+        }
+        if (suppressesAny) {
+            Text("已启用褪衣防穿回锁：自动清空对应角色基础服饰、变体换装与连续性服饰锚点，防止跨格画回原衣物。", color = HuangguoColors.MangoGold, fontSize = 11.sp)
+        }
+        if (isI2I && draft.wardrobeState != WardrobeDishevelment.NEAT) {
+            Text("图生图褪衣建议将上方「重绘幅度」调到 0.65 以上；0.45 微调档会优先保留原图衣物。", color = HuangguoColors.TextMuted, fontSize = 11.sp)
+        }
+        if (hasCustomPrompt) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("当前为自定义提示词，服装预设不会自动拼入。", color = HuangguoColors.WarningInk, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                ChipButton("恢复自动拼接", false, enabled, onResetPromptOverride)
+            }
+        }
+    }
 }

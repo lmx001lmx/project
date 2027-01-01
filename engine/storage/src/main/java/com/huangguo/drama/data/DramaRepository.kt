@@ -757,8 +757,15 @@ class DramaRepository(
         shotId: String,
         instruction: String,
         denoiseStrength: Float? = null,
-        maskLocalPath: String? = null
-    ): Result<StoryboardShot> = repairShotRegionCoreImpl(shotId = shotId, instruction = instruction, denoiseStrength = denoiseStrength, maskLocalPath = maskLocalPath)
+        maskLocalPath: String? = null,
+        wardrobeEdit: WardrobeDishevelment? = null
+    ): Result<StoryboardShot> = repairShotRegionCoreImpl(
+        shotId = shotId,
+        instruction = instruction,
+        denoiseStrength = denoiseStrength,
+        maskLocalPath = maskLocalPath,
+        wardrobeEdit = wardrobeEdit
+    )
 
     suspend fun generateShotKeyframeCandidates(
         shotId: String,

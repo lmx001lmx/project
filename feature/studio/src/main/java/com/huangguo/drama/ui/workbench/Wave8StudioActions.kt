@@ -79,7 +79,7 @@ data class StudioWave8Actions(
     val shotModels: ShotModelActions? = null,
     val onSetChapterImagePrompt: SetChapterImagePrompt? = null,
     val continuityV2: ContinuityV2UiActions? = null,
-    val onRepairShotRegion: (suspend (shotId: String, instruction: String, denoiseStrength: Float?, maskLocalPath: String?) -> Result<StoryboardShot>)? = null,
+    val onRepairShotRegion: (suspend (shotId: String, instruction: String, denoiseStrength: Float?, maskLocalPath: String?, wardrobeEdit: WardrobeDishevelment?) -> Result<StoryboardShot>)? = null,
     val onRestoreKeyframeVersion: (suspend (shotId: String, historyPath: String) -> Result<StoryboardShot>)? = null,
     val onGenerateShotCandidates: (suspend (shotId: String, count: Int) -> Result<Int>)? = null,
     val onRefineShotFace: (suspend (shotId: String) -> Result<StoryboardShot>)? = null,

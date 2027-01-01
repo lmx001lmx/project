@@ -732,10 +732,17 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
     shotId: String,
     instruction: String,
     denoiseStrength: Float? = null,
-    maskLocalPath: String? = null
+    maskLocalPath: String? = null,
+    wardrobeEdit: WardrobeDishevelment? = null
 ): Result<StoryboardShot> = withShotImageAction(shotId) {
-    val cleanInstruction = instruction.trim()
-    require(cleanInstruction.isNotEmpty()) { "局部修图指令不能为空" }
+    val baseInstruction = instruction.trim()
+    require(baseInstruction.isNotEmpty()) { "局部修图指令不能为空" }
+    val effectiveWardrobe = wardrobeEdit ?: WardrobeDishevelment.NEAT
+    val cleanInstruction = if (effectiveWardrobe.promptDirective.isNotBlank()) {
+        "$baseInstruction。服装调整要求：${effectiveWardrobe.promptDirective}（原提示词中“保持服装不变”仅适用于未被本次指定的部位，本次指定的服装变化优先执行）"
+    } else {
+        baseInstruction
+    }
     val svc = imageService ?: error("文生图服务未初始化")
     val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
     requireShotEditable(shot)
@@ -763,6 +770,21 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
     val effectiveDenoise = (denoiseStrength ?: prepared.preview.settings.denoiseStrength ?: 0.55f)
         .coerceIn(0.15f, 0.95f)
         .toDouble()
+    val baseRepairNegative = prepared.preview.settings.activeNegativeOverride(prepared.preview.mode)
+        ?: prepared.preview.automaticNegativePrompt
+    val repairNegativePrompt = if (effectiveWardrobe.suppressesBaseWardrobe) {
+        PromptCompiler.mergeNegativeTokens(
+            baseRepairNegative,
+            effectiveWardrobe.antiReclothingNegativeTokens
+        )
+    } else {
+        baseRepairNegative
+    }
+    val repairCloudSettings = if (wardrobeEdit != null && wardrobeEdit != WardrobeDishevelment.NEAT) {
+        prepared.preview.settings.copy(wardrobeState = wardrobeEdit)
+    } else {
+        prepared.preview.settings
+    }
     val generated = try {
         val maskRefUrl = localMask?.let { uploadFileForShotConfig(it, imgCfg, "蒙版上传失败，已取消局部修图") }
         val effectiveSeed = prepared.preview.settings.seed ?: prepared.seed
@@ -773,7 +795,7 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
             }
         }
         val runRepair: suspend (ImageModelConfig, String, String?) -> ImageGenerationResult = { cfg, origRef, maskRef ->
-            withShotCloudContext(prepared.project, shot, prepared.preview.settings, cfg, emptyList()) {
+            withShotCloudContext(prepared.project, shot, repairCloudSettings, cfg, emptyList()) {
                 svc.editPanelRegion(
                     config = cfg,
                     originalReferenceUrl = origRef,
@@ -782,7 +804,7 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
                     outputName = "kf_repair_${shot.id}_${System.currentTimeMillis()}",
                     aspectRatio = effectiveAspectRatio,
                     seed = effectiveSeed,
-                    negativePrompt = prepared.preview.negativePrompt,
+                    negativePrompt = repairNegativePrompt,
                     originalImageFile = localOriginal,
                     maskImageFile = localMask,
                     denoise = effectiveDenoise
