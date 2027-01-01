@@ -1087,7 +1087,7 @@ object ComfyUiWorkflowBuilder {
                         }
                         if (identityImages.isNotEmpty()) {
                             val isUndressedShot = request.wardrobeState.trim().uppercase() in setOf(
-                                "INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED"
+                                "INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED", "FULLY_UNDRESSED"
                             )
                             val isFaceIdPreset = config.ipAdapter.preset.contains("FACEID", ignoreCase = true)
                             val (rawStart, rawEnd) = orderedRange(config.ipAdapter.identityStartAt, config.ipAdapter.identityEndAt, 0f, 1f)
@@ -1147,7 +1147,7 @@ object ComfyUiWorkflowBuilder {
                     val regIpaLoader = sharedIpaLoaderLink
                     if (hasRegionalIpImgs && regMaskA != null && regMaskB != null && regIpaLoader != null) {
                         val isUndressedShot = request.wardrobeState.trim().uppercase() in setOf(
-                            "INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED"
+                            "INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED", "FULLY_UNDRESSED"
                         )
                         val isFaceIdPreset = config.ipAdapter.preset.contains("FACEID", ignoreCase = true)
                         val charW = config.regional.perCharacterIpWeight.finiteCoerceIn(0f, 2f, 0.72f).toDouble()

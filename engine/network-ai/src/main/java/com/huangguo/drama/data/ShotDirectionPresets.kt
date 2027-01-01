@@ -171,9 +171,9 @@ enum class TwoShotStaging(
 }
 
 /**
- * 角色衣着褪卸与神态微表情渐进状态机（7 阶），支持跨格防自动穿回强约束。
+ * 角色衣着褪卸与神态微表情渐进状态机（8 阶），支持跨格防自动穿回强约束。
  * 前 4 阶（0..3）保留原枚举名与顺序，兼容历史 settings.json 与默认节奏递进；
- * 后 3 阶（4..6）会自动清空角色基础服饰锚点、变体换装覆盖及连续性服饰状态，防止画回原衣物。
+ * 后 4 阶（4..7）会自动清空角色基础服饰锚点、变体换装覆盖及连续性服饰状态，防止画回原衣物。
  */
 @Serializable
 enum class WardrobeDishevelment(
@@ -218,11 +218,18 @@ enum class WardrobeDishevelment(
         antiReclothingNegativeTokens = "穿回外衣, 完整西装, 扣紧衬衫, 完整连衣裙, 完整礼服, 穿戴整齐"
     ),
     FULLY_UNDRESSED_DRAPED(
-        label = "全褪/被褥遮挡",
+        label = "被褥遮挡",
         shortBadge = "被褥遮挡",
-        promptDirective = "人物肩颈与锁骨轮廓裸露，以柔软被褥褶皱、水汽雾气或逆光剪影自然遮挡，发丝微湿散落肩头",
+        promptDirective = "人物褪去外衣与内搭，以柔软被褥褶皱、床单、水汽雾气或逆光剪影自然遮挡身体关键部位，肩颈与锁骨轮廓裸露，发丝微湿散落肩头",
         suppressesBaseWardrobe = true,
         antiReclothingNegativeTokens = "穿回衣服, 穿戴整齐, 完整西装, 衬衫, 连衣裙, 外套, 礼服, 完整着装"
+    ),
+    FULLY_UNDRESSED(
+        label = "全褪",
+        shortBadge = "全褪",
+        promptDirective = "人物全身衣物已完全褪去，不着外衣与内搭，肩颈、锁骨与身体轮廓自然裸露，肌肤质感细腻真实，柔和光影勾勒身形曲线",
+        suppressesBaseWardrobe = true,
+        antiReclothingNegativeTokens = "穿回衣服, 穿戴整齐, 完整西装, 衬衫, 连衣裙, 外套, 礼服, 完整着装, 完整内搭"
     );
 
     companion object {
@@ -271,7 +278,8 @@ object ShotDirectionAutoTagger {
     private val BACK_HUG_REGEX = Regex("背后|从后|环抱|搂住腰|耳畔|贴在背")
     private val FACE_TO_FACE_REGEX = Regex("鼻尖|咫尺|额头相抵|唇边|四目相对|呼吸交错")
 
-    private val FULLY_UNDRESSED_DRAPED_REGEX = Regex("全褪|褪尽|赤裸|不着寸缕|被褥遮挡|床单遮盖|只盖着被子|被单下|裹着被单|裹着床单")
+    private val FULLY_UNDRESSED_DRAPED_REGEX = Regex("被褥遮挡|床单遮盖|只盖着被子|被单下|裹着被单|裹着床单|被褥|床单|被单|棉被|盖被子|裹被子")
+    private val FULLY_UNDRESSED_REGEX = Regex("全褪|褪尽|赤裸|不着寸缕|一丝不挂")
     private val INNERWEAR_HALF_OFF_REGEX = Regex("内衣|半褪|褪去衬衫|褪去上衣|吊带滑落|贴身内搭|胸衣|衬裙|裸肩|赤膊")
     private val OUTERWEAR_REMOVED_REGEX = Regex("脱下外套|褪下外套|脱掉西装|扔掉外套|外套滑落|解开领带|解开皮带|摘下配饰|褪去配饰")
     private val HEAVY_TENSION_REGEX = Regex("凌乱|微湿|喘息|水光|汗湿|衣衫不整|失神")
@@ -371,6 +379,7 @@ object ShotDirectionAutoTagger {
 
         val wardrobeState = when {
             FULLY_UNDRESSED_DRAPED_REGEX.containsMatchIn(text) -> WardrobeDishevelment.FULLY_UNDRESSED_DRAPED
+            FULLY_UNDRESSED_REGEX.containsMatchIn(text) -> WardrobeDishevelment.FULLY_UNDRESSED
             INNERWEAR_HALF_OFF_REGEX.containsMatchIn(text) -> WardrobeDishevelment.INNERWEAR_HALF_OFF
             OUTERWEAR_REMOVED_REGEX.containsMatchIn(text) -> WardrobeDishevelment.OUTERWEAR_REMOVED
             HEAVY_TENSION_REGEX.containsMatchIn(text) -> WardrobeDishevelment.HEAVY_TENSION

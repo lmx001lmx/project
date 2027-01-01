@@ -76,7 +76,7 @@ data class ComicCharacterBibleEntry(
         val ws = wardrobeState.trim().uppercase()
         val head = headshotImagePath.trim()
         val lounge = loungewearPortraitPath.trim()
-        if (ws == "INNERWEAR_HALF_OFF" || ws == "FULLY_UNDRESSED_DRAPED") {
+        if (ws == "INNERWEAR_HALF_OFF" || ws == "FULLY_UNDRESSED_DRAPED" || ws == "FULLY_UNDRESSED") {
             if (head.isNotEmpty()) return listOf(head)
         }
         if ((ws == "OUTERWEAR_REMOVED" || isLoungewearContext) && lounge.isNotEmpty()) {

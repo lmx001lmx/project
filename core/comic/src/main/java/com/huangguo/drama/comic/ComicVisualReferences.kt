@@ -14,7 +14,8 @@ private val WARDROBE_PROGRESSION_RANK: Map<String, Int> = mapOf(
     "HEAVY_TENSION" to 3,
     "OUTERWEAR_REMOVED" to 4,
     "INNERWEAR_HALF_OFF" to 5,
-    "FULLY_UNDRESSED_DRAPED" to 6
+    "FULLY_UNDRESSED_DRAPED" to 6,
+    "FULLY_UNDRESSED" to 7
 )
 
 private fun panelBreaksPreviousByWardrobe(previous: ComicPanel, current: ComicPanel): Boolean {

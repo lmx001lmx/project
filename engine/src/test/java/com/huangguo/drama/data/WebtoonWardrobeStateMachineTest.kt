@@ -48,14 +48,14 @@ class WebtoonWardrobeStateMachineTest {
         val defaultFour = computeWardrobeProgressionStages(4)
         assertEquals(WardrobeDishevelment.TENSION_PROGRESSION, defaultFour)
 
-        val fullSeven = computeWardrobeProgressionStages(7, includeUndressing = true)
-        assertEquals(WardrobeDishevelment.entries.toList(), fullSeven)
-        assertEquals(WardrobeDishevelment.NEAT, fullSeven.first())
-        assertEquals(WardrobeDishevelment.FULLY_UNDRESSED_DRAPED, fullSeven.last())
+        val fullStages = computeWardrobeProgressionStages(WardrobeDishevelment.entries.size, includeUndressing = true)
+        assertEquals(WardrobeDishevelment.entries.toList(), fullStages)
+        assertEquals(WardrobeDishevelment.NEAT, fullStages.first())
+        assertEquals(WardrobeDishevelment.FULLY_UNDRESSED, fullStages.last())
 
         var cur = WardrobeDishevelment.NEAT
         repeat(10) { cur = cur.advanceOneStep() }
-        assertEquals(WardrobeDishevelment.FULLY_UNDRESSED_DRAPED, cur)
+        assertEquals(WardrobeDishevelment.FULLY_UNDRESSED, cur)
     }
 
     @Test

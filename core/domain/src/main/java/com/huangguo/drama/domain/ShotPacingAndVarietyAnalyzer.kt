@@ -76,7 +76,8 @@ object ShotPacingAndVarietyAnalyzer {
         "HEAVY_TENSION" to 3,
         "OUTERWEAR_REMOVED" to 4,
         "INNERWEAR_HALF_OFF" to 5,
-        "FULLY_UNDRESSED_DRAPED" to 6
+        "FULLY_UNDRESSED_DRAPED" to 6,
+        "FULLY_UNDRESSED" to 7
     )
     private val RECLOTH_CUE_REGEX = Regex(
         """穿回|穿上|换回|换好衣|穿戴整齐|重新穿|套上|披上|重新系好|系好领带|拉好拉链|拉上拉链|整理好|整理衣|扣好"""

@@ -973,6 +973,7 @@ fun ShotImageSettings.extractComfyStructuredTags(shotCharacterCount: Int = 1): P
             WardrobeDishevelment.OUTERWEAR_REMOVED -> addPos("(jacket removed:1.2), unbuttoned collar, inner shirt only, loosened tie")
             WardrobeDishevelment.INNERWEAR_HALF_OFF -> addPos("(partially undressed:1.2), off shoulder, strap slip, bare shoulders, collarbone")
             WardrobeDishevelment.FULLY_UNDRESSED_DRAPED -> addPos("(undressed:1.25), (covered by blanket:1.25), bedsheet drape, bare shoulders, steam")
+            WardrobeDishevelment.FULLY_UNDRESSED -> addPos("(undressed:1.25), bare shoulders, collarbone, bare skin, soft rim lighting")
         }
     }
     if (characterWardrobeStates.isNotEmpty()) {

@@ -105,7 +105,7 @@ internal suspend fun ImageGenerationService.generateViaComfyUi(
         }
     }
     val faceOnlyCropForUndress = panelCtx?.wardrobeState?.trim()?.uppercase().let { ws ->
-        ws == "INNERWEAR_HALF_OFF" || ws == "FULLY_UNDRESSED_DRAPED"
+        ws == "INNERWEAR_HALF_OFF" || ws == "FULLY_UNDRESSED_DRAPED" || ws == "FULLY_UNDRESSED"
     }
     val uploadedCache = mutableMapOf<String, String>()
     val tempCrops = mutableListOf<File>()

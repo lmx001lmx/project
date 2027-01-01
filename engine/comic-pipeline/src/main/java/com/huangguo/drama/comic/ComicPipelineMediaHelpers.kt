@@ -654,6 +654,7 @@ internal object ComicPipelineMediaHelpers {
                             "OUTERWEAR_REMOVED" -> add("jacket removed, inner shirt only")
                             "INNERWEAR_HALF_OFF" -> add("partially undressed, strap slip, bare shoulders")
                             "FULLY_UNDRESSED_DRAPED" -> add("undressed, covered by blanket, bare shoulders")
+                            "FULLY_UNDRESSED" -> add("undressed, bare shoulders, natural skin texture")
                         }
                     }
                     if (!com.huangguo.drama.data.remote.PromptCompiler.hasExplicitExpressionCue(panel.visualPrompt)) dirSnap?.microExpression?.takeIf { it.isNotBlank() && it != "NONE" }?.let { me ->
@@ -669,7 +670,7 @@ internal object ComicPipelineMediaHelpers {
                 val structuredNeg = buildList {
                     val isDetailInsertNeg = dirSnap?.shotAngle?.equals("DETAIL_INSERT", ignoreCase = true) == true ||
                         (dirSnap?.detailInsertFocus?.isNotBlank() == true && dirSnap.detailInsertFocus != "NONE")
-                    if (!isDetailInsertNeg && dirSnap?.wardrobeState in setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")) {
+                    if (!isDetailInsertNeg && dirSnap?.wardrobeState in setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED", "FULLY_UNDRESSED")) {
                         add("fully clothed")
                         add("suit jacket")
                         add("buttoned shirt")

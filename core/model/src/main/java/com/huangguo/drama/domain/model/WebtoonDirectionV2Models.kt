@@ -685,8 +685,8 @@ data class ComicDirectorSnapshot(
         }
         if (states.isEmpty() || states.any { it !in ToptoonScriptRules.WARDROBE_SUPPRESSES_BASE }) return ""
         return when {
-            states.all { it == "FULLY_UNDRESSED_DRAPED" } -> "fully clothed, outer jacket, buttoned shirt, formal suit"
-            states.all { it == "INNERWEAR_HALF_OFF" || it == "FULLY_UNDRESSED_DRAPED" } -> "full suit, buttoned dress shirt, heavy coat"
+            states.all { it == "FULLY_UNDRESSED_DRAPED" || it == "FULLY_UNDRESSED" } -> "fully clothed, outer jacket, buttoned shirt, formal suit"
+            states.all { it == "INNERWEAR_HALF_OFF" || it == "FULLY_UNDRESSED_DRAPED" || it == "FULLY_UNDRESSED" } -> "full suit, buttoned dress shirt, heavy coat"
             else -> "outer jacket, blazer, overcoat"
         }
     }
@@ -698,6 +698,7 @@ data class ComicDirectorSnapshot(
         "OUTERWEAR_REMOVED" -> "outer jacket removed (replace base outer coat), light inner shirt or loungewear only"
         "INNERWEAR_HALF_OFF" -> "outerwear removed and strap or collar slipped off shoulder, tasteful drape and rim lighting"
         "FULLY_UNDRESSED_DRAPED" -> "outer clothing removed, tastefully draped in bedsheets or soft silhouette shadow lighting"
+        "FULLY_UNDRESSED" -> "outer clothing and inner layers removed, bare shoulders and collarbone, soft warm rim lighting, natural skin texture"
         else -> ""
     }
 }
@@ -706,7 +707,8 @@ object ToptoonScriptRules {
     val WARDROBE_SUPPRESSES_BASE: Set<String> = setOf(
         "OUTERWEAR_REMOVED",
         "INNERWEAR_HALF_OFF",
-        "FULLY_UNDRESSED_DRAPED"
+        "FULLY_UNDRESSED_DRAPED",
+        "FULLY_UNDRESSED"
     )
     val COMMERCIAL_LONG_CHAPTER_RANGE: IntRange = 55..80
     const val COMMERCIAL_CHUNK_MAX_PANELS: Int = 24
@@ -760,8 +762,8 @@ object ToptoonScriptRules {
                       "dominant_character": "主导角色名（可选，双人构图主次锚点）",
                       "spatial_anchor": "AUTO|DOMINANT_TOP_RECEPTIVE_BOTTOM|DOMINANT_LEFT_RECEPTIVE_RIGHT|DOMINANT_RIGHT_RECEPTIVE_LEFT|DOMINANT_BACK_RECEPTIVE_FRONT（可选，空间方位锁定）",
                       "height_contrast": "AUTO|TALL_DOMINANT_PETITE_RECEPTIVE|MODERATE_CONTRAST|EQUAL_EYE_LEVEL（可选，体型/身高差对比）",
-                      "wardrobe_state": "NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION|OUTERWEAR_REMOVED|INNERWEAR_HALF_OFF|FULLY_UNDRESSED_DRAPED（可选，7 阶着装凌乱度）",
-                      "character_wardrobe_states": {"角色名": "上述 7 阶枚举值（可选，双人着装不对称时使用）"},
+                      "wardrobe_state": "NEAT|SLIGHTLY_LOOSE|DISHEVELED_FLUSHED|HEAVY_TENSION|OUTERWEAR_REMOVED|INNERWEAR_HALF_OFF|FULLY_UNDRESSED_DRAPED|FULLY_UNDRESSED（可选，8 阶着装凌乱度；FULLY_UNDRESSED 为纯全褪，FULLY_UNDRESSED_DRAPED 为被褥遮挡）",
+                      "character_wardrobe_states": {"角色名": "上述 8 阶枚举值（可选，双人着装不对称时使用）"},
                       "micro_expression": "NONE|RESTRAINED_BLUSH|WATERY_UNFOCUSED|BITING_LIP_TENSE|SWEAT_FLUSHED_BREATH|AFTERGLOW_SOFT（可选，微表情锚点）",
                       "detail_insert_focus": "NONE|HANDS_WRIST_GRIP|NECK_COLLARBONE|WAIST_FABRIC_DRAPE|SHOES_FLOOR_PROPS（可选，局部感官特写）",
                       "triad_layering": "NONE|FOREGROUND_INTIMATE_BG_OBLIVIOUS|DOORWAY_EAVESDROP|UNDER_TABLE_COVERT（可选，三人修罗场纵深层次）",

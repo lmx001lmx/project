@@ -165,7 +165,7 @@ object SceneStateTracker {
     }
 
     private fun mapDirectorWardrobeToDishevelment(raw: String): String? = when (raw.trim().uppercase(Locale.ROOT)) {
-        "FULLY_UNDRESSED_DRAPED", "UNDRESSED" -> CharacterSceneState.DISHEVELMENT_UNDRESSED
+        "FULLY_UNDRESSED", "FULLY_UNDRESSED_DRAPED", "UNDRESSED" -> CharacterSceneState.DISHEVELMENT_UNDRESSED
         "INNERWEAR_HALF_OFF", "HALF_OFF" -> CharacterSceneState.DISHEVELMENT_HALF_OFF
         "DISHEVELED", "MESSY" -> CharacterSceneState.DISHEVELMENT_MESSY
         "NEAT", "FULLY_CLOTHED" -> CharacterSceneState.DISHEVELMENT_NEAT

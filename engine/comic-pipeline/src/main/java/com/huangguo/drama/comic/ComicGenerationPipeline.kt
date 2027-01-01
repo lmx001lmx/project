@@ -1600,7 +1600,7 @@ class ComicGenerationPipeline(
                                 bindings.map { b ->
                                     val needsHeadByState = b.subject.trim() in headOnlyChars ||
                                         trackedPending.director?.effectiveWardrobeStateFor(b.subject) in
-                                        setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")
+                                        setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED", "FULLY_UNDRESSED")
                                     val needsCrop = b.kind == ComicReferenceKind.CHARACTER &&
                                         (original.recheckResult?.recommendedRepairAction == ComicRepairAction.REDRAW_HEAD_ONLY_REF || needsHeadByState) &&
                                         !isRemoteHttpUrl(b.path)
@@ -1668,7 +1668,7 @@ class ComicGenerationPipeline(
                                     fallbackBindings.map { b ->
                                         val needsHeadByState = b.subject.trim() in headOnlyChars ||
                                             trackedPending.director?.effectiveWardrobeStateFor(b.subject) in
-                                            setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED")
+                                            setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED", "FULLY_UNDRESSED")
                                         val needsCrop = b.kind == ComicReferenceKind.CHARACTER &&
                                             (original.recheckResult?.recommendedRepairAction == ComicRepairAction.REDRAW_HEAD_ONLY_REF || needsHeadByState) &&
                                             !isRemoteHttpUrl(b.path)
@@ -1815,7 +1815,7 @@ class ComicGenerationPipeline(
                 .filter { allowedStateNames == null || it.characterName.trim().lowercase(Locale.ROOT) in allowedStateNames }
                 .map { state ->
                     val wardrobe = panel.director?.effectiveWardrobeStateFor(state.characterName)
-                    state.toCompactPromptPhrase(includeWardrobe = wardrobe !in setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED"))
+                    state.toCompactPromptPhrase(includeWardrobe = wardrobe !in setOf("INNERWEAR_HALF_OFF", "FULLY_UNDRESSED_DRAPED", "FULLY_UNDRESSED"))
                 }
                 .filter { it.isNotBlank() }
                 .joinToString("；")

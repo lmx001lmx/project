@@ -632,7 +632,7 @@ internal fun BatchSceneDirectorDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("自动套用仪态阶梯递进", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         Text(
-                            if (includeUndressing) "7 阶：整洁 → 领口微散 → … → 褪去外套 → 半褪内搭 → 被褥遮挡"
+                            if (includeUndressing) "8 阶：整洁 → 领口微散 → … → 褪去外套 → 半褪内搭 → 被褥遮挡 / 全褪"
                             else "4 阶：整理完好 → 领口松散 → 微乱泛红 → 汗湿凌乱",
                             fontSize = 11.sp,
                             color = HuangguoColors.TextMuted
@@ -647,7 +647,7 @@ internal fun BatchSceneDirectorDialog(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("启用褪衣防穿回递进（后 3 阶）", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = HuangguoColors.MangoGold)
+                            Text("启用褪衣防穿回递进（后 4 阶）", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = HuangguoColors.MangoGold)
                             Text("到达褪衣阶后自动清空基础服饰锚点，防跨格画回原衣物", fontSize = 10.5.sp, color = HuangguoColors.TextMuted)
                         }
                         Switch(checked = includeUndressing, onCheckedChange = { includeUndressing = it })
