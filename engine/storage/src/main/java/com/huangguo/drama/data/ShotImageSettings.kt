@@ -994,7 +994,8 @@ fun ShotImageSettings.extractComfyStructuredTags(shotCharacterCount: Int = 1): P
     if (wardrobeState == WardrobeDishevelment.FULLY_UNDRESSED ||
         characterWardrobeStates.values.any { it == WardrobeDishevelment.FULLY_UNDRESSED }
     ) {
-        addNeg("barbie anatomy, soft light censoring, light rays censoring, mosaic censoring, censored, convenient censoring")
+        // 男性下身改为柔白圣光遮挡，不能再在负向压 soft light censoring / light rays censoring；马赛克与玩偶平滑依然压制。
+        addNeg("barbie anatomy, mosaic censoring, censored, convenient censoring")
     }
     when (compositeLayout) {
         WebtoonCompositeLayout.INSET_BOTTOM_RIGHT -> addPos("inset panel, picture-in-picture, white border inset closeup")

@@ -687,7 +687,7 @@ object PromptCompiler {
             val gutterHint = buildGutterTransitionMoodHint(gutterTransition)
             if (gutterHint.isNotEmpty()) add(gutterHint)
             if (!hasPerCharWardrobe && !isTightDetailOrEcu && wardrobeState.promptDirective.isNotBlank()) {
-                add(wardrobeState.promptDirective)
+                add(fullUndressWardrobeDirective(wardrobeState, primaryCharacters))
             }
         }
         if (directionNotes.isNotEmpty()) {
@@ -1132,7 +1132,7 @@ object PromptCompiler {
             val gutterHint = buildGutterTransitionMoodHint(gutterTransition)
             if (gutterHint.isNotEmpty()) add(gutterHint)
             if (!hasPerCharWardrobe && !isTightDetailOrEcu && wardrobeState.promptDirective.isNotBlank()) {
-                add(wardrobeState.promptDirective)
+                add(fullUndressWardrobeDirective(wardrobeState, primaryCharacters))
             }
         }
         if (directionDirectives.isNotEmpty()) {
@@ -1231,6 +1231,9 @@ object PromptCompiler {
         }
         if (forceClearVariantWardrobe) {
             append("，服饰状态锁：${effectiveWardrobe.shortBadge}（已清空基础服饰锚点，仅按当前可见着装/皮肤状态绘制，严禁画回原衣物）")
+            if (effectiveWardrobe == WardrobeDishevelment.FULLY_UNDRESSED) {
+                append("，${fullUndressWardrobePhrase(char)}")
+            }
         } else if (resolvedVariant != null && resolvedVariant.wardrobeOverride.isNotBlank()) {
             append("，当前覆盖服饰：")
             append(resolvedVariant.wardrobeOverride.trim())
@@ -1260,7 +1263,13 @@ object PromptCompiler {
                 append("，个人仪态：衣着穿戴整洁完好无散乱")
             } else if (perCharacterWardrobe.promptDirective.isNotBlank()) {
                 append("，个人仪态：")
-                append(perCharacterWardrobe.promptDirective)
+                append(
+                    if (perCharacterWardrobe == WardrobeDishevelment.FULLY_UNDRESSED) {
+                        fullUndressWardrobePhrase(char)
+                    } else {
+                        perCharacterWardrobe.promptDirective
+                    }
+                )
             }
         }
     }
@@ -1321,5 +1330,15 @@ object PromptCompiler {
             "主客位属性隔离：主体A「$domName」与主体B「$recName」分属独立画面区域；"
         }
         return "【多角色同框身份锁定】本镜头共${characters.size}名角色同框，${spatialClause}严格隔离各自发色、发型、瞳色、服饰与体型比例，禁止串脸、发色互换、服饰串色或肢体融合。"
+    }
+
+    private fun fullUndressWardrobePhrase(char: CharacterAsset): String =
+        ComfyDanbooruTagCompiler.fullUndressCharacterPhrase("${char.roleTag} ${char.name} ${char.appearancePrompt}")
+
+    private fun fullUndressWardrobeDirective(wardrobe: WardrobeDishevelment, chars: List<CharacterAsset>): String {
+        if (wardrobe != WardrobeDishevelment.FULLY_UNDRESSED || chars.isEmpty()) return wardrobe.promptDirective
+        val base = "人物全身衣物已完全褪去，完全赤裸不着寸缕，肩颈与锁骨自然裸露，肌肤质感细腻真实，柔和光影勾勒身形曲线"
+        return chars.joinToString("；") { "${it.name}：${fullUndressWardrobePhrase(it)}" }
+            .let { "$base。$it" }
     }
 }

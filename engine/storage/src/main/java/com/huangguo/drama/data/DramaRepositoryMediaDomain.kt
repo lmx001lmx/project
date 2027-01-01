@@ -261,11 +261,16 @@ suspend fun DramaRepository.generateShotKeyframeImpl(
                 )
             }
             if (cfg.providerType == ImageProviderType.COMFYUI) {
-                val (structuredPos, structuredNeg) = preview.settings.extractComfyStructuredTags(
+                val (baseStructuredPos, baseStructuredNeg) = preview.settings.extractComfyStructuredTags(
                     shotCharacterCount = shot.characterIds.size.coerceAtLeast(1)
                 )
                 val allProjectChars = withContext(Dispatchers.IO) { dao.getCharacters(project.id).map { it.toDomain() } }
                 val shotChars = shot.characterIds.mapNotNull { cid -> allProjectChars.firstOrNull { it.id == cid } }
+                val (extraAnatomyPos, extraAnatomyNeg) = fullUndressStructuredTags(
+                    preview.settings, shotChars, preview.settings.wardrobeState
+                )
+                val structuredPos = baseStructuredPos + extraAnatomyPos
+                val structuredNeg = baseStructuredNeg + extraAnatomyNeg
                 val isDual = shotChars.size >= 2
                 val regMode = if (isDual) {
                     if (preview.settings.spatialAnchor == TwoShotSpatialAnchor.DOMINANT_TOP_RECEPTIVE_BOTTOM ||
@@ -290,10 +295,20 @@ suspend fun DramaRepository.generateShotKeyframeImpl(
                         characterNames = shotChars.map { it.name },
                         filenamePrefix = "huangguo_shot",
                         regionalSubjectAPrompt = if (isDual && charA != null) {
-                            listOf(charA.appearancePrompt.ifBlank { charA.name }, wsA.name.takeIf { it != "NEAT" }.orEmpty()).filter { it.isNotBlank() }.joinToString(", ")
+                            listOf(
+                                charA.appearancePrompt.ifBlank { charA.name },
+                                wsA.name.takeIf { it != "NEAT" }.orEmpty(),
+                                wsA.name.takeIf { it == WardrobeDishevelment.FULLY_UNDRESSED.name }
+                                    ?.let { com.huangguo.drama.data.remote.ComfyDanbooruTagCompiler.fullUndressRegionalTags(characterCueText(charA)) }.orEmpty()
+                            ).filter { it.isNotBlank() }.joinToString(", ")
                         } else "",
                         regionalSubjectBPrompt = if (isDual && charB != null) {
-                            listOf(charB.appearancePrompt.ifBlank { charB.name }, wsB.name.takeIf { it != "NEAT" }.orEmpty()).filter { it.isNotBlank() }.joinToString(", ")
+                            listOf(
+                                charB.appearancePrompt.ifBlank { charB.name },
+                                wsB.name.takeIf { it != "NEAT" }.orEmpty(),
+                                wsB.name.takeIf { it == WardrobeDishevelment.FULLY_UNDRESSED.name }
+                                    ?.let { com.huangguo.drama.data.remote.ComfyDanbooruTagCompiler.fullUndressRegionalTags(characterCueText(charB)) }.orEmpty()
+                            ).filter { it.isNotBlank() }.joinToString(", ")
                         } else "",
                         regionalModeOverride = regMode,
                         regionalCharacterAImagePath = if (isDual) charA?.referenceImageUrl?.trim()?.takeIf(String::isNotEmpty) else null,
@@ -738,13 +753,23 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
     val baseInstruction = instruction.trim()
     require(baseInstruction.isNotEmpty()) { "局部修图指令不能为空" }
     val effectiveWardrobe = wardrobeEdit ?: WardrobeDishevelment.NEAT
-    val cleanInstruction = if (effectiveWardrobe.promptDirective.isNotBlank()) {
+    val cleanInstructionBase = if (effectiveWardrobe.promptDirective.isNotBlank()) {
         "$baseInstruction。服装调整要求：${effectiveWardrobe.promptDirective}（原提示词中“保持服装不变”仅适用于未被本次指定的部位，本次指定的服装变化优先执行）"
     } else {
         baseInstruction
     }
     val svc = imageService ?: error("文生图服务未初始化")
     val shot = dao.getShot(shotId)?.toDomain() ?: error("未找到分镜")
+    val repairShotCharsEarly = withContext(Dispatchers.IO) { dao.getCharacters(shot.projectId).map { it.toDomain() } }
+        .filter { it.id in shot.characterIds }
+    val cleanInstruction = if (effectiveWardrobe == WardrobeDishevelment.FULLY_UNDRESSED && repairShotCharsEarly.isNotEmpty()) {
+        val genderClauses = repairShotCharsEarly.joinToString("；") { ch ->
+            "${ch.name}：" + com.huangguo.drama.data.remote.ComfyDanbooruTagCompiler.fullUndressCharacterPhrase(characterCueText(ch))
+        }
+        "$cleanInstructionBase（本次按角色分别执行：$genderClauses）"
+    } else {
+        cleanInstructionBase
+    }
     requireShotEditable(shot)
     val localOriginal = resolveExistingLocalFile(shot.keyframeLocalPath)
         ?: error("本镜尚无本地成图，请先生成或导入图片后再局部修图")
@@ -811,24 +836,18 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
                 )
             }
             if (cfg.providerType == ImageProviderType.COMFYUI) {
-                val (basePosTags, structuredNeg) = repairCloudSettings.extractComfyStructuredTags(
+                val (basePosTags, baseNegTags) = repairCloudSettings.extractComfyStructuredTags(
                     shotCharacterCount = shot.characterIds.size.coerceAtLeast(1)
                 )
-                val anatomyTags = if (repairCloudSettings.wardrobeState == WardrobeDishevelment.FULLY_UNDRESSED) {
-                    val chars = withContext(Dispatchers.IO) { dao.getCharacters(prepared.project.id).map { it.toDomain() } }
-                        .filter { it.id in shot.characterIds }
-                    com.huangguo.drama.data.remote.ComfyDanbooruTagCompiler.fullUndressAnatomyTags(
-                        chars.joinToString(" ") { "${it.roleTag} ${it.name} ${it.appearancePrompt}" }
-                    )
-                } else {
-                    emptyList()
-                }
+                val (anatomyTags, anatomyNegs) = fullUndressStructuredTags(
+                    repairCloudSettings, repairShotCharsEarly, repairCloudSettings.wardrobeState
+                )
                 withContext(
                     ComfyUiPanelContext(
                         panelIndex = (shot.shotIndex - 1).coerceAtLeast(0),
                         filenamePrefix = "huangguo_shot",
                         structuredDirectorTags = (basePosTags + anatomyTags).distinct(),
-                        structuredDirectorNegatives = structuredNeg,
+                        structuredDirectorNegatives = (baseNegTags + anatomyNegs).distinct(),
                         wardrobeState = repairCloudSettings.wardrobeState.name
                     )
                 ) { repairCall() }
@@ -1123,4 +1142,32 @@ internal suspend fun DramaRepository.generateShotKeyframeCandidatesImpl(
     }
     writeShotImageSettings(committedShot, curSettings.copy(keyframeHistory = updatedHistory))
     producedPaths.size
+}
+
+private fun characterCueText(ch: com.huangguo.drama.domain.model.CharacterAsset): String =
+    "${ch.roleTag} ${ch.name} ${ch.appearancePrompt}"
+
+/**
+ * 计算全褪镜头需要额外注入的英文 ComfyUI 正/负标签：
+ * 女性维持原解剖标签，男性下身改为白光圣光标签；只对处于全褪状态的角色统计性别线索。
+ */
+internal fun fullUndressStructuredTags(
+    settings: ShotImageSettings,
+    shotChars: List<com.huangguo.drama.domain.model.CharacterAsset>,
+    globalWardrobe: WardrobeDishevelment
+): Pair<List<String>, List<String>> {
+    val undressedChars = shotChars.filter { ch ->
+        val st = settings.characterWardrobeStates[ch.id]
+            ?: settings.characterWardrobeStates[ch.name]
+            ?: globalWardrobe
+        st == WardrobeDishevelment.FULLY_UNDRESSED
+    }
+    if (globalWardrobe != WardrobeDishevelment.FULLY_UNDRESSED && undressedChars.isEmpty()) {
+        return emptyList<String>() to emptyList()
+    }
+    val compiler = com.huangguo.drama.data.remote.ComfyDanbooruTagCompiler
+    val genderSource = undressedChars.joinToString(" ") { characterCueText(it) }
+    val pos = compiler.fullUndressAnatomyTags(genderSource)
+    val neg = if (undressedChars.isNotEmpty()) compiler.fullUndressAnatomyNegatives(genderSource) else emptyList()
+    return pos to neg
 }

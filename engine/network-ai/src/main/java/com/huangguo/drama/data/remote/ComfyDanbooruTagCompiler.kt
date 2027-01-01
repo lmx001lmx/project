@@ -1,5 +1,7 @@
 package com.huangguo.drama.data.remote
 
+import com.huangguo.drama.data.WardrobeDishevelment
+
 /**
  * 面向 ComfyUI（Illustrious / NoobAI / Pony / SDXL 韩漫微调底模）的
  * 英文 Danbooru Tag 编译器与正负冲突清洗器（纯 Kotlin）。
@@ -57,21 +59,75 @@ object ComfyDanbooruTagCompiler {
         RegexOption.IGNORE_CASE
     )
     private val FEMALE_ANATOMY_CUE_REGEX = Regex(
-        """女|她|少女|御姐|夫人|小姐|妻子|\b1girl\b|\b2girls\b|\bgirl\b|\bwoman\b|\bfemale\b|乳房|阴部|阴唇|\bpussy\b""",
+        """女|她|少女|御姐|千金|夫人|小姐|妻子|\b1girl\b|\b2girls\b|\bgirl\b|\bwoman\b|\bfemale\b|乳房|阴部|阴唇|\bpussy\b""",
         RegexOption.IGNORE_CASE
     )
+    private val FEMALE_FULL_UNDRESS_TAGS = listOf("nipples", "areola", "pussy", "uncensored")
+    private val MALE_LOWER_LIGHT_CENSOR_TAGS = listOf("(light censoring:1.2)", "soft light censoring", "light rays censoring")
 
     /**
-     * 全裸（nude）状态下的解剖细节 Tag：按角色性别线索区分下发，避免单人图混入异性器官 Tag。
+     * 剥离 `promptDirective` 里同时提到男女的固定模板半句，防止单人镜的性别线索被模板本身污染。
+     */
+    /**
+     * 只剥离 `promptDirective` 里“女性角色X，男性角色Y”连写模板段（避免单人镜被模板本身污染性别线索）；
+     * 单独为某个角色拼入的“男性角色…/女性角色…”半句会保留。
+     */
+    private val FULL_UNDRESS_COMBINED_TEMPLATE_REGEX = Regex(
+        Regex.escape("女性角色${WardrobeDishevelment.FULL_UNDRESS_FEMALE_PHRASE}，男性角色${WardrobeDishevelment.FULL_UNDRESS_MALE_PHRASE}")
+    )
+
+    private fun stripFullUndressTemplate(text: String): String =
+        FULL_UNDRESS_COMBINED_TEMPLATE_REGEX.replace(text, " ")
+
+    internal fun hasFemaleAnatomyCue(source: String): Boolean =
+        FEMALE_ANATOMY_CUE_REGEX.containsMatchIn(stripFullUndressTemplate(source))
+
+    internal fun hasMaleAnatomyCue(source: String): Boolean =
+        MALE_ANATOMY_CUE_REGEX.containsMatchIn(stripFullUndressTemplate(source))
+
+    /**
+     * 全裸（nude）状态下的正向解剖/遮挡 Tag：
+     * - 女性保持原有乳头乳晕与阴部清晰结构 Tag，不改；
+     * - 男性下身改为柔白圣光（light censoring）遮挡，不再输出阴茎/睾丸标签；
+     * - 男女同框时同时给出女性标签与圣光标签（男性局部遮挡由分域区域提示词加强）。
      */
     fun fullUndressAnatomyTags(source: String): List<String> {
-        val hasFemale = FEMALE_ANATOMY_CUE_REGEX.containsMatchIn(source)
-        val hasMale = MALE_ANATOMY_CUE_REGEX.containsMatchIn(source)
+        val hasFemale = hasFemaleAnatomyCue(source)
+        val hasMale = hasMaleAnatomyCue(source)
         return when {
-            hasFemale && hasMale -> listOf("nipples", "areola", "pussy", "penis", "testicles", "uncensored")
-            hasFemale -> listOf("nipples", "areola", "pussy", "uncensored")
-            hasMale -> listOf("penis", "testicles", "uncensored")
-            else -> listOf("nipples", "uncensored")
+            hasFemale && hasMale -> FEMALE_FULL_UNDRESS_TAGS + MALE_LOWER_LIGHT_CENSOR_TAGS
+            hasMale -> MALE_LOWER_LIGHT_CENSOR_TAGS
+            hasFemale -> FEMALE_FULL_UNDRESS_TAGS
+            else -> listOf("nipples", "areola", "uncensored")
+        }
+    }
+
+    /**
+     * 全褪男性下身用于负向压制器官本体显露的标签（penis/testicles 只作用于男性器官，不会压掉女性的 pussy）。
+     */
+    fun fullUndressAnatomyNegatives(source: String): List<String> {
+        return if (hasMaleAnatomyCue(source)) listOf("penis", "testicles") else emptyList()
+    }
+
+    /** 按角色性别返回专属提示半句，避免单人镜混入另一性别的身体要求。 */
+    fun fullUndressCharacterPhrase(charText: String): String {
+        val hasFemale = hasFemaleAnatomyCue(charText)
+        val hasMale = hasMaleAnatomyCue(charText)
+        return if (hasMale && !hasFemale) {
+            "男性角色${WardrobeDishevelment.FULL_UNDRESS_MALE_PHRASE}"
+        } else {
+            "女性角色${WardrobeDishevelment.FULL_UNDRESS_FEMALE_PHRASE}"
+        }
+    }
+
+    /** 分域区域提示词使用的纯英文 Danbooru Tag（按角色性别给出解剖或白光圣光）。 */
+    fun fullUndressRegionalTags(charText: String): String {
+        val hasFemale = hasFemaleAnatomyCue(charText)
+        val hasMale = hasMaleAnatomyCue(charText)
+        return if (hasMale && !hasFemale) {
+            "nude, light censoring, soft light censoring, light rays censoring"
+        } else {
+            (listOf("nude") + FEMALE_FULL_UNDRESS_TAGS).joinToString(", ")
         }
     }
 
@@ -139,7 +195,7 @@ object ComfyDanbooruTagCompiler {
         Regex("外套.*已褪去|褪去外套") to "(jacket removed:1.2), unbuttoned collar, inner shirt only, loosened tie",
         Regex("内衣/半褪|仅保留贴身内搭|半褪内搭") to "(partially undressed:1.2), strap slip, off shoulder, collarbone, bare shoulders",
         Regex("已褪去衣物|被褥遮挡|被褥、床单褶皱") to "(undressed:1.25), (covered by blanket:1.25), bedsheet drape, bare shoulders, steam, soft backlight silhouette",
-        Regex("衣物已完全褪去|完全赤裸|全褪|乳头") to "(nude:1.3), undressed, completely naked, bare skin, natural anatomy",
+        Regex("衣物已完全褪去|完全赤裸|全褪") to "(nude:1.3), undressed, completely naked, bare skin, natural anatomy",
         Regex("衣领微微敞开|领口微散") to "open collar, slightly disheveled clothes, messy loose hair",
         Regex("衣衫褶皱微乱|衣衫微乱") to "disheveled clothes, wrinkled shirt, loose collar, messy hair",
         Regex("发丝凌乱微湿|水光喘息") to "messy damp hair, parted lips, heavy breathing, taut fabric folds",
@@ -418,12 +474,14 @@ object ComfyDanbooruTagCompiler {
         val hasAsymmetricContrast = posCoresBeforeScrub.contains("clothed and undressed contrast")
         val hasFullOrHalfUndress = !hasAsymmetricContrast && posCoresBeforeScrub.any { it in UNDRESSED_POS_MARKERS }
         val hasOuterwearRemoved = !hasAsymmetricContrast && posCoresBeforeScrub.any { it in OUTERWEAR_REMOVED_MARKERS }
+        var maleFullUndressPresent = false
         if (hasFullOrHalfUndress) {
             matchedPosTags.removeAll { normalizeTagCore(it) in FULL_CLOTHING_CONFLICTS }
             if ("nude" in posCoresBeforeScrub || "completely naked" in posCoresBeforeScrub) {
                 val genderCueSource = listOf(cleanPositive, characterNames.joinToString(" "), matchedPosTags.joinToString(" "))
                     .joinToString(" ")
                 fullUndressAnatomyTags(genderCueSource).forEach(matchedPosTags::add)
+                maleFullUndressPresent = fullUndressAnatomyNegatives(genderCueSource).isNotEmpty()
             }
         } else if (hasOuterwearRemoved) {
             matchedPosTags.removeAll { normalizeTagCore(it) in OUTERWEAR_CONFLICTS }
@@ -453,6 +511,10 @@ object ComfyDanbooruTagCompiler {
             extractResidualEnglishTags(raw).forEach(matchedNegTags::add)
         }
         extractResidualEnglishTags(cleanNegative).forEach(matchedNegTags::add)
+        if (maleFullUndressPresent) {
+            matchedNegTags.add("penis")
+            matchedNegTags.add("testicles")
+        }
 
         // 正负冲突清洗（第二步：负向词不得与当前激活的正向特征同核打架）
         val finalPosCores = (

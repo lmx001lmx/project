@@ -195,31 +195,71 @@ class ComfyPromptAndDefectFixesTest {
     fun fullUndressWardrobe_compilesExplicitAnatomyTagsAndAntiSmoothingNegatives() {
         val settings = ShotImageSettings(wardrobeState = WardrobeDishevelment.FULLY_UNDRESSED)
         val (posTags, negTags) = settings.extractComfyStructuredTags(shotCharacterCount = 1)
-        val (pos, neg) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
+        val (femalePos, femaleNeg) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
             modelName = "waiNSFWIllustrious_v140.safetensors",
-            cleanPositive = settings.wardrobeState.promptDirective,
+            cleanPositive = settings.wardrobeState.promptDirective + " 角色：反派千金，少女",
             cleanNegative = settings.wardrobeState.antiReclothingNegativeTokens,
-            structuredPositiveTags = posTags + listOf("pussy"),
+            structuredPositiveTags = posTags,
             structuredNegativeTags = negTags
         )
-        assertTrue(pos.contains("(nude:1.3)"))
-        assertTrue(pos.contains("nipples"))
-        assertTrue(pos.contains("areola"))
-        assertTrue(pos.contains("pussy"))
-        assertTrue(pos.contains("uncensored"))
-        assertFalse(pos.contains("penis"))
-        assertTrue(neg.contains("barbie anatomy"))
-        assertTrue(neg.contains("soft light censoring"))
-        assertTrue(neg.contains("convenient censoring"))
-        assertTrue(neg.contains("fully clothed"))
-        assertFalse(pos.contains("fully clothed"))
+        assertTrue(femalePos.contains("(nude:1.3)"))
+        assertTrue(femalePos.contains("nipples"))
+        assertTrue(femalePos.contains("areola"))
+        assertTrue(femalePos.contains("pussy"))
+        assertTrue(femalePos.contains("uncensored"))
+        assertFalse(femalePos.contains("penis"))
+        assertFalse(femalePos.contains("light censoring"))
+        assertTrue(femaleNeg.contains("barbie anatomy"))
+        assertFalse(femaleNeg.contains("soft light censoring"))
+        assertFalse(femaleNeg.contains("light rays censoring"))
+        assertFalse(femaleNeg.contains("pussy"))
+        assertTrue(femaleNeg.contains("convenient censoring"))
+        assertTrue(femaleNeg.contains("fully clothed"))
+        assertFalse(femalePos.contains("fully clothed"))
+
+        // 纯男性全褪：下身改为白光圣光标签，负向压制 penis/testicles，女性标签不混入
+        val (malePos, maleNeg) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
+            modelName = "waiNSFWIllustrious_v140.safetensors",
+            cleanPositive = settings.wardrobeState.promptDirective + " 角色：男主，俊美男性，宽肩",
+            cleanNegative = "",
+            structuredPositiveTags = posTags,
+            structuredNegativeTags = negTags
+        )
+        assertTrue(malePos.contains("light censoring"))
+        assertTrue(malePos.contains("soft light censoring"))
+        assertFalse(malePos.contains("penis"))
+        assertFalse(malePos.contains("testicles"))
+        assertFalse(malePos.contains("pussy"))
+        assertTrue(maleNeg.contains("penis"))
+        assertTrue(maleNeg.contains("testicles"))
+        assertFalse(maleNeg.contains("light censoring"))
+        assertFalse(maleNeg.contains("soft light censoring"))
 
         val maleAnatomy = ComfyDanbooruTagCompiler.fullUndressAnatomyTags("男主，俊美男性，宽肩")
-        assertTrue(maleAnatomy.contains("penis"))
-        assertTrue(maleAnatomy.contains("testicles"))
+        assertTrue(maleAnatomy.any { it.contains("light censoring") })
+        assertFalse(maleAnatomy.contains("penis"))
+        assertFalse(maleAnatomy.contains("testicles"))
         assertFalse(maleAnatomy.contains("pussy"))
+        assertTrue(ComfyDanbooruTagCompiler.fullUndressAnatomyNegatives("男主，俊美男性，宽肩").contains("penis"))
         val femaleAnatomy = ComfyDanbooruTagCompiler.fullUndressAnatomyTags("反派千金，少女")
         assertTrue(femaleAnatomy.contains("pussy"))
+        assertFalse(femaleAnatomy.any { it.contains("light censoring") })
         assertFalse(femaleAnatomy.contains("penis"))
+        assertTrue(ComfyDanbooruTagCompiler.fullUndressAnatomyNegatives("反派千金，少女").isEmpty())
+
+        // 男女同框：女性保留 pussy/乳头标签，全局负向压 penis 但正向仍带男性局部圣光
+        val (mixPos, mixNeg) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
+            modelName = "waiNSFWIllustrious_v140.safetensors",
+            cleanPositive = settings.wardrobeState.promptDirective,
+            cleanNegative = "",
+            structuredPositiveTags = posTags + listOf("1boy", "1girl"),
+            structuredNegativeTags = negTags
+        )
+        assertTrue(mixPos.contains("pussy"))
+        assertTrue(mixPos.contains("light censoring"))
+        assertFalse(mixPos.contains("penis"))
+        assertTrue(mixNeg.contains("penis"))
+        assertTrue(mixNeg.contains("testicles"))
+        assertFalse(mixNeg.contains("pussy"))
     }
 }

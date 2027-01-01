@@ -1016,7 +1016,8 @@ private fun ShotRegionRepairDialog(
                     denoise = denoise,
                     onSelect = { state ->
                         val previousAuto = repairWardrobe?.let { wardrobeRepairDefaultInstruction(it) }
-                        val wasAuto = instruction.isBlank() || instruction == previousAuto
+                        val legacyAuto = repairWardrobe?.let { legacyWardrobeRepairInstruction(it) }
+                        val wasAuto = instruction.isBlank() || instruction == previousAuto || instruction == legacyAuto
                         val isPresetText = WebtoonRepairSemanticPreset.entries.any { it.instruction == instruction }
                         repairWardrobe = state
                         if (state == null) {
@@ -1086,9 +1087,16 @@ private fun ShotRegionRepairDialog(
     }
 }
 
+private fun legacyWardrobeRepairInstruction(state: WardrobeDishevelment): String? =
+    if (state == WardrobeDishevelment.FULLY_UNDRESSED) {
+        "将蒙版区域内人物的衣物完全褪去并移除全部布料遮挡，重绘为自然全裸的身体，胸部乳头乳晕与下身私密部位按角色自身生理性别清晰自然呈现、结构完整不光滑留白，保持原有人物五官、发型、姿势与蒙版外区域不变"
+    } else {
+        null
+    }
+
 private fun wardrobeRepairDefaultInstruction(state: WardrobeDishevelment): String = when (state) {
     WardrobeDishevelment.FULLY_UNDRESSED ->
-        "将蒙版区域内人物的衣物完全褪去并移除全部布料遮挡，重绘为自然全裸的身体，胸部乳头乳晕与下身私密部位按角色自身生理性别清晰自然呈现、结构完整不光滑留白，保持原有人物五官、发型、姿势与蒙版外区域不变"
+        "将蒙版区域内人物的衣物完全褪去并移除全部布料遮挡，重绘为自然全裸的身体；女性角色胸部乳头乳晕与下身生理结构清晰自然呈现、不光滑留白，男性角色下身以柔和白色圣光自然遮挡覆盖；保持原有人物五官、发型、姿势与蒙版外区域不变"
     WardrobeDishevelment.FULLY_UNDRESSED_DRAPED ->
         "将蒙版区域内人物的衣物褪去并改为以柔软被褥自然遮挡身体关键部位，肩颈与锁骨裸露，保持原有人物五官、发型、姿势与蒙版外区域不变"
     else ->

@@ -227,12 +227,18 @@ enum class WardrobeDishevelment(
     FULLY_UNDRESSED(
         label = "全褪",
         shortBadge = "全褪",
-        promptDirective = "人物全身衣物已完全褪去，完全赤裸不着寸缕，胸部乳头与乳晕自然真实，下身私密部位按角色自身生理特征完整呈现、解剖结构清晰，绝不光滑留白或玩偶化，肩颈与锁骨自然裸露，肌肤质感细腻真实，柔和光影勾勒身形曲线",
+        promptDirective = "人物全身衣物已完全褪去，完全赤裸不着寸缕，女性角色$FULL_UNDRESS_FEMALE_PHRASE，男性角色$FULL_UNDRESS_MALE_PHRASE，肩颈与锁骨自然裸露，肌肤质感细腻真实，柔和光影勾勒身形曲线",
         suppressesBaseWardrobe = true,
         antiReclothingNegativeTokens = "穿回衣服, 穿戴整齐, 完整西装, 衬衫, 连衣裙, 外套, 礼服, 完整着装, 完整内搭"
     );
 
     companion object {
+        /** 女性专属细节文案：刻意不含“男/他/阴茎”等男性线索词，便于按性别独立注入。 */
+        const val FULL_UNDRESS_FEMALE_PHRASE = "胸部乳头与乳晕自然真实，下身生理结构清晰自然呈现、绝不光滑留白"
+
+        /** 男性专属下身白光文案：刻意不含“女/她/阴部”等女性线索词，便于按性别独立注入。 */
+        const val FULL_UNDRESS_MALE_PHRASE = "下身私密部位以柔和白色圣光自然遮挡覆盖、柔光自然包裹轮廓"
+
         val TENSION_PROGRESSION: List<WardrobeDishevelment> = listOf(
             NEAT, SLIGHTLY_LOOSE, DISHEVELED_FLUSHED, HEAVY_TENSION
         )
