@@ -1015,10 +1015,20 @@ private fun ShotRegionRepairDialog(
                     busy = busy,
                     denoise = denoise,
                     onSelect = { state ->
+                        val previousAuto = repairWardrobe?.let { wardrobeRepairDefaultInstruction(it) }
+                        val wasAuto = instruction.isBlank() || instruction == previousAuto
+                        val isPresetText = WebtoonRepairSemanticPreset.entries.any { it.instruction == instruction }
                         repairWardrobe = state
-                        if (state != null) {
+                        if (state == null) {
+                            if (instruction == previousAuto) instruction = WebtoonRepairSemanticPreset.HANDS.instruction
+                        } else {
                             selectedPreset = null
-                            if (state.promptDirective.isNotBlank() && denoise < 0.6f) denoise = 0.68f
+                            if (state != WardrobeDishevelment.NEAT && (wasAuto || isPresetText)) {
+                                instruction = wardrobeRepairDefaultInstruction(state)
+                                if (denoise < 0.68f) denoise = 0.68f
+                            } else if (state.promptDirective.isNotBlank() && denoise < 0.6f) {
+                                denoise = 0.68f
+                            }
                             if (strokes.isEmpty()) {
                                 rectBoxes = if (state == WardrobeDishevelment.NEAT) {
                                     emptyList()
@@ -1074,6 +1084,15 @@ private fun ShotRegionRepairDialog(
             }
         }
     }
+}
+
+private fun wardrobeRepairDefaultInstruction(state: WardrobeDishevelment): String = when (state) {
+    WardrobeDishevelment.FULLY_UNDRESSED ->
+        "将蒙版区域内人物的衣物完全褪去并移除全部布料遮挡，重绘为自然全裸的身体，乳房与乳头、乳晕结构清晰自然，保持原有人物五官、发型、姿势与蒙版外区域不变"
+    WardrobeDishevelment.FULLY_UNDRESSED_DRAPED ->
+        "将蒙版区域内人物的衣物褪去并改为以柔软被褥自然遮挡身体关键部位，肩颈与锁骨裸露，保持原有人物五官、发型、姿势与蒙版外区域不变"
+    else ->
+        "将蒙版区域内人物的服装调整为${state.label}状态，按该着装状态重绘衣物与皮肤过渡，保持原有人物五官、发型、姿势与蒙版外区域不变"
 }
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -846,11 +846,15 @@ class ImageGenerationService(
                 modelFamily = editFamily
             )
         } else cleanInstruction
-        val combinedPrompt = buildString {
-            append(editPrefix)
-            append(compactedInstruction)
-            append(editKeepSuffix)
-            append(negativeSuffix)
+        val combinedPrompt = if (effectiveConfig.providerType == ImageProviderType.COMFYUI) {
+            compactedInstruction
+        } else {
+            buildString {
+                append(editPrefix)
+                append(compactedInstruction)
+                append(editKeepSuffix)
+                append(negativeSuffix)
+            }
         }
         var maskNativeFallbackReason = ""
         if (maskNativeCapable) {

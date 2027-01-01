@@ -187,7 +187,7 @@ internal suspend fun <T> DramaRepository.withShotCloudContext(
             shotChars.firstOrNull { it.id == k }?.let { ch -> put(ch.name, st.name) }
         }
     }
-    val safetyTier = if (imgCfg.isAgnesImage()) {
+    val safetyTier = if (imgCfg.isAgnesImage() || settings.wardrobeState == WardrobeDishevelment.FULLY_UNDRESSED) {
         null
     } else {
         withContext(Dispatchers.IO) {

@@ -116,6 +116,7 @@ object ComfyDanbooruTagCompiler {
         Regex("外套.*已褪去|褪去外套") to "(jacket removed:1.2), unbuttoned collar, inner shirt only, loosened tie",
         Regex("内衣/半褪|仅保留贴身内搭|半褪内搭") to "(partially undressed:1.2), strap slip, off shoulder, collarbone, bare shoulders",
         Regex("已褪去衣物|被褥遮挡|被褥、床单褶皱") to "(undressed:1.25), (covered by blanket:1.25), bedsheet drape, bare shoulders, steam, soft backlight silhouette",
+        Regex("衣物已完全褪去|完全赤裸|全褪|乳头") to "(nude:1.3), undressed, completely naked, nipples, areola, bare skin, natural anatomy",
         Regex("衣领微微敞开|领口微散") to "open collar, slightly disheveled clothes, messy loose hair",
         Regex("衣衫褶皱微乱|衣衫微乱") to "disheveled clothes, wrinkled shirt, loose collar, messy hair",
         Regex("发丝凌乱微湿|水光喘息") to "messy damp hair, parted lips, heavy breathing, taut fabric folds",

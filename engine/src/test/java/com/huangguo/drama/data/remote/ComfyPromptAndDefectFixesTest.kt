@@ -5,8 +5,10 @@ import com.huangguo.drama.comic.ComicLayoutEngine
 import com.huangguo.drama.comic.ComicPanel
 import com.huangguo.drama.comic.ComicSpeechBubble
 import com.huangguo.drama.data.ComicShotReport
+import com.huangguo.drama.data.ShotImageSettings
 import com.huangguo.drama.data.SyncField
 import com.huangguo.drama.data.WardrobeDishevelment
+import com.huangguo.drama.data.extractComfyStructuredTags
 import com.huangguo.drama.domain.model.CharacterAsset
 import com.huangguo.drama.domain.model.DramaGenre
 import com.huangguo.drama.domain.model.DramaProject
@@ -187,5 +189,25 @@ class ComfyPromptAndDefectFixesTest {
             clearSecondaryIfBlank = false
         )
         assertEquals("/tmp/old_inset.png", preserved.secondaryImagePath)
+    }
+
+    @Test
+    fun fullUndressWardrobe_compilesExplicitAnatomyTagsAndAntiSmoothingNegatives() {
+        val settings = ShotImageSettings(wardrobeState = WardrobeDishevelment.FULLY_UNDRESSED)
+        val (posTags, negTags) = settings.extractComfyStructuredTags(shotCharacterCount = 1)
+        val (pos, neg) = ComfyDanbooruTagCompiler.enhanceForModelFamily(
+            modelName = "waiNSFWIllustrious_v140.safetensors",
+            cleanPositive = settings.wardrobeState.promptDirective,
+            cleanNegative = settings.wardrobeState.antiReclothingNegativeTokens,
+            structuredPositiveTags = posTags,
+            structuredNegativeTags = negTags
+        )
+        assertTrue(pos.contains("(nude:1.3)"))
+        assertTrue(pos.contains("nipples"))
+        assertTrue(pos.contains("areola"))
+        assertTrue(neg.contains("barbie anatomy"))
+        assertTrue(neg.contains("soft light censoring"))
+        assertTrue(neg.contains("fully clothed"))
+        assertFalse(pos.contains("fully clothed"))
     }
 }

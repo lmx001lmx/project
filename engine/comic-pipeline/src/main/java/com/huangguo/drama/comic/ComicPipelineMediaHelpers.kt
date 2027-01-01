@@ -654,7 +654,7 @@ internal object ComicPipelineMediaHelpers {
                             "OUTERWEAR_REMOVED" -> add("jacket removed, inner shirt only")
                             "INNERWEAR_HALF_OFF" -> add("partially undressed, strap slip, bare shoulders")
                             "FULLY_UNDRESSED_DRAPED" -> add("undressed, covered by blanket, bare shoulders")
-                            "FULLY_UNDRESSED" -> add("undressed, bare shoulders, natural skin texture")
+                            "FULLY_UNDRESSED" -> add("nude, nipples, undressed, bare shoulders, natural skin texture")
                         }
                     }
                     if (!com.huangguo.drama.data.remote.PromptCompiler.hasExplicitExpressionCue(panel.visualPrompt)) dirSnap?.microExpression?.takeIf { it.isNotBlank() && it != "NONE" }?.let { me ->

@@ -781,7 +781,7 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
         baseRepairNegative
     }
     val repairCloudSettings = if (wardrobeEdit != null && wardrobeEdit != WardrobeDishevelment.NEAT) {
-        prepared.preview.settings.copy(wardrobeState = wardrobeEdit)
+        prepared.preview.settings.copy(wardrobeState = wardrobeEdit, characterWardrobeStates = emptyMap())
     } else {
         prepared.preview.settings
     }
@@ -795,7 +795,7 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
             }
         }
         val runRepair: suspend (ImageModelConfig, String, String?) -> ImageGenerationResult = { cfg, origRef, maskRef ->
-            withShotCloudContext(prepared.project, shot, repairCloudSettings, cfg, emptyList()) {
+            val repairCall: suspend () -> ImageGenerationResult = {
                 svc.editPanelRegion(
                     config = cfg,
                     originalReferenceUrl = origRef,
@@ -809,6 +809,22 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
                     maskImageFile = localMask,
                     denoise = effectiveDenoise
                 )
+            }
+            if (cfg.providerType == ImageProviderType.COMFYUI) {
+                val (structuredPos, structuredNeg) = repairCloudSettings.extractComfyStructuredTags(
+                    shotCharacterCount = shot.characterIds.size.coerceAtLeast(1)
+                )
+                withContext(
+                    ComfyUiPanelContext(
+                        panelIndex = (shot.shotIndex - 1).coerceAtLeast(0),
+                        filenamePrefix = "huangguo_shot",
+                        structuredDirectorTags = structuredPos,
+                        structuredDirectorNegatives = structuredNeg,
+                        wardrobeState = repairCloudSettings.wardrobeState.name
+                    )
+                ) { repairCall() }
+            } else {
+                withShotCloudContext(prepared.project, shot, repairCloudSettings, cfg, emptyList()) { repairCall() }
             }
         }
         executeWithShotModerationFallback(
