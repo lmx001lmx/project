@@ -40,15 +40,10 @@ internal object LlmJsonPayloads {
             .map { it.groupValues[1].trim() }
             .filter { it.isNotEmpty() }
             .toList()
-        val preferredFenced = fencedBlocks.firstOrNull { it.startsWith("{") || it.startsWith("[") }
-        if (preferredFenced != null) {
-            if (isValidContainer(preferredFenced)) {
-                return ExtractedJsonPayload(preferredFenced, false)
-            }
-            repairTruncatedJson(preferredFenced, completeShotsOnly)?.let {
-                return ExtractedJsonPayload(it, true)
-            }
-            return ExtractedJsonPayload(preferredFenced, false)
+        val jsonFences = fencedBlocks.filter { it.startsWith("{") || it.startsWith("[") }
+        if (jsonFences.isNotEmpty()) {
+            selectBestJson(jsonFences, completeShotsOnly)?.let { return it }
+            return ExtractedJsonPayload(jsonFences.first(), false)
         }
         if (fencedBlocks.isNotEmpty()) return ExtractedJsonPayload(fencedBlocks.first(), false)
 
@@ -59,20 +54,13 @@ internal object LlmJsonPayloads {
 
         val firstBracket = candidateSource.indexOf('[')
         val firstBrace = candidateSource.indexOf('{')
-        val startIndices = listOf(firstBracket, firstBrace)
-            .filter { it >= 0 }
-            .sorted()
+        val rootSources = candidateSource.indices
+            .filter { candidateSource[it].let { c -> c == '{' || c == '[' } && isRootLikeStart(candidateSource, it) }
+            .map { candidateSource.substring(it) }
 
-        // Check each possible root before trying a nested opening brace. A truncated array
-        // must remain an array of complete records, rather than silently returning its first item.
-        for (startIdx in startIndices) {
-            val balanced = extractBalancedJsonFrom(candidateSource, startIdx)
-            if (balanced != null && isValidContainer(balanced)) {
-                return ExtractedJsonPayload(balanced, false)
-            }
-            val repaired = repairTruncatedJson(candidateSource.substring(startIdx), completeShotsOnly)
-            if (repaired != null) return ExtractedJsonPayload(repaired, true)
-        }
+        // Prefer plausible root containers (never nested value objects inside a truncated root)
+        // so brackets or schema examples in planning preambles cannot hijack extraction.
+        selectBestJson(rootSources, completeShotsOnly)?.let { return it }
         val lastBracket = candidateSource.lastIndexOf(']')
         val lastBrace = candidateSource.lastIndexOf('}')
         val hasBracketRange = firstBracket >= 0 && lastBracket > firstBracket
@@ -126,6 +114,45 @@ internal object LlmJsonPayloads {
         return null
     }
 
+    private fun isRootLikeStart(source: String, index: Int): Boolean {
+        var i = index - 1
+        while (i >= 0 && source[i].isWhitespace()) i--
+        if (i < 0) return true
+        val prev = source[i]
+        if (prev == ',' || prev == '[') return false
+        if (prev != ':') return true
+        var j = i - 1
+        while (j >= 0 && source[j].isWhitespace()) j--
+        return j < 0 || source[j] != '"'
+    }
+
+    private fun selectBestJson(sources: List<String>, completeShotsOnly: Boolean): ExtractedJsonPayload? {
+        val balanced = sources.mapNotNull { src ->
+            extractBalancedJsonFrom(src, 0)?.takeIf(::isValidContainer)
+        }
+        balanced.maxByOrNull(::containerPriority)?.takeIf { containerPriority(it) >= 3_000_000 }?.let {
+            return ExtractedJsonPayload(it, false)
+        }
+        val repaired = sources.mapNotNull { src ->
+            repairTruncatedJson(src, completeShotsOnly)?.takeIf(::isValidContainer)
+        }
+        repaired.maxByOrNull(::containerPriority)?.takeIf { containerPriority(it) >= 3_000_000 }?.let {
+            return ExtractedJsonPayload(it, true)
+        }
+        if (balanced.isNotEmpty()) return ExtractedJsonPayload(balanced.maxBy(::containerPriority), false)
+        return repaired.maxByOrNull(::containerPriority)?.let { ExtractedJsonPayload(it, true) }
+    }
+
+    private fun containerPriority(text: String): Int {
+        val element = runCatching { containerJson.parseToJsonElement(text) }.getOrNull() ?: return -1
+        val tier = when {
+            element is JsonObject && ("episodes" in element || "shots" in element) -> 3
+            element is JsonObject -> 2
+            else -> 1
+        }
+        return tier * 1_000_000 + text.length.coerceAtMost(999_999)
+    }
+
     private fun isValidContainer(candidate: String): Boolean {
         if (candidate.isBlank()) return false
         val element = runCatching { containerJson.parseToJsonElement(candidate) }.getOrNull() ?: return false
@@ -175,9 +202,9 @@ internal object LlmJsonPayloads {
                     i = endQuote
                 }
                 ':' -> expectingKey = false
-                ',' -> expectingKey = containers.lastOrNull() == "{"
+                ',' -> expectingKey = containers.lastOrNull().let { it == "{" || it == "{shot" }
                 '{' -> {
-                    containers.addLast("{")
+                    containers.addLast(if (containers.lastOrNull() == "[shots") "{shot" else "{")
                     expectingKey = true
                 }
                 '[' -> {
@@ -188,7 +215,7 @@ internal object LlmJsonPayloads {
                 }
                 '}', ']' -> {
                     val closed = containers.removeLastOrNull()
-                    val isShot = ch == '}' && closed == "{" && containers.lastOrNull() == "[shots"
+                    val isShot = ch == '}' && closed == "{shot"
                     if (!completeShotsOnly || isShot) cutPoints.add(i + 1)
                     expectingKey = false
                 }

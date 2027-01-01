@@ -570,7 +570,7 @@ internal suspend fun LlmScriptGenerator.storyboardResponse(
         val truncated = extracted.wasTruncatedRepaired || hitLimit
         if (truncated) logger.warning("$action: LLM JSON output was truncated")
         val rawRoot = storyboardRoot(lenientJson.parseToJsonElement(extracted.json), expectedEpisodes)
-        val root = normalizeStoryboardTextFields(rawRoot, fillMissingTextFields = plan?.allowsSilentBeats == true)
+        val root = normalizeStoryboardTextFields(rawRoot, fillMissingTextFields = plan?.creative == true)
         checkStoryboardPayload(root, creative = plan?.creative == true)
         val bundle = lenientJson.decodeFromJsonElement<GeneratedStoryboardBundle>(root)
         val deltaJson = (root["continuityDelta"] as? JsonObject)?.toString()

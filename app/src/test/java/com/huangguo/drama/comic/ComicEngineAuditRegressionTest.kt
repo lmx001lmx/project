@@ -90,7 +90,11 @@ class ComicEngineAuditRegressionTest {
         val gate = ComicQualityGate(backend { VisionInspectionResult(true, 95, "通过", observedStates = listOf(observation)) })
         val started = kotlinx.coroutines.CompletableDeferred<Unit>()
         val pipeline = ComicGenerationPipeline(store, panelImageGenerator = { panel, _, _, out ->
-            if (panel.id == "first") kotlinx.coroutines.withTimeout(5000) { started.await() }
+            if (panel.id == "first") {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default.limitedParallelism(1)) {
+                    kotlinx.coroutines.withTimeout(5000) { started.await() }
+                }
+            }
             if (panel.id == "return") started.complete(Unit)
             Result.success(writeComicTestPng(out, panel.panelIndex + 1))
         })

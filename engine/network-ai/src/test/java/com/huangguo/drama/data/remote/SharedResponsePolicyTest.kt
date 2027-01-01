@@ -146,5 +146,48 @@ class SharedResponsePolicyTest {
         assertEquals(1, bound.bundle.episodes.single().shots.size)
         assertEquals("", bound.bundle.episodes.single().shots.single().dialogue)
         assertTrue(plan.instructions.contains("禁止省略键"))
+
+        val creativePlan = NovelSourcePlan(
+            source = "「好啊。」",
+            mode = ChapterScriptMode.CREATIVE,
+            chapterNumber = 6,
+            baseOffset = 0,
+            needsCreativeText = true
+        )
+        assertTrue(creativePlan.creative)
+        assertFalse(creativePlan.allowsSilentBeats)
+    }
+
+    @Test
+    fun preambleBracketsAndNestedMapsDoNotCorruptExtractionOrShotRecovery() {
+        val preamble = """规划思路：每镜 sourceIds 形如 ["S001"]；示例片段 {"note":"小例子"}，正式结果如下："""
+        val full = preamble + """{"characters":[],"episodes":[{"episodeNumber":6,"shots":[{"visualPrompt":"镜头1","sourceIds":["S001"],"dialogue":"","narration":""}]}]}"""
+        val extractedFull = LlmJsonPayloads.extractJsonPayloadWithStatus(full, completeShotsOnly = true)
+        assertFalse(extractedFull.wasTruncatedRepaired)
+        val rootFull = Json.parseToJsonElement(extractedFull.json).jsonObject
+        val fullBundle = Json { ignoreUnknownKeys = true }.decodeFromJsonElement<GeneratedStoryboardBundle>(rootFull)
+        assertEquals(6, fullBundle.episodes.single().episodeNumber)
+        assertEquals("镜头1", fullBundle.episodes.single().shots.single().visualPrompt)
+
+        val truncated = """{"episodes":[{"shots":[{"visualPrompt":"完整镜头","sourceIds":["S001"],"characterWardrobeStates":{"金恩成":"FULLY_UNDRESSED"},"narration":""},{"visualPrompt":"截断镜头","characterWardrobeStates":{"a":"半
+        """.trimIndent()
+        val recovered = LlmJsonPayloads.extractJsonPayloadWithStatus(truncated, completeShotsOnly = true)
+        assertTrue(recovered.wasTruncatedRepaired)
+        val recoveredRoot = Json.parseToJsonElement(recovered.json).jsonObject
+        val shots = recoveredRoot.getValue("episodes").toString()
+        assertTrue(shots.contains("完整镜头"))
+        assertFalse(shots.contains("截断镜头"))
+        val decoded = Json { ignoreUnknownKeys = true }.decodeFromJsonElement<GeneratedStoryboardBundle>(recoveredRoot)
+        val onlyShot = decoded.episodes.single().shots.single()
+        assertEquals("S001", onlyShot.sourceIds.single())
+        assertEquals("FULLY_UNDRESSED", onlyShot.characterWardrobeStates["金恩成"])
+
+        val preambleThenTruncated = """前言示例 {"note":"小例子"} 正式输出：{"episodes":[{"episodeNumber":6,"shots":[{"visualPrompt":"完整镜头","sourceIds":["S001"]},{"visualPrompt":"截断镜头"""
+        val recoveredAfterExample = LlmJsonPayloads.extractJsonPayloadWithStatus(preambleThenTruncated, completeShotsOnly = true)
+        assertTrue(recoveredAfterExample.wasTruncatedRepaired)
+        val exampleRoot = Json.parseToJsonElement(recoveredAfterExample.json).jsonObject
+        val afterExampleDecoded = Json { ignoreUnknownKeys = true }.decodeFromJsonElement<GeneratedStoryboardBundle>(exampleRoot)
+        assertEquals(6, afterExampleDecoded.episodes.single().episodeNumber)
+        assertEquals("完整镜头", afterExampleDecoded.episodes.single().shots.single().visualPrompt)
     }
 }
