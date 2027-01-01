@@ -811,14 +811,23 @@ internal suspend fun DramaRepository.repairShotRegionImpl(
                 )
             }
             if (cfg.providerType == ImageProviderType.COMFYUI) {
-                val (structuredPos, structuredNeg) = repairCloudSettings.extractComfyStructuredTags(
+                val (basePosTags, structuredNeg) = repairCloudSettings.extractComfyStructuredTags(
                     shotCharacterCount = shot.characterIds.size.coerceAtLeast(1)
                 )
+                val anatomyTags = if (repairCloudSettings.wardrobeState == WardrobeDishevelment.FULLY_UNDRESSED) {
+                    val chars = withContext(Dispatchers.IO) { dao.getCharacters(prepared.project.id).map { it.toDomain() } }
+                        .filter { it.id in shot.characterIds }
+                    com.huangguo.drama.data.remote.ComfyDanbooruTagCompiler.fullUndressAnatomyTags(
+                        chars.joinToString(" ") { "${it.roleTag} ${it.name} ${it.appearancePrompt}" }
+                    )
+                } else {
+                    emptyList()
+                }
                 withContext(
                     ComfyUiPanelContext(
                         panelIndex = (shot.shotIndex - 1).coerceAtLeast(0),
                         filenamePrefix = "huangguo_shot",
-                        structuredDirectorTags = structuredPos,
+                        structuredDirectorTags = (basePosTags + anatomyTags).distinct(),
                         structuredDirectorNegatives = structuredNeg,
                         wardrobeState = repairCloudSettings.wardrobeState.name
                     )

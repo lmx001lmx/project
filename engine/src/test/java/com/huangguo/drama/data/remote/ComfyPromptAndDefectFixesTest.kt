@@ -199,15 +199,27 @@ class ComfyPromptAndDefectFixesTest {
             modelName = "waiNSFWIllustrious_v140.safetensors",
             cleanPositive = settings.wardrobeState.promptDirective,
             cleanNegative = settings.wardrobeState.antiReclothingNegativeTokens,
-            structuredPositiveTags = posTags,
+            structuredPositiveTags = posTags + listOf("pussy"),
             structuredNegativeTags = negTags
         )
         assertTrue(pos.contains("(nude:1.3)"))
         assertTrue(pos.contains("nipples"))
         assertTrue(pos.contains("areola"))
+        assertTrue(pos.contains("pussy"))
+        assertTrue(pos.contains("uncensored"))
+        assertFalse(pos.contains("penis"))
         assertTrue(neg.contains("barbie anatomy"))
         assertTrue(neg.contains("soft light censoring"))
+        assertTrue(neg.contains("convenient censoring"))
         assertTrue(neg.contains("fully clothed"))
         assertFalse(pos.contains("fully clothed"))
+
+        val maleAnatomy = ComfyDanbooruTagCompiler.fullUndressAnatomyTags("男主，俊美男性，宽肩")
+        assertTrue(maleAnatomy.contains("penis"))
+        assertTrue(maleAnatomy.contains("testicles"))
+        assertFalse(maleAnatomy.contains("pussy"))
+        val femaleAnatomy = ComfyDanbooruTagCompiler.fullUndressAnatomyTags("反派千金，少女")
+        assertTrue(femaleAnatomy.contains("pussy"))
+        assertFalse(femaleAnatomy.contains("penis"))
     }
 }

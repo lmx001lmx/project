@@ -698,7 +698,7 @@ data class ComicDirectorSnapshot(
         "OUTERWEAR_REMOVED" -> "outer jacket removed (replace base outer coat), light inner shirt or loungewear only"
         "INNERWEAR_HALF_OFF" -> "outerwear removed and strap or collar slipped off shoulder, tasteful drape and rim lighting"
         "FULLY_UNDRESSED_DRAPED" -> "outer clothing removed, tastefully draped in bedsheets or soft silhouette shadow lighting"
-        "FULLY_UNDRESSED" -> "fully nude, nipples, bare shoulders and collarbone, natural skin texture, soft warm rim lighting"
+        "FULLY_UNDRESSED" -> "fully nude, nipples, intimate anatomy matching each character's natural sex, uncensored, detailed natural anatomy, bare shoulders and collarbone, natural skin texture, soft warm rim lighting"
         else -> ""
     }
 }

@@ -1088,7 +1088,7 @@ private fun ShotRegionRepairDialog(
 
 private fun wardrobeRepairDefaultInstruction(state: WardrobeDishevelment): String = when (state) {
     WardrobeDishevelment.FULLY_UNDRESSED ->
-        "将蒙版区域内人物的衣物完全褪去并移除全部布料遮挡，重绘为自然全裸的身体，乳房与乳头、乳晕结构清晰自然，保持原有人物五官、发型、姿势与蒙版外区域不变"
+        "将蒙版区域内人物的衣物完全褪去并移除全部布料遮挡，重绘为自然全裸的身体，胸部乳头乳晕与下身私密部位按角色自身生理性别清晰自然呈现、结构完整不光滑留白，保持原有人物五官、发型、姿势与蒙版外区域不变"
     WardrobeDishevelment.FULLY_UNDRESSED_DRAPED ->
         "将蒙版区域内人物的衣物褪去并改为以柔软被褥自然遮挡身体关键部位，肩颈与锁骨裸露，保持原有人物五官、发型、姿势与蒙版外区域不变"
     else ->

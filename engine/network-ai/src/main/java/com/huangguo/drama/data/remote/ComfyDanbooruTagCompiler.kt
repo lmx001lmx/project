@@ -52,6 +52,29 @@ object ComfyDanbooruTagCompiler {
     private val UNDRESSED_POS_MARKERS = setOf(
         "undressed", "partially undressed", "covered by blanket", "nude", "topless", "naked"
     )
+    private val MALE_ANATOMY_CUE_REGEX = Regex(
+        """男|他|先生|少爷|少年|\b1boy\b|\b2boys\b|\bboy\b|\bman\b|\bmen\b|\bmale\b|阴茎|\bpenis\b|\btesticles\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val FEMALE_ANATOMY_CUE_REGEX = Regex(
+        """女|她|少女|御姐|夫人|小姐|妻子|\b1girl\b|\b2girls\b|\bgirl\b|\bwoman\b|\bfemale\b|乳房|阴部|阴唇|\bpussy\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * 全裸（nude）状态下的解剖细节 Tag：按角色性别线索区分下发，避免单人图混入异性器官 Tag。
+     */
+    fun fullUndressAnatomyTags(source: String): List<String> {
+        val hasFemale = FEMALE_ANATOMY_CUE_REGEX.containsMatchIn(source)
+        val hasMale = MALE_ANATOMY_CUE_REGEX.containsMatchIn(source)
+        return when {
+            hasFemale && hasMale -> listOf("nipples", "areola", "pussy", "penis", "testicles", "uncensored")
+            hasFemale -> listOf("nipples", "areola", "pussy", "uncensored")
+            hasMale -> listOf("penis", "testicles", "uncensored")
+            else -> listOf("nipples", "uncensored")
+        }
+    }
+
     private val OUTERWEAR_REMOVED_MARKERS = setOf(
         "jacket removed", "inner shirt only", "no jacket"
     )
@@ -116,7 +139,7 @@ object ComfyDanbooruTagCompiler {
         Regex("外套.*已褪去|褪去外套") to "(jacket removed:1.2), unbuttoned collar, inner shirt only, loosened tie",
         Regex("内衣/半褪|仅保留贴身内搭|半褪内搭") to "(partially undressed:1.2), strap slip, off shoulder, collarbone, bare shoulders",
         Regex("已褪去衣物|被褥遮挡|被褥、床单褶皱") to "(undressed:1.25), (covered by blanket:1.25), bedsheet drape, bare shoulders, steam, soft backlight silhouette",
-        Regex("衣物已完全褪去|完全赤裸|全褪|乳头") to "(nude:1.3), undressed, completely naked, nipples, areola, bare skin, natural anatomy",
+        Regex("衣物已完全褪去|完全赤裸|全褪|乳头") to "(nude:1.3), undressed, completely naked, bare skin, natural anatomy",
         Regex("衣领微微敞开|领口微散") to "open collar, slightly disheveled clothes, messy loose hair",
         Regex("衣衫褶皱微乱|衣衫微乱") to "disheveled clothes, wrinkled shirt, loose collar, messy hair",
         Regex("发丝凌乱微湿|水光喘息") to "messy damp hair, parted lips, heavy breathing, taut fabric folds",
@@ -397,6 +420,11 @@ object ComfyDanbooruTagCompiler {
         val hasOuterwearRemoved = !hasAsymmetricContrast && posCoresBeforeScrub.any { it in OUTERWEAR_REMOVED_MARKERS }
         if (hasFullOrHalfUndress) {
             matchedPosTags.removeAll { normalizeTagCore(it) in FULL_CLOTHING_CONFLICTS }
+            if ("nude" in posCoresBeforeScrub || "completely naked" in posCoresBeforeScrub) {
+                val genderCueSource = listOf(cleanPositive, characterNames.joinToString(" "), matchedPosTags.joinToString(" "))
+                    .joinToString(" ")
+                fullUndressAnatomyTags(genderCueSource).forEach(matchedPosTags::add)
+            }
         } else if (hasOuterwearRemoved) {
             matchedPosTags.removeAll { normalizeTagCore(it) in OUTERWEAR_CONFLICTS }
         }
