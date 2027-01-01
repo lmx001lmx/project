@@ -717,7 +717,15 @@ object ToptoonScriptRules {
         "章末付费卡点（hookEnding）：商业条漫话末最后 2 格优先落于强悬念、越界临界点、被撞破瞬间或极具张力的半句对白（Cliffhanger）；忠实小说改编模式下须忠于原文落点，不得虚构原文不存在的反转。"
 
     const val LONG_CHAPTER_SPARSE_JSON_GUIDANCE =
-        "【长话精简输出稳定性】单话格数 ≥ 24 时，每格仅输出非默认/非空的导演字段（省略值为 NONE、AUTO、DEFAULT、1.0 或空字符串的键），防止后半段 JSON 截断或退化为千篇一律的标准格。"
+        "【长话精简输出稳定性】单话格数 ≥ 24 时，每格仅省略值为 NONE、AUTO、DEFAULT、1.0 或空字符串的可选导演字段（如 panelRhythm、lightingPreset、gutterTransition、insetFocusPrompt 等），防止后半段 JSON 截断或退化为千篇一律的标准格。" +
+            "但 scale、visualPrompt、characterName、sceneName、sourceIds 绝不可省略；若协议要求 dialogue 与 narration 键，二者即使无文字也必须显式写空字符串 \"\"，严禁省略键或写 null。"
+
+    const val STORYBOARD_DIALOGUE_FIELDS_GUIDANCE =
+        "【本接口字段格式特别约定（优先级高于上方通用气泡措辞）】本接口不使用 bubbles 字段或 NARRATION/THOUGHT 气泡类型，" +
+            "主对白必须写入字符串 dialogue（无文字填 \"\"），客观旁白必须写入字符串 narration（无文字填 \"\"），" +
+            "角色心声写入字符串 innerMonologue（非空才输出该键），另一人抢话或短句才放 extraBubbles。" +
+            "凡协议要求 dialogue 与 narration 键时，每格都必须显式提供且值为字符串，禁止省略键或写 null。" +
+            "只输出纯 JSON 对象本体（首字符 {、末字符 }），严禁输出英文或中文思考过程、规划草稿、分析说明或前言。"
 
     const val PACING_AND_DUAL_SPEAKER_RULES =
         "条漫节奏配额：日常过渡/赶路/说明段落精炼压缩为 1～2 格快切（忌连续 6 格以上平视标准日常铺垫）；暧昧拉扯、亲密互动、眼神交锋与情绪爆发名场面主动放慢节奏，升温前预留 1～2 格零台词静音/拉长留白格蓄力，拆分视线、呼吸、指尖、衣领与反应特写等慢镜头微动作，单话商业节奏支持 55～80 格（高潮与慢镜头戏勿强行压缩），话末最后 2 格留出情绪大格（LONG_EMOTION/FULL_BLEED_HERO）与强钩子。\n" +
@@ -737,9 +745,11 @@ object ToptoonScriptRules {
         characterVoiceContext: String = "",
         episodeNumber: Int = 1,
         sparseJsonForLongChapter: Boolean = false,
-        includeCliffhangerGuidance: Boolean = enableToptoonRules
+        includeCliffhangerGuidance: Boolean = enableToptoonRules,
+        forStoryboardDialogueSchema: Boolean = false
     ): String = buildList {
         if (enableToptoonRules) add(PACING_AND_DUAL_SPEAKER_RULES)
+        if (forStoryboardDialogueSchema) add(STORYBOARD_DIALOGUE_FIELDS_GUIDANCE)
         if (includeCliffhangerGuidance) add(HOOK_ENDING_GUIDANCE)
         if (cloudSafetyTier != null) add(cloudSafetyTier.promptGuidance)
         if (enableToptoonRules && (episodeNumber > 1 || relationshipContext.isNotBlank())) {

@@ -6,7 +6,9 @@ import com.huangguo.drama.domain.NovelQuotes
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 
 private val filterReasons = setOf(
     "content_filter", "content_filtered", "content_policy_violation", "safety", "blocklist",
@@ -70,6 +72,46 @@ internal fun isScriptRefusal(text: String): Boolean {
 
 internal fun isVisualRefusal(text: String): Boolean =
     isScriptRefusal(text) && isScriptRefusal(NovelQuotes.withoutDialogue(text, " "))
+
+/**
+ * 顶通节奏改编允许零台词静音呼吸格，模型按精简 JSON 省略空 dialogue/narration 键时补为 ""
+ * （Kotlin 数据类默认值同样是空字符串）；显式写 null 或非字符串值仍保留给 checkStoryboardPayload 拦截。
+ */
+internal fun normalizeStoryboardTextFields(root: JsonObject, fillMissingTextFields: Boolean): JsonObject {
+    val episodes = root["episodes"] as? JsonArray ?: return root
+    if (!fillMissingTextFields) return root
+    return buildJsonObject {
+        root.forEach { (key, value) ->
+            if (key != "episodes") {
+                put(key, value)
+            } else {
+                put(key, JsonArray(episodes.map episodeItem@ { epEl ->
+                    val ep = epEl as? JsonObject ?: return@episodeItem epEl
+                    val shots = ep["shots"] as? JsonArray ?: return@episodeItem epEl
+                    buildJsonObject {
+                        ep.forEach { (epKey, epValue) ->
+                            if (epKey != "shots") {
+                                put(epKey, epValue)
+                            } else {
+                                put(epKey, JsonArray(shots.map shotItem@ { shotEl ->
+                                    val shot = shotEl as? JsonObject ?: return@shotItem shotEl
+                                    val missingDialogue = "dialogue" !in shot
+                                    val missingNarration = "narration" !in shot
+                                    if (!missingDialogue && !missingNarration) return@shotItem shotEl
+                                    buildJsonObject {
+                                        shot.forEach { (shotKey, shotValue) -> put(shotKey, shotValue) }
+                                        if (missingDialogue) put("dialogue", "")
+                                        if (missingNarration) put("narration", "")
+                                    }
+                                }))
+                            }
+                        }
+                    }
+                }))
+            }
+        }
+    }
+}
 
 internal fun checkStoryboardPayload(root: JsonObject, creative: Boolean) {
     require(!root.hasRefusal()) { "模型拒绝生成，已停止写入" }

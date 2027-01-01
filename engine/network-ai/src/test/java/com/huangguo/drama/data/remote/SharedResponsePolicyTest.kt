@@ -2,7 +2,9 @@ package com.huangguo.drama.data.remote
 
 import com.huangguo.drama.agent.anthropicOutputLimit
 import com.huangguo.drama.agent.geminiOutputLimit
+import com.huangguo.drama.domain.model.ToptoonScriptRules
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
@@ -76,5 +78,73 @@ class SharedResponsePolicyTest {
         assertEquals(123, anthropicOutputLimit(123, null))
         assertEquals(4096, anthropicOutputLimit(0, null))
         assertEquals(Int.MAX_VALUE, anthropicOutputLimit(0, Int.MAX_VALUE))
+    }
+
+    @Test
+    fun toptoonSilentShotsFillMissingTextKeysButRejectExplicitNulls() {
+        val lenient = Json { ignoreUnknownKeys = true; isLenient = true; explicitNulls = false }
+        val omitted = lenient.parseToJsonElement(
+            """{"episodes":[{"episodeNumber":6,"shots":[{"visualPrompt":"她别过头","sourceIds":[],"innerMonologue":"别看我"}]}]}"""
+        ).jsonObject
+        val filled = normalizeStoryboardTextFields(omitted, fillMissingTextFields = true)
+        checkStoryboardPayload(filled, creative = true)
+        val decoded = lenient.decodeFromJsonElement(GeneratedStoryboardBundle.serializer(), filled)
+        val shot = decoded.episodes.single().shots.single()
+        assertEquals("", shot.dialogue)
+        assertEquals("", shot.narration)
+        assertEquals("别看我", shot.innerMonologue)
+
+        val explicitNull = lenient.parseToJsonElement(
+            """{"episodes":[{"shots":[{"visualPrompt":"她别过头","dialogue":null,"narration":""}]}]}"""
+        ).jsonObject
+        val normalizedNull = normalizeStoryboardTextFields(explicitNull, fillMissingTextFields = true)
+        assertTrue(runCatching { checkStoryboardPayload(normalizedNull, creative = true) }.isFailure)
+
+        assertTrue(runCatching { checkStoryboardPayload(omitted, creative = true) }.isFailure)
+    }
+
+    @Test
+    fun sparseJsonAndPromptRulesKeepDialogueFieldsConsistent() {
+        val guidance = ToptoonScriptRules.LONG_CHAPTER_SPARSE_JSON_GUIDANCE
+        assertTrue(guidance.contains("dialogue"))
+        assertTrue(guidance.contains("不可省略"))
+        val storyboardBlock = ToptoonScriptRules.buildSharedWebtoonPromptBlock(
+            enableToptoonRules = true,
+            sparseJsonForLongChapter = true,
+            forStoryboardDialogueSchema = true
+        )
+        assertTrue(storyboardBlock.contains(ToptoonScriptRules.STORYBOARD_DIALOGUE_FIELDS_GUIDANCE))
+        val comicBubbleBlock = ToptoonScriptRules.buildSharedWebtoonPromptBlock(enableToptoonRules = true)
+        assertFalse(comicBubbleBlock.contains(ToptoonScriptRules.STORYBOARD_DIALOGUE_FIELDS_GUIDANCE))
+
+        val plan = NovelSourcePlan(
+            source = "「好啊。」",
+            mode = ChapterScriptMode.TOPTOON_VISUAL,
+            chapterNumber = 6,
+            baseOffset = 0,
+            needsCreativeText = false
+        )
+        val bound = plan.bind(
+            ChapterResponse(
+                bundle = GeneratedStoryboardBundle(
+                    episodes = listOf(
+                        GeneratedEpisodeItem(
+                            episodeNumber = 6,
+                            shots = listOf(
+                                GeneratedShotItem(
+                                    visualPrompt = "恩成抬眼看向她",
+                                    sourceIds = listOf("S001"),
+                                    innerMonologue = "千载难逢的机会"
+                                )
+                            )
+                        )
+                    )
+                ),
+                truncated = false
+            )
+        )
+        assertEquals(1, bound.bundle.episodes.single().shots.size)
+        assertEquals("", bound.bundle.episodes.single().shots.single().dialogue)
+        assertTrue(plan.instructions.contains("禁止省略键"))
     }
 }

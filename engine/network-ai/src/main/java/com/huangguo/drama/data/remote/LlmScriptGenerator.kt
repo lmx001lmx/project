@@ -296,7 +296,8 @@ class LlmScriptGenerator(
                 characterVoiceContext = characterVoiceContext,
                 episodeNumber = 1,
                 sparseJsonForLongChapter = shotsPerEpisode >= ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS,
-                includeCliffhangerGuidance = true
+                includeCliffhangerGuidance = true,
+                forStoryboardDialogueSchema = true
             )}
             【长篇漫画脚本扩写模式】依据梗概自然展开叙事，补全角色设定和场景环境。
             必须严格只返回纯 JSON，格式如下：
@@ -573,7 +574,8 @@ class LlmScriptGenerator(
                 characterVoiceContext = characterVoiceContext,
                 episodeNumber = nextEpisodeNumber,
                 sparseJsonForLongChapter = resolvedShotCount >= ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS,
-                includeCliffhangerGuidance = trimmedSourceNovel.isBlank()
+                includeCliffhangerGuidance = trimmedSourceNovel.isBlank(),
+                forStoryboardDialogueSchema = true
             )}
             必须严格只返回纯 JSON，格式如下：
             {
@@ -1123,7 +1125,7 @@ class LlmScriptGenerator(
     ): List<FidelityDialoguePatch> = buildDeterministicFidelityPatchesImpl(episode = episode, orderedShots = orderedShots, missingDialogues = missingDialogues, characters = characters, scenes = scenes, lockedShotIds = lockedShotIds)
 
     companion object {
-        internal const val PANEL_RULES = "遵循项目画幅与视觉风格，每格定格一个动作或表情，保持视线方向和前后空间一致。用 WS 建立环境，MS/OTS 交代人物关系，CU/ECU 突出情绪。visualPrompt 仅写画面可见主体、动作、手眼微细节、景别、光影与场景；严禁将抽象情绪词（如绝望/心动/压抑/复杂）、文学比喻、对话引文或纯心理活动写入 visualPrompt，心理内容仅走 innerMonologue 或 narration。"
+        internal const val PANEL_RULES = "遵循项目画幅与视觉风格，每格定格一个动作或表情，保持视线方向和前后空间一致。用 WS 建立环境，MS/OTS 交代人物关系，CU/ECU 突出情绪。visualPrompt 仅写画面可见主体、动作、手眼微细节、景别、光影与场景；严禁将抽象情绪词（如绝望/心动/压抑/复杂）、文学比喻、对话引文或纯心理活动写入 visualPrompt，心理内容仅写入 innerMonologue（非空才输出该键），不要混入客观 narration。"
         private const val TOPTOON_PACING_AND_DUAL_SPEAKER_RULES = ToptoonScriptRules.PACING_AND_DUAL_SPEAKER_RULES
         internal val logger: Logger = Logger.getLogger(LlmScriptGenerator::class.java.name)
         fun parseShotDirectionHint(

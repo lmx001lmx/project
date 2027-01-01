@@ -103,8 +103,8 @@ class NovelSourcePlan(
     private fun id(index: Int) = "S" + (index + 1).toString().padStart(3, '0')
     val prompt = passages.mapIndexed { i, part -> "[${id(i)}] ${JsonPrimitive(part.text)}" }.joinToString("\n")
     val instructions = when (mode) {
-        ChapterScriptMode.TOPTOON_VISUAL -> "顶通商业节奏改编：按顺序覆盖全部关键剧情节点（sourceIds 不漏段），允许去文学化压缩书面过渡与冗余心理描写，将情绪视觉化进 visualPrompt；每镜另给出精炼口语化 dialogue 和必要 narration 字符串（鼓励在升温前与反应处留出连续 2～3 格零台词静音呼吸格，无对白或可画面表达时留空），并强化话末钩子。"
-        ChapterScriptMode.CREATIVE -> "允许创意改编。每镜另给出 dialogue 和 narration 字符串，无则留空。"
+        ChapterScriptMode.TOPTOON_VISUAL -> "顶通商业节奏改编：按顺序覆盖全部关键剧情节点（sourceIds 不漏段），允许去文学化压缩书面过渡与冗余心理描写，将情绪视觉化进 visualPrompt；鼓励在升温前与反应处留出连续 2～3 格零台词静音呼吸格。每镜 JSON 必须显式包含字符串键 dialogue 和 narration（无文字时填 \"\"，禁止省略键或写 null），对白精炼口语化、旁白仅写必要客观叙述；角色心声写入 innerMonologue 字符串（无则省略 innerMonologue 键，不要混入 narration）。强化话末钩子。只输出纯 JSON 本体，不要输出思考过程或英文规划前言。"
+        ChapterScriptMode.CREATIVE -> "允许创意改编。每镜 JSON 必须显式包含字符串键 dialogue 和 narration（无文字时填 \"\"，禁止省略键或写 null）；角色心声写入 innerMonologue（非空才输出该键）。只输出纯 JSON 本体，不要输出思考过程或前言。"
         ChapterScriptMode.FAITHFUL -> "严禁魔改。必须保留对白，可用 omitNarration:true 省去已画出的旁白。不要输出对白、旁白。"
         else -> "严禁魔改。程序逐字提取对白和旁白，不要输出 dialogue 或 narration。"
     }
