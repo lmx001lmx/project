@@ -24,6 +24,7 @@ import com.huangguo.drama.data.WebtoonTensionArcPreset
 import com.huangguo.drama.data.WardrobeDishevelment
 import com.huangguo.drama.data.WebtoonPanelRhythm
 import com.huangguo.drama.data.estimateModelRequestCny
+import com.huangguo.drama.domain.model.ScriptImageModelTarget
 import com.huangguo.drama.domain.model.ToptoonScriptRules
 import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
 import com.huangguo.drama.domain.model.WebtoonActionBeat
@@ -297,7 +298,8 @@ class LlmScriptGenerator(
                 episodeNumber = 1,
                 sparseJsonForLongChapter = shotsPerEpisode >= ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS,
                 includeCliffhangerGuidance = true,
-                forStoryboardDialogueSchema = true
+                forStoryboardDialogueSchema = true,
+                targetAgnesImage = currentCoroutineContext()[ScriptImageModelTarget]?.targetAgnesImage == true
             )}
             【长篇漫画脚本扩写模式】依据梗概自然展开叙事，补全角色设定和场景环境。
             必须严格只返回纯 JSON，格式如下：
@@ -575,7 +577,8 @@ class LlmScriptGenerator(
                 episodeNumber = nextEpisodeNumber,
                 sparseJsonForLongChapter = resolvedShotCount >= ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS,
                 includeCliffhangerGuidance = trimmedSourceNovel.isBlank(),
-                forStoryboardDialogueSchema = true
+                forStoryboardDialogueSchema = true,
+                targetAgnesImage = currentCoroutineContext()[ScriptImageModelTarget]?.targetAgnesImage == true
             )}
             必须严格只返回纯 JSON，格式如下：
             {
@@ -822,7 +825,8 @@ class LlmScriptGenerator(
             if (tensionArcPreset != WebtoonTensionArcPreset.AUTO) add("arc=${tensionArcPreset.name}")
             if (relationshipContext.isNotBlank()) add("rel=${relationshipContext.trim()}")
             if (characterVoiceContext.isNotBlank()) add("voice=${characterVoiceContext.trim()}")
-            if (cloudSafetyTier != null) add("safety=${cloudSafetyTier.name}")
+            val targetAgnesImage = currentCoroutineContext()[ScriptImageModelTarget]?.targetAgnesImage == true
+            if (targetAgnesImage) add("agnes=1") else if (cloudSafetyTier != null) add("safety=${cloudSafetyTier.name}")
             if (arcContextBlock.isNotBlank()) add("arcCtx=${arcContextBlock.trim()}")
         }
         val keyInputs = buildList {
@@ -879,7 +883,8 @@ class LlmScriptGenerator(
                 if (tensionArcPreset != WebtoonTensionArcPreset.AUTO) add("arc=${tensionArcPreset.name}")
                 if (relationshipContext.isNotBlank()) add("rel=${relationshipContext.trim()}")
                 if (characterVoiceContext.isNotBlank()) add("voice=${characterVoiceContext.trim()}")
-                if (cloudSafetyTier != null) add("safety=${cloudSafetyTier.name}")
+                val targetAgnesImage = currentCoroutineContext()[ScriptImageModelTarget]?.targetAgnesImage == true
+                if (targetAgnesImage) add("agnes=1") else if (cloudSafetyTier != null) add("safety=${cloudSafetyTier.name}")
                 if (initialWardrobe != WardrobeDishevelment.NEAT) add("wardrobe=${initialWardrobe.name}")
                 if (initialCharWardrobes.isNotEmpty()) {
                     add("charWardrobes=${initialCharWardrobes.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value.name}" }}")

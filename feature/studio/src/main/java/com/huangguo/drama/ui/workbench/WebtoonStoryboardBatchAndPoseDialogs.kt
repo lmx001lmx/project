@@ -154,8 +154,15 @@ private fun matchesStoryboardModelFilter(
         "sunburst" -> listOf(actual, override).any {
             it.contains("sunburst", ignoreCase = true) || it.contains("gpt-image", ignoreCase = true)
         }
-        "flash", "agnes" -> ImageModelCapabilityRegistry.isAgnesImage(actual) ||
-            (profile?.isAgnes ?: ImageModelCapabilityRegistry.isAgnesImage(id))
+        "flash", "agnes" -> {
+            val actualTrimmed = actual.trim()
+            val actualMatchesAgnesAlias = profile == null && actualTrimmed.isNotEmpty() &&
+                profiles.values.any { it.isAgnes && it.model.trim().equals(actualTrimmed, ignoreCase = true) } &&
+                profiles.values.none { !it.isAgnes && it.model.trim().equals(actualTrimmed, ignoreCase = true) }
+            ImageModelCapabilityRegistry.isAgnesImage(actual) ||
+                actualMatchesAgnesAlias ||
+                (profile?.isAgnes ?: ImageModelCapabilityRegistry.isAgnesImage(id))
+        }
         else -> listOf(actual, id, override).any { it.contains(target, ignoreCase = true) }
     }
 }

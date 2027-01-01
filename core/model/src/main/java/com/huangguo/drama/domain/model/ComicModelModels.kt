@@ -111,12 +111,14 @@ data class ImageModelConfig(
     fun supportsAgnesRatioParam(): Boolean =
         ImageModelCapabilityRegistry.supportsAgnesRatioParam(modelName, modelFamily)
 
-    fun usesReferenceMask(): Boolean = usesMagpie() && gptImageGeneration() == null
+    fun usesReferenceMask(): Boolean = (usesMagpie() && gptImageGeneration() == null) || isAgnesImage()
 
-    fun sizeForProfile(profileSize: String?, magpie: Boolean): String {
+    fun sizeForProfile(profileSize: String?, magpie: Boolean, targetIsAgnes: Boolean = false): String {
         profileSize?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-        // Avoid leaking gateway tier names to an unrelated profile that only accepts pixels.
-        return if (!magpie && usesMagpie() && size.trim().endsWith("K", true)) "960x1280" else size
+        // Avoid leaking gateway tier names (e.g. 2K from Magpie or Agnes) to a pixel-only profile.
+        val sourceUsesTier = usesMagpie() || isAgnesImage()
+        val targetAcceptsTier = magpie || targetIsAgnes
+        return if (sourceUsesTier && !targetAcceptsTier && size.trim().endsWith("K", true)) "960x1280" else size
     }
 
     fun isReadyForRemote(): Boolean = when (providerType) {

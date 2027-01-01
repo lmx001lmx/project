@@ -247,17 +247,23 @@ suspend fun DramaRepository.expandShotToSlowMotionBeats(
         relationshipContext = scriptState?.relationships?.let { formatRelationshipCardsForPrompt(it) }.orEmpty(),
         tensionArcGuidance = scriptState?.tensionArcPreset?.takeIf { it != WebtoonTensionArcPreset.AUTO }?.let { "${it.label}：${it.promptGuidance}" }.orEmpty()
     )
-    val targetModelName = withContext(Dispatchers.IO) {
-        runCatching { resolveShotImageConfig(target, targetSettings ?: ShotImageSettings()).modelName }.getOrNull()
-    }.orEmpty()
-    val cloudSafetyTier = withContext(Dispatchers.IO) {
-        runCatching { ComicBibleStore(sidecarRootDir).loadBible(project.id)?.cloudSafetyTier }.getOrNull()
+    val targetImgCfg = withContext(Dispatchers.IO) {
+        runCatching { resolveShotImageConfig(target, targetSettings ?: ShotImageSettings()) }.getOrNull()
+    }
+    val targetModelName = targetImgCfg?.modelName.orEmpty()
+    val targetContext = targetImgCfg?.let { context.copy(targetModelFamily = it.modelFamily) } ?: context
+    val cloudSafetyTier = if (targetImgCfg?.isAgnesImage() == true) {
+        null
+    } else {
+        withContext(Dispatchers.IO) {
+            runCatching { ComicBibleStore(sidecarRootDir).loadBible(project.id)?.cloudSafetyTier }.getOrNull()
+        }
     }
     val proposal = withScriptBilling(project.id) {
         val llmCfg = resolveLlmConfigForProject(project.id)
         rewriter.expandShotToSlowMotionBeats(
             config = llmCfg,
-            context = context,
+            context = targetContext,
             beatCount = safeCount,
             customInstruction = customInstruction,
             targetModelName = targetModelName,
@@ -533,6 +539,34 @@ private inline fun <T> runWave8Catching(block: () -> T): Result<T> =
 /**
  * 解析单格改写/慢动作扩镜所需的生图模型名与云端安全档位（用于自然语言生图模型的安全转译）。
  */
+data class ShotRewriteModelContext(
+    val modelName: String = "",
+    val cloudSafetyTier: WebtoonCloudSafetyTier? = null,
+    val modelFamily: com.huangguo.drama.domain.model.ImageModelFamily = com.huangguo.drama.domain.model.ImageModelFamily.AUTO
+)
+
+suspend fun DramaRepository.resolveShotRewriteModelContextWithFamily(
+    shotId: String
+): ShotRewriteModelContext = withContext(Dispatchers.IO) {
+    val cleanId = shotId.trim()
+    if (cleanId.isEmpty()) return@withContext ShotRewriteModelContext()
+    val shot = dao.getShot(cleanId)?.toDomain() ?: return@withContext ShotRewriteModelContext()
+    val settings = runCatching { readShotImageSettings(shot) }.getOrNull()
+    val imgCfg = runCatching {
+        resolveShotImageConfig(shot, settings ?: ShotImageSettings())
+    }.getOrNull()
+    val modelName = imgCfg?.modelName.orEmpty()
+    val family = imgCfg?.modelFamily ?: com.huangguo.drama.domain.model.ImageModelFamily.AUTO
+    val safetyTier = if (imgCfg?.isAgnesImage() == true) {
+        null
+    } else {
+        runCatching {
+            ComicBibleStore(sidecarRootDir).loadBible(shot.projectId)?.cloudSafetyTier
+        }.getOrNull()
+    }
+    ShotRewriteModelContext(modelName = modelName, cloudSafetyTier = safetyTier, modelFamily = family)
+}
+
 suspend fun DramaRepository.resolveShotRewriteModelContext(
     shotId: String
 ): Pair<String, WebtoonCloudSafetyTier?> = withContext(Dispatchers.IO) {
@@ -540,11 +574,16 @@ suspend fun DramaRepository.resolveShotRewriteModelContext(
     if (cleanId.isEmpty()) return@withContext "" to null
     val shot = dao.getShot(cleanId)?.toDomain() ?: return@withContext "" to null
     val settings = runCatching { readShotImageSettings(shot) }.getOrNull()
-    val modelName = runCatching {
-        resolveShotImageConfig(shot, settings ?: ShotImageSettings()).modelName
-    }.getOrNull().orEmpty()
-    val safetyTier = runCatching {
-        ComicBibleStore(sidecarRootDir).loadBible(shot.projectId)?.cloudSafetyTier
+    val imgCfg = runCatching {
+        resolveShotImageConfig(shot, settings ?: ShotImageSettings())
     }.getOrNull()
+    val modelName = imgCfg?.modelName.orEmpty()
+    val safetyTier = if (imgCfg?.isAgnesImage() == true) {
+        null
+    } else {
+        runCatching {
+            ComicBibleStore(sidecarRootDir).loadBible(shot.projectId)?.cloudSafetyTier
+        }.getOrNull()
+    }
     modelName to safetyTier
 }

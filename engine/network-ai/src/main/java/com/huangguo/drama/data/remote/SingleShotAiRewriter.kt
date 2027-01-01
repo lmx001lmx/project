@@ -29,6 +29,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 
 import com.huangguo.drama.domain.model.ComicAspectRatio
+import com.huangguo.drama.domain.model.ImageModelFamily
 import com.huangguo.drama.domain.model.LlmModelConfig
 import com.huangguo.drama.domain.model.StoryboardShot
 import com.huangguo.drama.domain.model.WebtoonActionBeat
@@ -117,7 +118,8 @@ data class ShotRewriteContext(
     val wardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
     val povMode: ShotPovMode = ShotPovMode.NONE,
     val cameraAngle: ShotCameraAngle = ShotCameraAngle.EYE_LEVEL,
-    val lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO
+    val lightingPreset: WebtoonLightingPreset = WebtoonLightingPreset.AUTO,
+    val targetModelFamily: ImageModelFamily = ImageModelFamily.AUTO
 )
 
 /**
@@ -395,7 +397,8 @@ class SingleShotAiRewriter(
                     beatCount = safeCount,
                     initialWardrobeState = context.wardrobeState,
                     targetModelName = targetModelName,
-                    cloudSafetyTier = cloudSafetyTier
+                    cloudSafetyTier = cloudSafetyTier,
+                    targetModelFamily = context.targetModelFamily
                 )
             )
         }
@@ -673,7 +676,9 @@ class SingleShotAiRewriter(
                 if (arcHint.isNotEmpty()) {
                     add("- 张力阶梯约束：$arcHint")
                 }
-                if (cloudSafetyTier != null && isNaturalLanguageCloudModel(targetModelName) && !isAgnesImageModel(targetModelName)) {
+                if (isAgnesImageModel(targetModelName, context.targetModelFamily)) {
+                    add("- ${com.huangguo.drama.domain.model.ToptoonScriptRules.AGNES_25_FLASH_SHOT_REWRITE_RULE}")
+                } else if (cloudSafetyTier != null && isNaturalLanguageCloudModel(targetModelName, context.targetModelFamily)) {
                     add("- 云端视觉安全档位（${targetModelName.trim()}）：${cloudSafetyTier.promptGuidance}")
                 }
             }
@@ -750,7 +755,7 @@ class SingleShotAiRewriter(
                 }
 
             val rawVisual = visualRaw?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackShot.visualPrompt
-            val sanitizedVisual = sanitizeRewrittenVisualPrompt(rawVisual, targetModelName, cloudSafetyTier)
+            val sanitizedVisual = sanitizeRewrittenVisualPrompt(rawVisual, targetModelName, cloudSafetyTier, fallbackContext?.targetModelFamily ?: ImageModelFamily.AUTO)
             val proposal = ShotRewriteProposal(
                 visualPrompt = sanitizedVisual,
                 dialogue = if (dialogueRaw != null) dialogueRaw.trim() else fallbackShot.dialogue,
@@ -916,7 +921,9 @@ class SingleShotAiRewriter(
                 if (context.wardrobeState != WardrobeDishevelment.NEAT) add("衣着状态锁=${context.wardrobeState.name}(${context.wardrobeState.label}，严禁回退 NEAT)")
                 if (context.povMode != ShotPovMode.NONE) add("视角=${context.povMode.label}")
                 if (context.tensionArcGuidance.isNotBlank()) add("张力约束=${context.tensionArcGuidance.trim()}")
-                if (cloudSafetyTier != null && isNaturalLanguageCloudModel(targetModelName) && !isAgnesImageModel(targetModelName)) {
+                if (isAgnesImageModel(targetModelName, context.targetModelFamily)) {
+                    add(com.huangguo.drama.domain.model.ToptoonScriptRules.AGNES_25_FLASH_SHOT_REWRITE_RULE)
+                } else if (cloudSafetyTier != null && isNaturalLanguageCloudModel(targetModelName, context.targetModelFamily)) {
                     add("云端视觉安全档位(${targetModelName.trim()})=${cloudSafetyTier.promptGuidance}")
                 }
             }.takeIf { it.isNotEmpty() }?.let { "\n导演 V2 锁定上下文：${it.joinToString("；")}" }.orEmpty()
@@ -955,7 +962,7 @@ class SingleShotAiRewriter(
             val parsed = beatsArray.filterIsInstance<JsonObject>().mapNotNull { item ->
                 val visual = item.firstString("visualPrompt", "visual_prompt")?.trim().orEmpty()
                 if (visual.isEmpty()) return@mapNotNull null
-                val sanitizedVisual = sanitizeRewrittenVisualPrompt(visual, targetModelName, cloudSafetyTier)
+                val sanitizedVisual = sanitizeRewrittenVisualPrompt(visual, targetModelName, cloudSafetyTier, fallbackContext?.targetModelFamily ?: ImageModelFamily.AUTO)
                 SlowMotionBeatItem(
                     scale = item.firstEnumOrDefault(fallbackShot.scale, ShotScale.entries, "scale"),
                     visualPrompt = sanitizedVisual,
@@ -1057,13 +1064,14 @@ class SingleShotAiRewriter(
             beatCount: Int = 4,
             initialWardrobeState: WardrobeDishevelment = WardrobeDishevelment.NEAT,
             targetModelName: String = "",
-            cloudSafetyTier: WebtoonCloudSafetyTier? = null
+            cloudSafetyTier: WebtoonCloudSafetyTier? = null,
+            targetModelFamily: ImageModelFamily = ImageModelFamily.AUTO
         ): SlowMotionExpansionProposal {
             val safeCount = beatCount.coerceIn(3, 5)
             val baseVisual = shot.visualPrompt.trim().ifBlank { "两人近距离对峙的暧昧瞬间" }
             val stages = WardrobeDishevelment.FULL_UNDRESS_PROGRESSION
             val startOrd = initialWardrobeState.ordinal
-            val allowFullUndress = isAgnesImageModel(targetModelName) ||
+            val allowFullUndress = isAgnesImageModel(targetModelName, targetModelFamily) ||
                 cloudSafetyTier == WebtoonCloudSafetyTier.RAW_UNCENSORED ||
                 startOrd >= WardrobeDishevelment.HEAVY_TENSION.ordinal
             val maxOrd = if (allowFullUndress) stages.lastIndex else WardrobeDishevelment.OUTERWEAR_REMOVED.ordinal
@@ -1090,7 +1098,7 @@ class SingleShotAiRewriter(
             val template = listOf(
                 SlowMotionBeatItem(
                     scale = ShotScale.CU,
-                    visualPrompt = sanitizeRewrittenVisualPrompt(beat1Prompt, targetModelName, cloudSafetyTier),
+                    visualPrompt = sanitizeRewrittenVisualPrompt(beat1Prompt, targetModelName, cloudSafetyTier, targetModelFamily),
                     dialogue = "",
                     emotionMood = shot.emotionMood.ifBlank { "暧昧凝视" },
                     cameraAngle = ShotCameraAngle.POV,
@@ -1102,7 +1110,7 @@ class SingleShotAiRewriter(
                 ),
                 SlowMotionBeatItem(
                     scale = ShotScale.ECU,
-                    visualPrompt = sanitizeRewrittenVisualPrompt(beat2Prompt, targetModelName, cloudSafetyTier),
+                    visualPrompt = sanitizeRewrittenVisualPrompt(beat2Prompt, targetModelName, cloudSafetyTier, targetModelFamily),
                     dialogue = "",
                     emotionMood = "感官特写",
                     cameraAngle = ShotCameraAngle.DETAIL_INSERT,
@@ -1113,7 +1121,7 @@ class SingleShotAiRewriter(
                 ),
                 SlowMotionBeatItem(
                     scale = ShotScale.CU,
-                    visualPrompt = sanitizeRewrittenVisualPrompt(beat3Prompt, targetModelName, cloudSafetyTier),
+                    visualPrompt = sanitizeRewrittenVisualPrompt(beat3Prompt, targetModelName, cloudSafetyTier, targetModelFamily),
                     dialogue = shot.dialogue,
                     narration = shot.narration.trim(),
                     innerMonologue = "",
@@ -1134,7 +1142,8 @@ class SingleShotAiRewriter(
                     visualPrompt = sanitizeRewrittenVisualPrompt(
                         "$baseVisual；双人空间张力高潮定格，光影明暗对比拉满，情绪与肢体层次清晰",
                         targetModelName,
-                        cloudSafetyTier
+                        cloudSafetyTier,
+                        targetModelFamily
                     ),
                     dialogue = "",
                     emotionMood = "高潮张力",
@@ -1150,7 +1159,8 @@ class SingleShotAiRewriter(
                     visualPrompt = sanitizeRewrittenVisualPrompt(
                         "$baseVisual；余韵缓释特写，散落碎发与微湿锁骨在逆光中留白，视线久久未移开",
                         targetModelName,
-                        cloudSafetyTier
+                        cloudSafetyTier,
+                        targetModelFamily
                     ),
                     dialogue = "",
                     emotionMood = "余韵留白",
@@ -1184,10 +1194,11 @@ class SingleShotAiRewriter(
         private fun sanitizeRewrittenVisualPrompt(
             visualPrompt: String,
             targetModelName: String,
-            cloudSafetyTier: WebtoonCloudSafetyTier?
+            cloudSafetyTier: WebtoonCloudSafetyTier?,
+            targetModelFamily: ImageModelFamily = ImageModelFamily.AUTO
         ): String {
             if (cloudSafetyTier == null || visualPrompt.isBlank()) return visualPrompt
-            if (!isNaturalLanguageCloudModel(targetModelName) || isAgnesImageModel(targetModelName)) return visualPrompt
+            if (!isNaturalLanguageCloudModel(targetModelName, targetModelFamily) || isAgnesImageModel(targetModelName, targetModelFamily)) return visualPrompt
             return cloudSafetyTier.sanitizeCloudVisualPrompt(visualPrompt)
         }
 

@@ -475,6 +475,7 @@ data class ComicPanelCandidate(
     val createdAtMs: Long = System.currentTimeMillis(),
     val drawnStyle: ComicStyleSnapshot? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val actualModelName: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val actualModelFamily: String = "",
     @EncodeDefault(EncodeDefault.Mode.NEVER) val routeReason: String = "",
     @EncodeDefault(EncodeDefault.Mode.NEVER) val review: ComicPanelQualityReport? = null
 )
@@ -553,6 +554,7 @@ data class ComicPanel(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val plannedStates: List<com.huangguo.drama.domain.model.CharacterSceneState> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val observedStates: List<com.huangguo.drama.domain.model.CharacterSceneState> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val actualModelName: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val actualModelFamily: String = "",
     @EncodeDefault(EncodeDefault.Mode.NEVER) val routeReason: String = "",
     // Request-only: the project lock replaces the built-in style prefix, never the no-text constraint.
     @kotlinx.serialization.Transient val customStyleApplied: Boolean = false

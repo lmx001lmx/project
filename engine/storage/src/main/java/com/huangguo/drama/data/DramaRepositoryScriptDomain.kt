@@ -536,6 +536,20 @@ internal suspend fun DramaRepository.mergeEpisodeWithNextImpl(
     updatedMergedCurrent
 }
 
+private suspend fun DramaRepository.resolveScriptAgnesAndSafety(
+    projectId: String
+): Pair<Boolean, com.huangguo.drama.domain.model.WebtoonCloudSafetyTier?> {
+    val isAgnes = runCatching { resolveImageConfigForProject(projectId).isAgnesImage() }.getOrDefault(false)
+    val safetyTier = if (isAgnes) {
+        null
+    } else {
+        runCatching {
+            com.huangguo.drama.comic.ComicBibleStore(sidecarRootDir).loadBible(projectId)?.cloudSafetyTier
+        }.getOrNull()
+    }
+    return isAgnes to safetyTier
+}
+
 internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
     projectId: String,
     premise: String,
@@ -559,10 +573,11 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
             DialogueProofreader.formatCharacterVoiceFingerprintsForPrompt(chars, profiles)
         } else ""
     }.getOrDefault("")
+    val (targetAgnesImage, scriptSafetyTier) = resolveScriptAgnesAndSafety(projectId)
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
     val rawResult = withScriptExecutionConfig {
         val llmCfg = resolveLlmConfigForProject(projectId)
-        withContext(checkpointCommit) {
+        withContext(checkpointCommit + com.huangguo.drama.domain.model.ScriptImageModelTarget(targetAgnesImage)) {
             withScriptBilling(projectId) { scriptGenerator.generateEpisodesAndShots(
                 projectId = projectId,
                 title = project.title,
@@ -579,6 +594,7 @@ internal suspend fun DramaRepository.generateScriptAndStoryboardImpl(
                 tensionArcPreset = webtoonScriptState.tensionArcPreset,
                 relationshipContext = relationshipBlock,
                 characterVoiceContext = voiceBlock,
+                cloudSafetyTier = scriptSafetyTier,
                 budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
             ) }
         }
@@ -685,10 +701,11 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
             DialogueProofreader.formatCharacterVoiceFingerprintsForPrompt(characters, profiles)
         } else ""
     }.getOrDefault("")
+    val (targetAgnesImage, scriptSafetyTier) = resolveScriptAgnesAndSafety(projectId)
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
     val continuation = withScriptExecutionConfig {
         val llmCfg = resolveLlmConfigForProject(projectId)
-        withContext(checkpointCommit) {
+        withContext(checkpointCommit + com.huangguo.drama.domain.model.ScriptImageModelTarget(targetAgnesImage)) {
             withScriptBilling(projectId) { scriptGenerator.generateNextEpisodeContinuation(
                 config = llmCfg,
                 project = project,
@@ -699,7 +716,8 @@ internal suspend fun DramaRepository.generateNextEpisodeImpl(projectId: String):
                 budgetGate = { est, label -> assertWithinBudget(projectId, est, label) },
                 tensionArcPreset = webtoonScriptState.tensionArcPreset,
                 relationshipContext = relationshipBlock,
-                characterVoiceContext = characterVoiceBlock
+                characterVoiceContext = characterVoiceBlock,
+                cloudSafetyTier = scriptSafetyTier
             ) }
         }
     }
@@ -800,10 +818,11 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
     val startEpisodeNumber = (existingSummaries.maxOfOrNull { it.episodeNumber } ?: 0) + 1
     val safeTargetCount = targetEpisodeCount.coerceAtLeast(1)
 
+    val (targetAgnesImage, scriptSafetyTier) = resolveScriptAgnesAndSafety(projectId)
     val checkpointCommit = com.huangguo.drama.data.remote.ScriptCheckpointCommit()
     val generatedResults = withScriptExecutionConfig {
         val llmCfg = resolveLlmConfigForProject(projectId)
-        withContext(checkpointCommit) {
+        withContext(checkpointCommit + com.huangguo.drama.domain.model.ScriptImageModelTarget(targetAgnesImage)) {
             withScriptBilling(projectId) { scriptGenerator.splitNovelIntoEpisodes(
                 config = llmCfg,
                 project = project,
@@ -814,6 +833,7 @@ internal suspend fun DramaRepository.importNovelAndSplitEpisodesImpl(
                 scenes = existingScenes,
                 firstEpisodeNumber = startEpisodeNumber,
                 previousChapterSummary = recentStoryMemory(projectId, existingSummaries.sortedByDescending { it.episodeNumber }.map { it.id }),
+                cloudSafetyTier = scriptSafetyTier,
                 budgetGate = { est, label -> assertWithinBudget(projectId, est, label) }
             ) }
         }
@@ -1156,7 +1176,8 @@ private suspend fun DramaRepository.adaptClaimedChapter(
         if (onlyIfEmpty && beforeRequest.isNotEmpty()) return@withScriptExecutionConfig null
         check(beforeRequest == shotsAtStart && dao.getEpisode(episode.id)?.toDomain() == episode &&
             originalShots.none { isShotLocked(it.id) || it.hasActiveShotWork() }) { "章节或分镜已变更，已取消拆解" }
-        withContext(checkpointCommit) {
+        val (targetAgnesImage, scriptSafetyTier) = resolveScriptAgnesAndSafety(project.id)
+        withContext(checkpointCommit + com.huangguo.drama.domain.model.ScriptImageModelTarget(targetAgnesImage)) {
             withScriptBilling(project.id) { scriptGenerator.adaptNovelChapterFaithfully(
                 config = llmConfig,
                 project = if (revisionFeedback.isBlank()) project else project.copy(
@@ -1179,6 +1200,7 @@ private suspend fun DramaRepository.adaptClaimedChapter(
                 tensionArcPreset = webtoonScriptState.tensionArcPreset,
                 relationshipContext = relationshipBlock,
                 characterVoiceContext = characterVoiceBlock,
+                cloudSafetyTier = scriptSafetyTier,
                 initialWardrobe = prevEpisodeCarryOver.wardrobe,
                 initialCharWardrobes = prevEpisodeCarryOver.charWardrobes
             ) }

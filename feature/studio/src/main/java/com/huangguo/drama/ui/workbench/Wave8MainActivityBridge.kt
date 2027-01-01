@@ -20,7 +20,8 @@ import com.huangguo.drama.data.dismissRelationshipProposal
 import com.huangguo.drama.data.expandShotToSlowMotionBeats
 import com.huangguo.drama.data.formatRelationshipCardsForPrompt
 import com.huangguo.drama.data.getProjectWebtoonScriptState
-import com.huangguo.drama.data.resolveShotRewriteModelContext
+import com.huangguo.drama.data.ShotRewriteModelContext
+import com.huangguo.drama.data.resolveShotRewriteModelContextWithFamily
 import com.huangguo.drama.data.loadCharacterContinuityProfiles
 import com.huangguo.drama.data.loadSceneSpatialAnchors
 import com.huangguo.drama.data.saveCharacterContinuityProfile
@@ -53,7 +54,6 @@ import com.huangguo.drama.domain.model.WebtoonActionBeat
 import com.huangguo.drama.domain.model.WebtoonCompositeLayout
 import com.huangguo.drama.domain.model.WebtoonEyeLine
 import com.huangguo.drama.domain.model.WebtoonGutterTransition
-import com.huangguo.drama.domain.model.WebtoonCloudSafetyTier
 import com.huangguo.drama.data.WebtoonMicroExpression
 import com.huangguo.drama.data.DetailInsertFocus
 import com.huangguo.drama.data.TwoShotSpatialAnchor
@@ -428,7 +428,7 @@ fun Wave8StudioModalHost(
         val sceneAnchorState = remember(project.id, targetShot.id) { mutableStateOf("") }
         val shotSettingsState = remember(project.id, targetShot.id) { mutableStateOf<ShotImageSettings?>(null) }
         val tensionArcGuidanceState = remember(project.id, targetShot.id) { mutableStateOf("") }
-        val rewriteModelContext = remember(project.id, targetShot.id) { mutableStateOf("" to null as WebtoonCloudSafetyTier?) }
+        val rewriteModelContext = remember(project.id, targetShot.id) { mutableStateOf(ShotRewriteModelContext()) }
         LaunchedEffect(project.id, targetShot.id) {
             val loaded = withContext(Dispatchers.IO) {
                 val scriptState = runCatchingCancellable { repo.getProjectWebtoonScriptState(project.id) }.getOrNull()
@@ -454,8 +454,8 @@ fun Wave8StudioModalHost(
                         .orEmpty()
                 }.getOrDefault("")
                 val modelCtx = runCatchingCancellable {
-                    repo.resolveShotRewriteModelContext(targetShot.id)
-                }.getOrDefault("" to null)
+                    repo.resolveShotRewriteModelContextWithFamily(targetShot.id)
+                }.getOrDefault(ShotRewriteModelContext())
                 listOf(relCtx, arcCtx, shotSettings, voiceCtx, sceneHint, modelCtx)
             }
             relationshipContextState.value = loaded[0] as String
@@ -463,8 +463,7 @@ fun Wave8StudioModalHost(
             shotSettingsState.value = loaded[2] as ShotImageSettings?
             voiceContextState.value = loaded[3] as String
             sceneAnchorState.value = loaded[4] as String
-            @Suppress("UNCHECKED_CAST")
-            rewriteModelContext.value = loaded[5] as Pair<String, WebtoonCloudSafetyTier?>
+            rewriteModelContext.value = loaded[5] as ShotRewriteModelContext
         }
         val curSettings = shotSettingsState.value
         val rewriteContext = ShotSettingsMapper.toRewriteContext(
@@ -481,7 +480,7 @@ fun Wave8StudioModalHost(
             characterVoiceContext = voiceContextState.value,
             sceneAnchorHint = sceneAnchorState.value,
             tensionArcGuidance = tensionArcGuidanceState.value
-        )
+        ).copy(targetModelFamily = rewriteModelContext.value.modelFamily)
         // Key on stable identity so async context hydration never destroys active rewrite state.
         androidx.compose.runtime.key(project.id, targetShot.id, llmConfig) {
             val applyingRewrite = remember(project.id, targetShot.id) { mutableStateOf(false) }
@@ -500,8 +499,8 @@ fun Wave8StudioModalHost(
                             context = rewriteContext,
                             preset = preset,
                             customInstruction = instruction,
-                            targetModelName = rewriteModelContext.value.first,
-                            cloudSafetyTier = rewriteModelContext.value.second,
+                            targetModelName = rewriteModelContext.value.modelName,
+                            cloudSafetyTier = rewriteModelContext.value.cloudSafetyTier,
                             budgetGate = { amount, label ->
                                 repo.assertWithinBudget(project.id, amount, label)
                             }

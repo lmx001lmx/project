@@ -284,4 +284,164 @@ class AgnesAndSunburstAdaptationTest {
         assertTrue(IllegalStateException("Request rejected by safety moderation filter").isModerationRefusal())
         assertFalse(IllegalStateException("HTTP 502 Bad Gateway").isModerationRefusal())
     }
+
+    @Test
+    fun agnes25FlashAdaptationRegressionChecks() {
+        // 1. Regex matches agnes2.5-flash / agnes25-flash variants
+        assertTrue(
+            ImageModelConfig(
+                providerType = ImageProviderType.OPENAI_COMPAT,
+                modelName = "agnes2.5-flash"
+            ).isAgnesImage()
+        )
+        val agnesCompact = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            modelName = "provider/agnes25-flash",
+            maxReferenceImages = 8,
+            size = "2K"
+        )
+        assertTrue(agnesCompact.isAgnesImage())
+        assertTrue(agnesCompact.isAgnes25Flash())
+        assertTrue(agnesCompact.supportsAgnesRatioParam())
+        assertEquals(4, agnesCompact.effectiveReferenceLimit())
+        // 1b. Non-Magpie Agnes base with 2K tier must not leak "2K" to a pixel-only profile, while keeping "2K" for Agnes targets
+        assertEquals("960x1280", agnesCompact.sizeForProfile(null, magpie = false, targetIsAgnes = false))
+        assertEquals("2K", agnesCompact.sizeForProfile(null, magpie = false, targetIsAgnes = true))
+        val agnesOtherVer = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            modelName = "agnes-image-250"
+        )
+        assertFalse(agnesOtherVer.isAgnes25Flash())
+        assertFalse(agnesOtherVer.supportsAgnesRatioParam())
+
+        // 2. usesReferenceMask() returns true for Agnes (enabling image-to-image / inpaint reference mask flow)
+        val agnesConfig = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            modelName = "agnes-image-2.5-flash"
+        )
+        assertTrue(agnesConfig.usesReferenceMask())
+        val agnesAlias = ImageModelConfig(
+            providerType = ImageProviderType.OPENAI_COMPAT,
+            modelName = "group/t",
+            modelFamily = ImageModelFamily.AGNES_IMAGE_25_FLASH
+        )
+        assertTrue(agnesAlias.usesReferenceMask())
+
+        // 3. resolveAgnesSizeTier maps 960x1280 and Flash preset 960x1440 to 1K while keeping 1472x2624 at 2K
+        assertEquals("1K", resolveAgnesSizeTier("960x1280"))
+        assertEquals("1K", resolveAgnesSizeTier("960x1440"))
+        assertEquals("2K", resolveAgnesSizeTier("1472x2624"))
+
+        // 4. frontLoadAgnesStyle preserves newline-delimited style clause under budget
+        val newlineRaw = "主体画面：夜晚窗边独坐\n视觉画风：2D韩漫厚涂，柔和漫反射光\n角色锁定：黑发白衬衫"
+        val compacted = compactPromptForNaturalLanguageCloud(
+            prompt = newlineRaw,
+            modelName = "agnes-image-2.5-flash",
+            maxChars = 600
+        )
+        assertTrue("换行分隔下也应将视觉画风前置: $compacted", compacted.startsWith("视觉画风："))
+
+        // 5. SingleShotAiRewriter honors targetModelFamily for relay aliases (e.g. group/t -> AGNES_IMAGE_25_FLASH)
+        val shot = StoryboardShot(
+            id = "s_agnes",
+            episodeId = "e1",
+            projectId = "p1",
+            shotIndex = 0,
+            scale = ShotScale.CU,
+            visualPrompt = "近景对视",
+            dialogue = ""
+        )
+        val rewriteCtx = ShotRewriteContext(
+            projectTitle = "测试",
+            episodeTitle = "第一话",
+            previousShot = null,
+            currentShot = shot,
+            nextShot = null,
+            targetModelFamily = ImageModelFamily.AGNES_IMAGE_25_FLASH
+        )
+        val agnesPrompt = SingleShotAiRewriter.buildRewritePrompt(
+            context = rewriteCtx,
+            preset = ShotRewritePreset.PANEL_COMPOSITION,
+            targetModelName = "group/t",
+            cloudSafetyTier = com.huangguo.drama.domain.model.WebtoonCloudSafetyTier.CLASSIC_IMPLIED
+        )
+        assertFalse(
+            "中转别名显式绑定 Agnes 家族时不应注入云端视觉安全档位: $agnesPrompt",
+            agnesPrompt.contains("云端视觉安全档位")
+        )
+        val sunburstPrompt = SingleShotAiRewriter.buildRewritePrompt(
+            context = rewriteCtx.copy(targetModelFamily = ImageModelFamily.GPT_IMAGE_26_SUNBURST),
+            preset = ShotRewritePreset.PANEL_COMPOSITION,
+            targetModelName = "group/t",
+            cloudSafetyTier = com.huangguo.drama.domain.model.WebtoonCloudSafetyTier.CLASSIC_IMPLIED
+        )
+        assertTrue(
+            "中转别名显式绑定 Sunburst 家族时应注入云端视觉安全档位: $sunburstPrompt",
+            sunburstPrompt.contains("云端视觉安全档位")
+        )
+    }
+
+    @Test
+    fun scriptAndStoryboardAdaptForAgnes25Flash() {
+        // 1. ToptoonScriptRules.buildSharedWebtoonPromptBlock bypasses cloudSafetyTier and injects Agnes rules
+        val agnesBlock = com.huangguo.drama.domain.model.ToptoonScriptRules.buildSharedWebtoonPromptBlock(
+            enableToptoonRules = true,
+            cloudSafetyTier = com.huangguo.drama.domain.model.WebtoonCloudSafetyTier.CLASSIC_IMPLIED,
+            targetAgnesImage = true
+        )
+        assertTrue("Agnes 剧本规则应注入目标模型适配段落: $agnesBlock", agnesBlock.contains("Agnes Image 2.5 Flash"))
+        assertFalse("Agnes 剧本模式不应注入商业过审含蓄借位软化指令: $agnesBlock", agnesBlock.contains("含蓄借位"))
+
+        val nonAgnesBlock = com.huangguo.drama.domain.model.ToptoonScriptRules.buildSharedWebtoonPromptBlock(
+            enableToptoonRules = true,
+            cloudSafetyTier = com.huangguo.drama.domain.model.WebtoonCloudSafetyTier.CLASSIC_IMPLIED,
+            targetAgnesImage = false
+        )
+        assertTrue("非 Agnes 剧本模式应保留云端安全档位指引: $nonAgnesBlock", nonAgnesBlock.contains("含蓄借位"))
+        assertFalse("非 Agnes 剧本模式不应注入 Agnes 规则: $nonAgnesBlock", nonAgnesBlock.contains("Agnes Image 2.5 Flash"))
+
+        // 2. ComicScriptAdapter.applyAgnesScriptGuidance injects Agnes guidance before JSON Schema
+        val baseMessages = com.huangguo.drama.comic.ComicScriptAdapter.buildComicScriptMessages(
+            chapterTitle = "第一章",
+            chapterText = "浴室水雾弥漫，两人四目相对。",
+            enableToptoonRules = true
+        )
+        val agnesMessages = com.huangguo.drama.comic.ComicScriptAdapter.applyAgnesScriptGuidance(
+            messages = baseMessages,
+            targetAgnesImage = true
+        )
+        val sysContent = agnesMessages.first().content
+        assertTrue("漫画剧本系统提示词应包含 Agnes 适配规则", sysContent.contains("Agnes Image 2.5 Flash"))
+        assertTrue(
+            "Agnes 规则应插入在 JSON Schema 之前",
+            sysContent.indexOf("Agnes Image 2.5 Flash") < sysContent.indexOf("【JSON Schema】")
+        )
+
+        // 3. SingleShotAiRewriter injects Agnes rewrite guidance for relay alias bound to AGNES_IMAGE_25_FLASH
+        val shot = StoryboardShot(
+            id = "s_agnes_rw",
+            episodeId = "e1",
+            projectId = "p1",
+            shotIndex = 0,
+            scale = ShotScale.CU,
+            visualPrompt = "近景对视",
+            dialogue = ""
+        )
+        val rewriteCtx = ShotRewriteContext(
+            projectTitle = "测试",
+            episodeTitle = "第一话",
+            previousShot = null,
+            currentShot = shot,
+            nextShot = null,
+            targetModelFamily = ImageModelFamily.AGNES_IMAGE_25_FLASH
+        )
+        val rewritePrompt = SingleShotAiRewriter.buildRewritePrompt(
+            context = rewriteCtx,
+            preset = ShotRewritePreset.PANEL_COMPOSITION,
+            targetModelName = "group/t",
+            cloudSafetyTier = com.huangguo.drama.domain.model.WebtoonCloudSafetyTier.CLASSIC_IMPLIED
+        )
+        assertTrue("单镜改写应注入 Agnes 2.5 Flash 专属规则: $rewritePrompt", rewritePrompt.contains("Agnes Image 2.5 Flash"))
+        assertFalse("单镜改写对 Agnes 别名不应注入安全档位: $rewritePrompt", rewritePrompt.contains("云端视觉安全档位"))
+    }
 }

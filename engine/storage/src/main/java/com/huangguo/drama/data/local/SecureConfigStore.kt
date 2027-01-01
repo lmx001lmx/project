@@ -1090,7 +1090,7 @@ private fun AgentModelSlotStore.resolveShotProfile(imageProfile: AgentModelProfi
         baseUrl = targetBaseUrl,
         modelName = targetModelName,
         apiKey = resolvedKey,
-        size = fallback.sizeForProfile(imageProfile.imageSize, magpie),
+        size = fallback.sizeForProfile(imageProfile.imageSize, magpie, targetIsAgnes = omitGptDefaults),
         quality = imageProfile.imageQuality?.trim() ?: if (omitGptDefaults) "" else fallback.quality,
         outputFormat = imageProfile.imageOutputFormat?.trim() ?: if (omitGptDefaults) "" else fallback.outputFormat,
         inputFidelity = imageProfile.imageInputFidelity?.trim() ?: if (omitGptDefaults) "" else fallback.inputFidelity,

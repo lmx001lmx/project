@@ -1151,11 +1151,11 @@ object PromptCompiler {
             sections += "【世界观考据锁】$worldLock"
         }
 
-        val storyBibleAnchor = sanitizeStoryBibleNotes(project.storyBibleNotes).let {
-            if (compactForCloudNl) it.take(180) else it
-        }
-        if (storyBibleAnchor.isNotEmpty()) {
-            sections += "【全书美术与时代设定锚点（Story Bible）】$storyBibleAnchor"
+        if (!compactForCloudNl) {
+            val storyBibleAnchor = sanitizeStoryBibleNotes(project.storyBibleNotes)
+            if (storyBibleAnchor.isNotEmpty()) {
+                sections += "【全书美术与时代设定锚点（Story Bible）】$storyBibleAnchor"
+            }
         }
 
         return sections.joinToString("\n")

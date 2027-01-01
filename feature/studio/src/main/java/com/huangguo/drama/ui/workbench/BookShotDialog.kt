@@ -25,11 +25,18 @@ import kotlinx.coroutines.ensureActive
 internal data class BookShotMatch(val shot: StoryboardShot, val label: String)
 
 internal fun bookShotMatches(
-    shots: List<StoryboardShot>, numbers: Map<String, Int>, agnes: Boolean, overrides: Set<String>
+    shots: List<StoryboardShot>,
+    numbers: Map<String, Int>,
+    agnes: Boolean,
+    overrides: Set<String>,
+    agnesModelNames: Set<String> = emptySet()
 ): List<BookShotMatch> = shots.mapNotNull { shot ->
     val number = numbers[shot.episodeId] ?: return@mapNotNull null
     val reason = if (agnes) {
-        val rendered = shot.keyframeLocalPath.isNotBlank() && ImageModelCapabilityRegistry.isAgnesImage(shot.modelName)
+        val rendered = shot.keyframeLocalPath.isNotBlank() && (
+            ImageModelCapabilityRegistry.isAgnesImage(shot.modelName) ||
+                shot.modelName.trim().lowercase() in agnesModelNames
+            )
         when {
             rendered && shot.id in overrides -> "成图和指定模型均为 Agnes"
             rendered -> "成图使用 Agnes"
@@ -50,6 +57,9 @@ internal fun BookShotDialog(
 ) {
     val numbers = remember(episodes) { episodes.associate { it.id to it.episodeNumber } }
     val profiles = remember(actions?.models) { actions?.models.orEmpty().filter { it.isAgnes }.map { it.id }.toSet() }
+    val agnesModelNames = remember(actions?.models) {
+        actions?.models.orEmpty().filter { it.isAgnes }.map { it.model.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+    }
     val loader = actions?.loadChapterDirections
     var overrides by remember { mutableStateOf(emptySet<String>()) }
     var progress by remember { mutableStateOf("") }
@@ -73,7 +83,9 @@ internal fun BookShotDialog(
         overrides = matches
         progress = if (failures > 0) "$failures 章设置读取失败，结果可能不完整" else ""
     }
-    val matches = remember(shots, numbers, agnes, overrides) { bookShotMatches(shots, numbers, agnes, overrides) }
+    val matches = remember(shots, numbers, agnes, overrides, agnesModelNames) {
+        bookShotMatches(shots, numbers, agnes, overrides, agnesModelNames)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text((if (agnes) "全书 Agnes" else "全书失败") + " · ${matches.size} 镜") },

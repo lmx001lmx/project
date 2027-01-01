@@ -314,7 +314,7 @@ class ImageGenerationService(
             projectStyle = projectStyle,
             storyBibleNotes = storyBibleNotes,
             customNegativePrompt = effectiveTurnaroundNeg,
-            cloudSafetyTier = if (isNlOpenAi) cloudCtx?.cloudSafetyTier else null,
+            cloudSafetyTier = if (isNlOpenAi && !isAgnesImageModel(config.modelName, effectiveFamily)) cloudCtx?.cloudSafetyTier else null,
             sanitizeForNlCloud = isNlOpenAi
         )
         val useRemote = config.providerType != ImageProviderType.LOCAL_KEYFRAME && config.isReadyForRemote()
@@ -617,7 +617,7 @@ class ImageGenerationService(
             rawSize.equals("1280*720", ignoreCase = true)
         val panelPreset = comicImageSize(ratioTrimmed) ?: ComicAspectRatio.fromRatio(ratioTrimmed).imageSize
         if (config.providerType == ImageProviderType.OPENAI_COMPAT && !isDefaultOrBlank &&
-            (comicStaging || (config.usesMagpie() && rawSize.endsWith("K", true) && ratioTrimmed.isNotBlank()))) {
+            (comicStaging || ((config.usesMagpie() || config.isAgnesImage()) && rawSize.endsWith("K", true) && ratioTrimmed.isNotBlank()))) {
             return sizedForAspect(config, rawSize, panelPreset)
         }
         val requestedSize = when {
@@ -713,7 +713,9 @@ class ImageGenerationService(
                         (comicStaging || cloudCtxSafe?.compactPromptForNl == true) &&
                         safeNeg.isNotBlank()
                     val avoidReserve = if (appendAvoid) safeNeg.length + 9 else 0
+                    val isAgnes = isAgnesImageModel(effectiveConfig.modelName, effectiveFamily)
                     val shouldCompact = cloudCtxSafe?.compactPromptForNl == true ||
+                        isAgnes ||
                         effectiveFamily != ImageModelFamily.AUTO ||
                         (cloudCtxSafe?.compactPromptForNl != false && comicStaging)
                     val compacted = if (shouldCompact) {
@@ -803,9 +805,13 @@ class ImageGenerationService(
     ): GeneratedKeyframeResult {
         val cleanInstruction = editInstruction.trim()
         require(cleanInstruction.isNotEmpty()) { "局部重绘指令不能为空" }
-        val outputFile = keyframeOutputFile(outputName, config)
-        val effectiveSize = resolveEffectiveSize(config, aspectRatio)
-        val effectiveConfig = if (effectiveSize == config.size) config else config.copy(size = effectiveSize)
+        val editCloudCtx = coroutineContext[CloudImagePanelContext]
+        val editFamily = editCloudCtx?.modelFamily?.takeIf { it != ImageModelFamily.AUTO }
+            ?: config.modelFamily
+        val familyConfig = if (editFamily == config.modelFamily) config else config.copy(modelFamily = editFamily)
+        val outputFile = keyframeOutputFile(outputName, familyConfig)
+        val effectiveSize = resolveEffectiveSize(familyConfig, aspectRatio)
+        val effectiveConfig = if (effectiveSize == familyConfig.size) familyConfig else familyConfig.copy(size = effectiveSize)
         if (effectiveConfig.providerType == ImageProviderType.OPENAI_COMPAT) {
             require(effectiveConfig.effectiveReferenceLimit() > 0) { "局部重绘至少需要原图，请提高参考图上限" }
         }
@@ -828,9 +834,6 @@ class ImageGenerationService(
             localMask != null &&
             maskRatio != null &&
             maskRatio > 0f
-        val editCloudCtx = coroutineContext[CloudImagePanelContext]
-        val editFamily = editCloudCtx?.modelFamily?.takeIf { it != ImageModelFamily.AUTO }
-            ?: effectiveConfig.modelFamily
         val cleanNegative = sanitizeNegativeForNaturalLanguageCloud(effectiveConfig.modelName, negativePrompt, editFamily)
         val editPrefix = "Regional inpaint edit on the original frame: "
         val editKeepSuffix = ". Strictly keep unmasked areas consistent in linework, colors, lighting and character identity."
@@ -918,7 +921,7 @@ class ImageGenerationService(
         } else {
             maskNativeFallbackReason = when {
                 fullFrame -> "未检测到有效涂抹选区，按整图重绘处理"
-                effectiveConfig.usesReferenceMask() -> "Magpie 使用参考蒙版引导重绘"
+                effectiveConfig.usesReferenceMask() -> if (effectiveConfig.isAgnesImage()) "Agnes 使用参考蒙版引导重绘" else "Magpie 使用参考蒙版引导重绘"
                 effectiveConfig.providerType != ImageProviderType.OPENAI_COMPAT &&
                     effectiveConfig.providerType != ImageProviderType.DASHSCOPE_WANX_IMG &&
                     effectiveConfig.providerType != ImageProviderType.COMFYUI -> "当前模型仅支持参考图引导重绘"
@@ -936,11 +939,18 @@ class ImageGenerationService(
             .takeIf { it.isNotEmpty() }
             ?: throw AdapterException(0, "缺少原图参考地址，未执行参考重绘，请检查图床配置")
 
-        val refs = buildList {
+        val baseRefs = buildList {
             add(originalRef)
             maskReferenceUrl?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-            addAll(referenceImageUrls)
         }.distinct()
+        val extraRefs = referenceImageUrls.map(String::trim).filter { it.isNotEmpty() && it !in baseRefs }.distinct()
+        val cappedExtraRefs = if (effectiveConfig.isAgnesImage()) {
+            val remaining = (effectiveConfig.effectiveReferenceLimit() - baseRefs.size).coerceAtLeast(0)
+            extraRefs.take(remaining)
+        } else {
+            extraRefs
+        }
+        val refs = baseRefs + cappedExtraRefs
         val referencePrompt = if (!maskReferenceUrl.isNullOrBlank() && maskReferenceUrl.trim() != originalRef) {
             "$combinedPrompt Use the first image as the original. Edit only the white area of the second image's mask and preserve the black area."
         } else combinedPrompt

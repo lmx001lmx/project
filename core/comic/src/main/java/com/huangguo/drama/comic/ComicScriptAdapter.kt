@@ -434,6 +434,25 @@ object ComicScriptAdapter {
         return effectiveChunks.zip(shares)
     }
 
+    fun applyAgnesScriptGuidance(
+        messages: List<AgentLlmMessage>,
+        targetAgnesImage: Boolean
+    ): List<AgentLlmMessage> {
+        if (!targetAgnesImage || messages.isEmpty()) return messages
+        val rules = ToptoonScriptRules.AGNES_25_FLASH_SCRIPT_RULES
+        return messages.mapIndexed { idx, msg ->
+            if (idx == 0 && msg.role == "system" && !msg.content.contains("Agnes Image 2.5 Flash")) {
+                val anchor = "\n【JSON Schema】"
+                val updated = if (msg.content.contains(anchor)) {
+                    msg.content.replaceFirst(anchor, "\n$rules\n$anchor")
+                } else {
+                    "${msg.content}\n$rules"
+                }
+                msg.copy(content = updated)
+            } else msg
+        }
+    }
+
     fun buildComicScriptMessages(
         chapterTitle: String,
         chapterText: String,

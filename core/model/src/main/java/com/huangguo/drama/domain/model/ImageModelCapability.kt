@@ -104,15 +104,14 @@ object GenericImageModelCapability : ImageModelCapability {
     override fun isAgnesImage(modelName: String): Boolean =
         ImageModelCapabilityRegistry.matchesAgnesImageName(modelName)
 
-    override fun isAgnes25Flash(modelName: String): Boolean {
-        val m = modelName.trim().lowercase().replace('.', '-')
-        return isAgnesImage(modelName) && (m.contains("2-5") || m.contains("2-1"))
-    }
+    override fun isAgnes25Flash(modelName: String): Boolean =
+        isAgnesImage(modelName) && (
+            ImageModelCapabilityRegistry.matchesAgnes25Version(modelName) ||
+                ImageModelCapabilityRegistry.matchesAgnes21Version(modelName)
+            )
 
-    override fun supportsAgnesRatioParam(modelName: String): Boolean {
-        val m = modelName.trim().lowercase().replace('.', '-')
-        return isAgnesImage(modelName) && m.contains("2-5")
-    }
+    override fun supportsAgnesRatioParam(modelName: String): Boolean =
+        isAgnesImage(modelName) && ImageModelCapabilityRegistry.matchesAgnes25Version(modelName)
 
     override fun openAiCompatPricePerCallCny(modelName: String): Double? {
         val m = modelName.trim().lowercase()
@@ -148,12 +147,20 @@ object ImageModelCapabilityRegistry {
      * 注意：`group/my-gpt-image-mix` 因数字缺失而不匹配，保持 `usesReferenceMask() == true`。
      */
     val GPT_IMAGE: Regex = Regex("""(?:^|[/:])gpt-image-(\d+)(?:[-./:]|$)""", RegexOption.IGNORE_CASE)
-    private val AGNES_IMAGE: Regex = Regex("""(?:^|[/:])agnes(?:-image)?(?:[-./:]|$)""", RegexOption.IGNORE_CASE)
+    private val AGNES_IMAGE: Regex = Regex("""(?:^|[/:])agnes(?:-?image)?(?:[-./:\d]|$)""", RegexOption.IGNORE_CASE)
+    private val AGNES_25_VERSION: Regex = Regex("""(?:^|[^\d])2[._-]?5(?:$|[^\d])""")
+    private val AGNES_21_VERSION: Regex = Regex("""(?:^|[^\d])2[._-]?1(?:$|[^\d])""")
 
     fun matchesAgnesImageName(modelName: String): Boolean {
         val m = modelName.trim()
         return AGNES_IMAGE.containsMatchIn(m) || m.lowercase().contains("agnes-image")
     }
+
+    internal fun matchesAgnes25Version(modelName: String): Boolean =
+        AGNES_25_VERSION.containsMatchIn(modelName.trim())
+
+    internal fun matchesAgnes21Version(modelName: String): Boolean =
+        AGNES_21_VERSION.containsMatchIn(modelName.trim())
 
     fun resolve(
         modelName: String,
@@ -163,10 +170,9 @@ object ImageModelCapabilityRegistry {
         ImageModelFamily.AGNES_IMAGE_25_FLASH -> Agnes25FlashImageModelCapability
         ImageModelFamily.AUTO -> {
             val m = modelName.trim().lowercase()
-            val normalized = m.replace('.', '-')
             when {
                 m.contains("sunburst") -> SunburstImageModelCapability
-                matchesAgnesImageName(modelName) && normalized.contains("2-5") -> Agnes25FlashImageModelCapability
+                matchesAgnesImageName(modelName) && matchesAgnes25Version(modelName) -> Agnes25FlashImageModelCapability
                 else -> GenericImageModelCapability
             }
         }

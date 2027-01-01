@@ -315,7 +315,7 @@ internal suspend fun ImageGenerationService.generateViaOpenAiCompat(
         submitImage(config, "generations", json.toRequestBody("application/json; charset=utf-8".toMediaType()),
             outputFile, budget, refs.size, seed.takeUnless { omitSeedTelemetry }, reportedSize = reportedSize)
     } catch (error: AdapterException) {
-        val canUseMultipartEdit = refs.isNotEmpty() && config.gptImageGeneration() != null &&
+        val canUseMultipartEdit = refs.isNotEmpty() && (config.gptImageGeneration() != null || isAgnes25) &&
             error.httpCode in setOf(400, 404, 405, 415, 422) &&
             !isImageModerationRefusal(error.rawBody) && !isImageModerationRefusal(error.message.orEmpty()) &&
             (error.httpCode in setOf(404, 405, 415) ||

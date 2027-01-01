@@ -553,7 +553,10 @@ class ComicQualityGate(
 
     private fun isAgnesOrAdultPanel(panel: ComicPanel): Boolean {
         val model = panel.actualModelName.ifBlank { panel.modelOverride }
-        if (ImageModelCapabilityRegistry.isAgnesImage(model)) return true
+        val family = runCatching {
+            com.huangguo.drama.domain.model.ImageModelFamily.valueOf(panel.actualModelFamily)
+        }.getOrDefault(com.huangguo.drama.domain.model.ImageModelFamily.AUTO)
+        if (ImageModelCapabilityRegistry.isAgnesImage(model, family)) return true
         if (panel.routeReason == "SCENE_ADULT_DIRECT" || panel.routeReason == "MODERATION_FALLBACK") return true
         return panel.director?.anyWardrobeSuppressesBase() == true
     }

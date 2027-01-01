@@ -912,7 +912,7 @@ class AgentModelSlotStore(
                 baseUrl = targetBaseUrl,
                 modelName = targetModelName,
                 apiKey = resolvedKey,
-                size = existingImg.sizeForProfile(imageProfile.imageSize, magpie),
+                size = existingImg.sizeForProfile(imageProfile.imageSize, magpie, targetIsAgnes = omitGptDefaults),
                 quality = imageProfile.imageQuality?.trim() ?: if (omitGptDefaults) "" else existingImg.quality,
                 outputFormat = imageProfile.imageOutputFormat?.trim() ?: if (omitGptDefaults) "" else existingImg.outputFormat,
                 inputFidelity = imageProfile.imageInputFidelity?.trim() ?: if (omitGptDefaults) "" else existingImg.inputFidelity,

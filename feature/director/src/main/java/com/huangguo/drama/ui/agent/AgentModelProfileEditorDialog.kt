@@ -73,6 +73,7 @@ import com.huangguo.drama.agent.AgentProviderProbeResult
 import com.huangguo.drama.agent.AgentThinkingEffort
 import com.huangguo.drama.agent.CompactionConfig
 import com.huangguo.drama.agent.supportsSlot
+import com.huangguo.drama.domain.model.ImageModelCapabilityRegistry
 import com.huangguo.drama.domain.model.ImageModelConfig
 import com.huangguo.drama.domain.model.ImageModelFamily
 import com.huangguo.drama.domain.model.ModelTimeout
@@ -228,8 +229,12 @@ internal fun AgentModelProfileEditorDialog(
     val parsedImageCostPerCall = imageCostPerCallCnyText.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
     val isImageCostOutOfRange = showImageRetryField && imageCostPerCallCnyText.isNotBlank() &&
         (parsedImageCostPerCall == null || !parsedImageCostPerCall.isFinite() || parsedImageCostPerCall < 0.0)
+    val acceptsKTierSize = providerKind == AgentProviderKind.OPENAI_COMPATIBLE && (
+        imageMagpieMode ||
+            ImageModelCapabilityRegistry.isAgnesImage(modelName, selectedImageModelFamily)
+        )
     val isImageSizeInvalid = showImageRetryField && imageSizeText.isNotBlank() &&
-        !(imageMagpieMode && providerKind == AgentProviderKind.OPENAI_COMPATIBLE && imageSizeText.trim().uppercase() in setOf("1K", "2K", "4K")) &&
+        !(acceptsKTierSize && imageSizeText.trim().uppercase() in setOf("1K", "2K", "3K", "4K")) &&
         !Regex("""^\d{2,5}[xX×*]\d{2,5}$""").matches(imageSizeText.trim())
     val isComfyWorkflowInvalid = showImageRetryField && providerKind == AgentProviderKind.COMFYUI &&
         comfyUiWorkflowJsonText.isNotBlank() &&
@@ -787,7 +792,7 @@ internal fun AgentModelProfileEditorDialog(
                                 OutlinedTextField(
                                     value = imageSizeText,
                                     onValueChange = { imageSizeText = it },
-                                    label = { Text(if (imageMagpieMode) "分辨率（1K / 2K / 4K 或宽x高）" else "默认出图分辨率（如 960x1280，留空沿用默认）") },
+                                    label = { Text(if (acceptsKTierSize) "分辨率（1K / 2K / 3K / 4K 或宽x高）" else "默认出图分辨率（如 960x1280，留空沿用默认）") },
                                     singleLine = true,
                                     isError = isImageSizeInvalid,
                                     supportingText = if (isImageSizeInvalid) {
@@ -832,6 +837,7 @@ internal fun AgentModelProfileEditorDialog(
                                                 tag = "agentImagePresetSunburst",
                                                 onClick = {
                                                     modelName = "gpt-image-2.6-sunburst"
+                                                    imageModelFamilyName = ImageModelFamily.GPT_IMAGE_26_SUNBURST.name
                                                     imageQuality = "high"
                                                     imageOutputFormat = "png"
                                                     imageInputFidelity = "high"
@@ -844,6 +850,7 @@ internal fun AgentModelProfileEditorDialog(
                                                 tag = "agentImagePresetFlash",
                                                 onClick = {
                                                     modelName = "agnes-image-2.5-flash"
+                                                    imageModelFamilyName = ImageModelFamily.AGNES_IMAGE_25_FLASH.name
                                                     imageQuality = null
                                                     imageOutputFormat = null
                                                     imageInputFidelity = null

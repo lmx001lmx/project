@@ -1,5 +1,7 @@
 package com.huangguo.drama.domain.model
 
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.serialization.Serializable
 
 /**
@@ -733,6 +735,18 @@ object ToptoonScriptRules {
         "旁白与内心独白分层、视角锚点与分角色着装：客观叙述写 NARRATION 气泡，角色心理活动/心声请写入内心独白字段（或 THOUGHT 气泡，不要混在客观旁白里）；需要明确主观凝视或过肩视角时填视角锚点字段；若同镜两位角色着装状态不对称（如一方西装整洁、另一方已褪去外套或半褪内搭），请用分角色着装映射对象按角色名分别标注；同场戏内衣物褪卸必须单调递进不得无故穿回（除非原文明确描写穿回衣物）。\n" +
         "感官拟声词与统一导演字段命名：心跳、喘息、衣料摩擦、门锁声等感官拟声词请写入拟声词字段（如“扑通|哈啊…”）或 SFX 气泡，并严格按下方【JSON Schema】给出的字段名直出所需导演字段（大小写风格以下方 Schema 为准，所有枚举值均使用大写英文常量，留空可省略）。"
 
+    const val AGNES_25_FLASH_SCRIPT_RULES =
+        "【目标生图模型适配：Agnes Image 2.5 Flash】\n" +
+        "1. 画面精炼直出：单格 visualPrompt / visual_prompt 控制在 120～260 字以内，聚焦具体可见的人物动作、微表情、视线、衣着状态、空间站位与光影，不堆砌不可视心理描写、前情设定或长篇文学比喻。\n" +
+        "2. 2D 漫风词法：使用干净的 2D 韩漫/条漫视觉描写，避免写实摄影词（如真人实拍、照片感、电影实拍、真实毛孔、浅景深虚化等）导致画风漂移。\n" +
+        "3. 无审核直出与场景一致：目标模型支持完整商业条漫张力直出，无需为过审强行改写为剪影、水雾或被褥遮挡；严禁在浴室、客厅、走廊等非床铺场景误写被褥或床单遮挡，按原文实际场景如实刻画。\n" +
+        "4. 参考图预算约束：目标模型最多挂载 4 张参考图，单格优先聚焦 1～3 名核心出场角色与清晰视觉中心，避免大群像远景混战。"
+
+    const val AGNES_25_FLASH_SHOT_REWRITE_RULE =
+        "目标生图模型为 Agnes Image 2.5 Flash（无审核直出、1050字紧凑预算、最多4张参考图）：" +
+        "visualPrompt 控制在 120～260 字以内，用干净的 2D 韩漫自然语言直出可见动作/表情/衣着/光影，" +
+        "避免写实摄影词与不可视心理描写，无需为过审强行加剪影/水雾/被褥遮挡，并严禁在非床铺场景出现被褥冲突。"
+
     /**
      * 双轨剧本系统（工作室 LlmScriptGenerator 与漫画直出 ComicScriptAdapter）共用的顶通提示词装配器。
      */
@@ -746,12 +760,17 @@ object ToptoonScriptRules {
         episodeNumber: Int = 1,
         sparseJsonForLongChapter: Boolean = false,
         includeCliffhangerGuidance: Boolean = enableToptoonRules,
-        forStoryboardDialogueSchema: Boolean = false
+        forStoryboardDialogueSchema: Boolean = false,
+        targetAgnesImage: Boolean = false
     ): String = buildList {
         if (enableToptoonRules) add(PACING_AND_DUAL_SPEAKER_RULES)
         if (forStoryboardDialogueSchema) add(STORYBOARD_DIALOGUE_FIELDS_GUIDANCE)
         if (includeCliffhangerGuidance) add(HOOK_ENDING_GUIDANCE)
-        if (cloudSafetyTier != null) add(cloudSafetyTier.promptGuidance)
+        if (targetAgnesImage) {
+            add(AGNES_25_FLASH_SCRIPT_RULES)
+        } else if (cloudSafetyTier != null) {
+            add(cloudSafetyTier.promptGuidance)
+        }
         if (enableToptoonRules && (episodeNumber > 1 || relationshipContext.isNotBlank())) {
             add(WebtoonIntimacyCurve.guidanceForEpisode(episodeNumber))
         }
@@ -792,4 +811,14 @@ object ToptoonScriptRules {
                       "action_beat": "NONE|ANTICIPATION|CONTACT|PEAK|AFTERGLOW（可选，动作相位）",
                       "eye_line": "NONE|LOOKING_LEFT|LOOKING_RIGHT|LOOKING_UP|LOOKING_DOWN|EYE_CONTACT_LOCKED|AVERTED_SHY（可选，视线引导）",
                       "pose_template_tag": "姿势标签（如壁咚/背后环抱/俯身压制，可选）","""
+}
+
+/**
+ * 协程上下文标记：声明当前剧本/分镜生成任务的目标生图模型是否为 Agnes Image 2.5 Flash，
+ * 使底层 LlmScriptGenerator 在不改动既有函数签名的前提下自动切换 Agnes 剧本与缓存策略。
+ */
+data class ScriptImageModelTarget(
+    val targetAgnesImage: Boolean = false
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ScriptImageModelTarget>
 }

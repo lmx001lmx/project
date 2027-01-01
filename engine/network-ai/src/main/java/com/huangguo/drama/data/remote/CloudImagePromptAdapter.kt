@@ -152,7 +152,7 @@ fun resolveAgnesSizeTier(size: String): String {
     val area = w * h
     val maxDim = maxOf(w, h)
     return when {
-        area <= 1_200_000L -> "1K"
+        area <= 1_450_000L -> "1K"
         area <= 4_500_000L -> "2K"
         area <= 7_000_000L && maxDim <= 3_200L -> "3K"
         else -> "4K"
@@ -323,11 +323,14 @@ private fun splitCloudSegments(normalized: String, budget: Int, isAgnes: Boolean
 }
 
 private fun frontLoadAgnesStyle(compact: String): String {
-    val parts = compact.split(Regex("""(?<=[。；;])\s*""")).map { it.trim() }.filter { it.isNotEmpty() }
+    val parts = compact
+        .split(Regex("""(?<=[。；;])\s*|\n+"""))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
     val styleIdx = parts.indexOfFirst { it.startsWith("视觉画风") || it.startsWith("【风格】") }
     return if (styleIdx > 0) {
         (listOf(parts[styleIdx]) + parts.filterIndexed { i, _ -> i != styleIdx }).joinToString(" ").trim()
-    } else compact
+    } else parts.joinToString(" ").trim()
 }
 
 private fun assembleCompactedCloudPrompt(ordered: List<String>, budget: Int): String {
@@ -395,8 +398,8 @@ fun compactPromptForNaturalLanguageCloud(
     val budget = (maxChars ?: resolveCloudPromptBudget(modelName, modelFamily)).coerceAtLeast(1)
     val normalized = modelAdapted.replace(Regex("""[ \t]{2,}"""), " ").trim()
     if (normalized.length <= budget) {
-        val compact = normalized.replace(Regex("""\s*\n+\s*"""), " ").trim()
-        return if (isAgnes) frontLoadAgnesStyle(compact) else compact
+        if (isAgnes) return frontLoadAgnesStyle(normalized)
+        return normalized.replace(Regex("""\s*\n+\s*"""), " ").trim()
     }
     val ordered = splitCloudSegments(normalized, budget, isAgnes)
     return assembleCompactedCloudPrompt(ordered, budget).ifBlank { normalized.take(budget) }

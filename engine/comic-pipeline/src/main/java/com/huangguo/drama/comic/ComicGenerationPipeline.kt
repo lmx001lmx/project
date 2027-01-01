@@ -511,9 +511,16 @@ class ComicGenerationPipeline(
             val baseContinuity = previousChapterContext.trim()
                 .ifBlank { resolvePreviousChapterContinuity(comicStore, projectId, parentChapterNumber ?: chapterNumber, subEpisodeIndex) }
             val paidScript = llmBackend != null && billableScript(llmProfile, apiKey)
-            val safetyTierForScript = runCatching {
-                ComicBibleStore(comicStore.rootFilesDir).loadBible(projectId)?.cloudSafetyTier
-            }.getOrNull()
+            val targetAgnesForScript = runCatching {
+                budgetRepository?.resolveImageConfigForProject(projectId)?.isAgnesImage() == true
+            }.getOrDefault(false)
+            val safetyTierForScript = if (targetAgnesForScript) {
+                null
+            } else {
+                runCatching {
+                    ComicBibleStore(comicStore.rootFilesDir).loadBible(projectId)?.cloudSafetyTier
+                }.getOrNull()
+            }
             val commercialPlan = if (
                 format == ComicFormat.WEBTOON_STRIP &&
                 targetPanelCount > com.huangguo.drama.domain.model.ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS
@@ -534,7 +541,7 @@ class ComicGenerationPipeline(
                 projectId, chapterId, chapterNumber.toString(), chapterTitle, chapterText, sourceCharRangeLabel,
                 parentChapterNumber?.toString(), subEpisodeIndex?.toString(), subEpisodeTotal?.toString(),
                 artStyle.name, format.name, readingDirection.name, aspectOverride?.name, Json.encodeToString(plan),
-                Json.encodeToString(selectedCharacterNames), baseContinuity, safetyTierForScript?.name.orEmpty(), llmProfile?.providerKind?.name,
+                Json.encodeToString(selectedCharacterNames), baseContinuity, if (targetAgnesForScript) "AGNES_25_FLASH" else safetyTierForScript?.name.orEmpty(), llmProfile?.providerKind?.name,
                 llmProfile?.baseUrl, llmProfile?.modelName, llmProfile?.temperature?.toString(),
                 llmProfile?.maxTokens?.toString(), llmProfile?.thinkingEnabled?.toString(), llmProfile?.thinkingEffort?.name
             )
@@ -560,16 +567,19 @@ class ComicGenerationPipeline(
                     legacyFraming: Boolean = false,
                     withToptoon: Boolean = (format == ComicFormat.WEBTOON_STRIP),
                     lastChunk: Boolean = (index == chunks.lastIndex)
-                ) = ComicScriptAdapter.buildComicScriptMessages(
-                    chapterTitle, text, artStyle, format, effectiveChars, scenes, targetPanelCount = target,
-                    chunkAllocation = true, previousChapterContext = chunkContinuity, legacyFraming = legacyFraming,
-                    enableToptoonRules = withToptoon,
-                    tensionArcGuidance = if (withToptoon) tensionGuidance else "",
-                    relationshipContext = if (withToptoon) relationshipBlock else "",
-                    characterVoiceContext = if (withToptoon) voiceBlock else "",
-                    cloudSafetyTier = if (withToptoon) safetyTierForScript else null,
-                    episodeNumber = parentChapterNumber ?: chapterNumber,
-                    isLastChunk = lastChunk
+                ) = ComicScriptAdapter.applyAgnesScriptGuidance(
+                    ComicScriptAdapter.buildComicScriptMessages(
+                        chapterTitle, text, artStyle, format, effectiveChars, scenes, targetPanelCount = target,
+                        chunkAllocation = true, previousChapterContext = chunkContinuity, legacyFraming = legacyFraming,
+                        enableToptoonRules = withToptoon,
+                        tensionArcGuidance = if (withToptoon) tensionGuidance else "",
+                        relationshipContext = if (withToptoon) relationshipBlock else "",
+                        characterVoiceContext = if (withToptoon) voiceBlock else "",
+                        cloudSafetyTier = if (withToptoon) safetyTierForScript else null,
+                        episodeNumber = parentChapterNumber ?: chapterNumber,
+                        isLastChunk = lastChunk
+                    ),
+                    targetAgnesImage = targetAgnesForScript
                 )
                 val messages = if (llmBackend == null || llmProfile == null || (llmProfile.requiresApiKey && apiKey.isBlank())) {
                     emptyList()
@@ -1086,7 +1096,7 @@ class ComicGenerationPipeline(
                         }
                         ComicPanelCandidate(
                             id, File(resumeDir, target.name).absolutePath, seed = candSeed,
-                            actualModelName = effectiveCandConfig?.modelName.orEmpty(),
+                            actualModelName = effectiveCandConfig?.modelName.orEmpty(), actualModelFamily = effectiveCandConfig?.modelFamily?.name.orEmpty(),
                             routeReason = when {
                                 effectiveCandConfig == null -> ""
                                 template.modelOverride.isNotBlank() -> "MANUAL_OVERRIDE"
@@ -1118,7 +1128,7 @@ class ComicGenerationPipeline(
                 val draftPanel = template.copy(seed = rootSeed + (index + 1) * 97L)
                 val candidatePanel = draftPanel.copy(
                     imagePath = candidate.imagePath, status = ComicPanelStatus.READY,
-                    actualModelName = candidate.actualModelName, routeReason = candidate.routeReason,
+                    actualModelName = candidate.actualModelName, actualModelFamily = candidate.actualModelFamily, routeReason = candidate.routeReason,
                     observedStates = emptyList(), usedRemote = true, isPlaceholder = false
                 )
                 val report = gate.inspectPanel(
@@ -1316,7 +1326,7 @@ class ComicGenerationPipeline(
                 referenceContext = referenceContext)
             val pending = original.copy(
                 visualPrompt = targetedPrompt,
-                actualModelName = "", observedStates = emptyList(),
+                actualModelName = "", actualModelFamily = "", observedStates = emptyList(),
                 routeReason = if (original.modelOverride.isBlank()) "PRIMARY" else "MANUAL_OVERRIDE",
                 revision = original.revision + 1,
                 seed = effectiveSeed,
@@ -1541,7 +1551,7 @@ class ComicGenerationPipeline(
                             errorMessage = "", failureReason = "", qualityScore = 0, imagePath = "",
                             repairPrompt = "", originalScore = null, recheckResult = null, historyImagePaths = emptyList(), historyStyles = emptyList(),
                             qualityStatus = ComicQualityStatus.NOT_CHECKED, isPlaceholder = false, usedRemote = null,
-                            observedStates = emptyList(), actualModelName = "",
+                            observedStates = emptyList(), actualModelName = "", actualModelFamily = "",
                             routeReason = if (preserveModerationFallback) "MODERATION_FALLBACK" else "")
                         val effectiveSeed = resolveEffectiveSeed(seed, original, chapter, bible, fallbackToNow = false,
                             referenceContext = referenceContext)
@@ -1886,7 +1896,7 @@ class ComicGenerationPipeline(
                 }
                 reviewFiles[target.absolutePath] = File(manifest.parentFile, "review.json")
                 return panel.copy(status = ComicPanelStatus.READY, imagePath = target.absolutePath, usedRemote = true,
-                    actualModelName = effectiveConfig?.modelName.orEmpty(), drawnStyle = input.drawnStyle)
+                    actualModelName = effectiveConfig?.modelName.orEmpty(), actualModelFamily = effectiveConfig?.modelFamily?.name.orEmpty(), drawnStyle = input.drawnStyle)
             }
             // The configured image service owns POST retries. A fresh call here would also replay
             // successful submissions whose download or local validation failed.
@@ -1979,18 +1989,21 @@ class ComicGenerationPipeline(
                         imagePath = target.absolutePath,
                         usedRemote = true,
                         drawnStyle = input.drawnStyle,
-                        actualModelName = effectiveConfig?.modelName.orEmpty()
+                        actualModelName = effectiveConfig?.modelName.orEmpty(),
+                        actualModelFamily = effectiveConfig?.modelFamily?.name.orEmpty()
                     )
                 } catch (error: Exception) {
                     error.rethrowComicStop()
                     if (paidImageSaved) throw error
                     if (error.isDeterministicImageRejection()) {
                         return panel.failed(error.message ?: "生图请求被拒绝").copy(
-                            actualModelName = effectiveConfig?.modelName.orEmpty()
+                            actualModelName = effectiveConfig?.modelName.orEmpty(),
+                            actualModelFamily = effectiveConfig?.modelFamily?.name.orEmpty()
                         )
                     }
                     if (attempt == attempts) return panel.failed(error.message ?: "生图失败").copy(
-                        actualModelName = effectiveConfig?.modelName.orEmpty()
+                        actualModelName = effectiveConfig?.modelName.orEmpty(),
+                        actualModelFamily = effectiveConfig?.modelFamily?.name.orEmpty()
                     )
                     delay(RETRY_BACKOFF_BASE_MS * attempt)
                 }
@@ -2714,9 +2727,13 @@ class ComicGenerationPipeline(
             }
             val nonAgnes = candidates.filterNot {
                 val used = it.actualModelName.ifBlank { it.modelOverride }.trim().lowercase(Locale.ROOT)
+                val usedFamily = runCatching {
+                    com.huangguo.drama.domain.model.ImageModelFamily.valueOf(it.actualModelFamily)
+                }.getOrDefault(com.huangguo.drama.domain.model.ImageModelFamily.AUTO)
                 it.routeReason == "SCENE_ADULT_DIRECT" ||
                     it.routeReason == "MODERATION_FALLBACK" ||
-                    used == fallbackModelLower || com.huangguo.drama.domain.model.ImageModelCapabilityRegistry.isAgnesImage(used)
+                    used == fallbackModelLower ||
+                    com.huangguo.drama.domain.model.ImageModelCapabilityRegistry.isAgnesImage(used, usedFamily)
             }
             val sameScene = nonAgnes.filter {
                 currentPanel.sceneName.isBlank() || it.sceneName.equals(currentPanel.sceneName, ignoreCase = true)
