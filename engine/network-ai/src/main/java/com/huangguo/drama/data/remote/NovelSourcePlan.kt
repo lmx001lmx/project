@@ -122,9 +122,29 @@ class NovelSourcePlan(
     private fun position(index: Int) = "第${chapterNumber}章第${baseOffset + (passages.getOrNull(index)?.start ?: source.length) + 1}字符"
     private val passages = NovelSourcePassage.segments(source)
     private fun id(index: Int) = "S" + (index + 1).toString().padStart(3, '0')
+
+    /**
+     * 模型偶发把上一镜已经消费过的尾部编号重复写到下一镜开头（如下一期待 S043 却给了 ["S042","S043"]）。
+     * 只剥离开头一段严格属于已消费前缀 [0, next) 的旧编号，其余部分仍逐字校验顺序；
+     * 顶通模式下若整镜都只是旧编号重复，则按静音呼吸格处理并受连续 3 格上限约束。
+     */
+    private fun canonicalSourceIds(ids: List<String>, shotIndex: Int, next: Int): List<String> {
+        var drop = 0
+        while (drop < ids.size) {
+            val value = ids[drop]
+            val idx = value.removePrefix("S").toIntOrNull()?.minus(1) ?: -1
+            if (value != (idx.takeIf { it in 0 until next }?.let(::id))) break
+            drop++
+        }
+        val rest = ids.drop(drop)
+        require(!(drop > 0 && drop == ids.size && mode != ChapterScriptMode.TOPTOON_VISUAL)) {
+            "第${shotIndex + 1}镜原文编号重复、跳段、乱序或越界，应为 ${id(next)}（${position(next)}），收到 ${ids.first().take(16)}"
+        }
+        return rest
+    }
     val prompt = passages.mapIndexed { i, part -> "[${id(i)}] ${JsonPrimitive(part.text)}" }.joinToString("\n")
     val instructions = when (mode) {
-        ChapterScriptMode.TOPTOON_VISUAL -> "顶通商业节奏改编：按顺序覆盖全部关键剧情节点（sourceIds 不漏段），允许去文学化压缩书面过渡与冗余心理描写，将情绪视觉化进 visualPrompt；鼓励在升温前与反应处留出连续 2～3 格零台词静音呼吸格。每镜 JSON 必须显式包含字符串键 dialogue 和 narration（无文字时填 \"\"，禁止省略键或写 null），对白精炼口语化、旁白仅写必要客观叙述；角色心声写入 innerMonologue 字符串（无则省略 innerMonologue 键，不要混入 narration）。强化话末钩子。只输出纯 JSON 本体，不要输出思考过程或英文规划前言。"
+        ChapterScriptMode.TOPTOON_VISUAL -> "顶通商业节奏改编：按顺序覆盖全部关键剧情节点（sourceIds 不漏段），相邻镜头之间严禁重复引用同一个编号（上一镜用过的编号不得再出现在下一镜 sourceIds 中）。允许去文学化压缩书面过渡与冗余心理描写，将情绪视觉化进 visualPrompt；鼓励在升温前与反应处留出连续 2～3 格零台词静音呼吸格。每镜 JSON 必须显式包含字符串键 dialogue 和 narration（无文字时填 \"\"，禁止省略键或写 null），对白精炼口语化、旁白仅写必要客观叙述；角色心声写入 innerMonologue 字符串（无则省略 innerMonologue 键，不要混入 narration）。强化话末钩子。只输出纯 JSON 本体，不要输出思考过程或英文规划前言。"
         ChapterScriptMode.CREATIVE -> "允许创意改编。每镜 JSON 必须显式包含字符串键 dialogue 和 narration（无文字时填 \"\"，禁止省略键或写 null）；角色心声写入 innerMonologue（非空才输出该键）。只输出纯 JSON 本体，不要输出思考过程或前言。"
         ChapterScriptMode.FAITHFUL -> "严禁魔改。必须保留对白，可用 omitNarration:true 省去已画出的旁白。程序逐字提取对白与旁白：忽略上文任何关于 bubbles、NARRATION 或 THOUGHT 气泡的措辞，JSON 中不要输出 bubbles、dialogue 或 narration 字段。"
         else -> "严禁魔改。程序逐字提取对白和旁白：忽略上文任何关于 bubbles、NARRATION 或 THOUGHT 气泡的措辞，JSON 中不要输出 bubbles、dialogue 或 narration 字段（dialogue/narration 无需填空字符串，直接不写这两个键）；只写画面与 innerMonologue（可选）等导演字段。"
@@ -138,17 +158,18 @@ class NovelSourcePlan(
         var next = 0
         var consecutiveSilentBeats = initialConsecutiveSilentBeats
         val shots = episode.shots.mapIndexed { index, shot ->
-            if (mode == ChapterScriptMode.TOPTOON_VISUAL && shot.sourceIds.isEmpty()) {
+            val ids = canonicalSourceIds(shot.sourceIds, index, next)
+            if (mode == ChapterScriptMode.TOPTOON_VISUAL && ids.isEmpty()) {
                 consecutiveSilentBeats++
                 require(consecutiveSilentBeats <= 3) {
                     "第${index + 1}镜起连续无原文编号的静音呼吸格超过 3 格上限，请绑定原文 ${id(next.coerceAtMost(passages.lastIndex))}"
                 }
-                return@mapIndexed shot
+                return@mapIndexed shot.copy(sourceIds = emptyList())
             }
             consecutiveSilentBeats = 0
             val first = next
-            require(shot.sourceIds.isNotEmpty()) { "第${index + 1}镜缺少原文编号，应从 ${id(next)}（${position(next)}）开始" }
-            for (actual in shot.sourceIds) {
+            require(ids.isNotEmpty()) { "第${index + 1}镜缺少原文编号，应从 ${id(next)}（${position(next)}）开始" }
+            for (actual in ids) {
                 require(next < passages.size && actual == id(next)) {
                     "第${index + 1}镜原文编号重复、跳段、乱序或越界，应为 ${id(next)}（${position(next)}），收到 ${actual.take(16)}"
                 }
@@ -157,7 +178,8 @@ class NovelSourcePlan(
             val start = passages[first].start
             val end = passages[next - 1].endExclusive
             val part = NovelSourcePassage(start, end, source.substring(start, end))
-            if (creative) shot else shot.copy(
+            if (creative) shot.copy(sourceIds = ids) else shot.copy(
+                sourceIds = ids,
                 dialogue = part.dialogue,
                 narration = if (mode == ChapterScriptMode.FAITHFUL && shot.omitNarration) "" else part.narration
             )

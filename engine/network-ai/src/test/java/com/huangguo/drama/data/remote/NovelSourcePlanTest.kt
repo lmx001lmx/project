@@ -178,6 +178,61 @@ class NovelSourcePlanTest {
         assertEquals(text, verified!!.joinToString("") { it.text })
     }
 
+    @Test fun boundaryRepeatedPreviousIdIsDroppedWithoutSwallowingNewPassages() {
+        val text = "第一句。\n第二句。\n第三句。"
+        val toon = NovelSourcePlan(text, ChapterScriptMode.TOPTOON_VISUAL, 10, 4800, false)
+        val response = ChapterResponse(
+            GeneratedStoryboardBundle(
+                episodes = listOf(
+                    GeneratedEpisodeItem(
+                        episodeNumber = 10,
+                        shots = listOf(
+                            GeneratedShotItem(visualPrompt = "镜1", sourceIds = listOf("S001")),
+                            GeneratedShotItem(visualPrompt = "镜2", sourceIds = listOf("S001", "S002"), dialogue = "二", narration = "旁2"),
+                            GeneratedShotItem(visualPrompt = "镜3", sourceIds = listOf("S002"), dialogue = "", narration = ""),
+                            GeneratedShotItem(visualPrompt = "镜4", sourceIds = listOf("S002", "S003"))
+                        )
+                    )
+                )
+            ),
+            truncated = false
+        )
+        val bound = toon.bind(response).bundle.episodes.single().shots
+        assertEquals(listOf(listOf("S001"), listOf("S002"), emptyList<String>(), listOf("S003")), bound.map { it.sourceIds })
+        assertEquals("二", bound[1].dialogue)
+        assertEquals("旁2", bound[1].narration)
+
+        // 跳过未消费的新编号仍然报错
+        val skipped = response.copy(
+            bundle = GeneratedStoryboardBundle(
+                episodes = listOf(
+                    GeneratedEpisodeItem(
+                        episodeNumber = 10,
+                        shots = listOf(GeneratedShotItem(visualPrompt = "跳段", sourceIds = listOf("S001", "S003")))
+                    )
+                )
+            )
+        )
+        assertTrue(runCatching { toon.bind(skipped) }.isFailure)
+
+        // 非顶通模式下整镜都只是已消费编号，不允许悄悄变成空绑定
+        val locked = NovelSourcePlan(text, ChapterScriptMode.LOCKED, 10, 0, false)
+        val lockedDup = response.copy(
+            bundle = GeneratedStoryboardBundle(
+                episodes = listOf(
+                    GeneratedEpisodeItem(
+                        episodeNumber = 10,
+                        shots = listOf(
+                            GeneratedShotItem(visualPrompt = "镜1", sourceIds = listOf("S001")),
+                            GeneratedShotItem(visualPrompt = "镜2", sourceIds = listOf("S001"))
+                        )
+                    )
+                )
+            )
+        )
+        assertTrue(runCatching { locked.bind(lockedDup) }.isFailure)
+    }
+
     @Test fun legacyPaidCheckpointRemainsAvailableAndBlocksNewCharge() = runTest {
         val old = ChapterResponse(GeneratedStoryboardBundle(episodes = listOf(GeneratedEpisodeItem(
             shots = listOf(GeneratedShotItem(visualPrompt = "雨", narration = "旧版改写"))
