@@ -26,9 +26,30 @@ data class NovelSourcePassage(val start: Int, val endExclusive: Int, val text: S
     }
 
     companion object {
+        private val ZERO_WIDTH_FORMAT_CODES = setOf(0x200B, 0x200C, 0x200D, 0xFEFF)
+
+        /**
+         * 只有空白或零宽格式字符（如 U+200B 空行）的片段不单独分配编号，并入相邻可见片段，
+         * 避免模型看不到不可见编号而跳段（例如应为 S092 实际收到 S093）。
+         * 合并后各片段仍严格首尾相接拼回完整原文，不影响逐字核对。
+         */
         fun segments(text: String): List<NovelSourcePassage> {
+            val merged = mutableListOf<String>()
+            val leadingFiller = StringBuilder()
+            for (part in NovelSegments.units(text)) {
+                val invisibleOnly = part.all { it.isWhitespace() || it.code in ZERO_WIDTH_FORMAT_CODES }
+                if (invisibleOnly) {
+                    if (merged.isEmpty()) leadingFiller.append(part) else merged[merged.lastIndex] += part
+                } else {
+                    merged.add(leadingFiller.toString() + part)
+                    leadingFiller.setLength(0)
+                }
+            }
+            if (leadingFiller.isNotEmpty()) {
+                if (merged.isEmpty()) merged.add(leadingFiller.toString()) else merged[merged.lastIndex] += leadingFiller
+            }
             var cursor = 0
-            return NovelSegments.units(text).map { part ->
+            return merged.map { part ->
                 val start = cursor
                 cursor += part.length
                 NovelSourcePassage(start, cursor, part)
@@ -105,8 +126,8 @@ class NovelSourcePlan(
     val instructions = when (mode) {
         ChapterScriptMode.TOPTOON_VISUAL -> "顶通商业节奏改编：按顺序覆盖全部关键剧情节点（sourceIds 不漏段），允许去文学化压缩书面过渡与冗余心理描写，将情绪视觉化进 visualPrompt；鼓励在升温前与反应处留出连续 2～3 格零台词静音呼吸格。每镜 JSON 必须显式包含字符串键 dialogue 和 narration（无文字时填 \"\"，禁止省略键或写 null），对白精炼口语化、旁白仅写必要客观叙述；角色心声写入 innerMonologue 字符串（无则省略 innerMonologue 键，不要混入 narration）。强化话末钩子。只输出纯 JSON 本体，不要输出思考过程或英文规划前言。"
         ChapterScriptMode.CREATIVE -> "允许创意改编。每镜 JSON 必须显式包含字符串键 dialogue 和 narration（无文字时填 \"\"，禁止省略键或写 null）；角色心声写入 innerMonologue（非空才输出该键）。只输出纯 JSON 本体，不要输出思考过程或前言。"
-        ChapterScriptMode.FAITHFUL -> "严禁魔改。必须保留对白，可用 omitNarration:true 省去已画出的旁白。不要输出对白、旁白。"
-        else -> "严禁魔改。程序逐字提取对白和旁白，不要输出 dialogue 或 narration。"
+        ChapterScriptMode.FAITHFUL -> "严禁魔改。必须保留对白，可用 omitNarration:true 省去已画出的旁白。程序逐字提取对白与旁白：忽略上文任何关于 bubbles、NARRATION 或 THOUGHT 气泡的措辞，JSON 中不要输出 bubbles、dialogue 或 narration 字段。"
+        else -> "严禁魔改。程序逐字提取对白和旁白：忽略上文任何关于 bubbles、NARRATION 或 THOUGHT 气泡的措辞，JSON 中不要输出 bubbles、dialogue 或 narration 字段（dialogue/narration 无需填空字符串，直接不写这两个键）；只写画面与 innerMonologue（可选）等导演字段。"
     }
 
     fun bind(response: ChapterResponse): ChapterResponse {

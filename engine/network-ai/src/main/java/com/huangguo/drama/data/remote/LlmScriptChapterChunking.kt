@@ -659,7 +659,7 @@ internal suspend fun LlmScriptGenerator.adaptSingleChapterChunkRemote(
             episodeNumber = chapterNumber,
             sparseJsonForLongChapter = targetShotCount >= ToptoonScriptRules.COMMERCIAL_CHUNK_MAX_PANELS,
             includeCliffhangerGuidance = allowLlmHookEnding,
-            forStoryboardDialogueSchema = true,
+            forStoryboardDialogueSchema = plan.creative,
             targetAgnesImage = currentCoroutineContext()[ScriptImageModelTarget]?.targetAgnesImage == true
         )}
         ${plan.instructions}

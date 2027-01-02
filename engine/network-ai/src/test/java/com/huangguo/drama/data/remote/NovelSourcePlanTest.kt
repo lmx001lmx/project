@@ -135,6 +135,38 @@ class NovelSourcePlanTest {
         assertEquals(2, server.requestCount)
     }
 
+    @Test fun zeroWidthBlankLinesAreFoldedIntoNeighborsWithoutLosingSourceOffsets() {
+        val text = "\u200b\n「欢迎光临。」\n\u200b\n正在清理桌子。\n\u200b\n\u200b\n店长走了进来。\n\u200b\n"
+        val passages = NovelSourcePassage.segments(text)
+        assertTrue(passages.isNotEmpty())
+        assertTrue(passages.none { p -> p.text.all { it.isWhitespace() || it.code == 0x200B } })
+        assertEquals(text, passages.joinToString("") { it.text })
+        assertEquals(0, passages.first().start)
+        assertEquals(text.length, passages.last().endExclusive)
+        passages.zipWithNext().forEach { (a, b) -> assertEquals(a.endExclusive, b.start) }
+
+        val locked = NovelSourcePlan(text, ChapterScriptMode.LOCKED, 10, 0, false)
+        assertTrue(locked.prompt.contains("店长走了进来。"))
+        assertTrue(locked.instructions.contains("不要输出 bubbles"))
+        val shots = passages.indices.map { i ->
+            GeneratedShotItem(
+                visualPrompt = "画面${i + 1}",
+                sourceIds = listOf("S" + (i + 1).toString().padStart(3, '0')),
+                dialogue = "虚构",
+                narration = "改写"
+            )
+        }
+        val bound = locked.bind(
+            ChapterResponse(
+                GeneratedStoryboardBundle(episodes = listOf(GeneratedEpisodeItem(episodeNumber = 10, shots = shots))),
+                false
+            )
+        )
+        val verified = NovelSourcePassage.verifiedRanges(text, bound.bundle.episodes.single().shots)
+        assertNotNull(verified)
+        assertEquals(text, verified!!.joinToString("") { it.text })
+    }
+
     @Test fun legacyPaidCheckpointRemainsAvailableAndBlocksNewCharge() = runTest {
         val old = ChapterResponse(GeneratedStoryboardBundle(episodes = listOf(GeneratedEpisodeItem(
             shots = listOf(GeneratedShotItem(visualPrompt = "雨", narration = "旧版改写"))
