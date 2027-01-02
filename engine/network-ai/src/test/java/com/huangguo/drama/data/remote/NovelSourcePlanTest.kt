@@ -162,7 +162,18 @@ class NovelSourcePlanTest {
                 false
             )
         )
-        val verified = NovelSourcePassage.verifiedRanges(text, bound.bundle.episodes.single().shots)
+        val domainShots = bound.bundle.episodes.single().shots.mapIndexed { idx, s ->
+            com.huangguo.drama.domain.model.StoryboardShot(
+                id = "sh$idx",
+                episodeId = "ep1",
+                projectId = project.id,
+                shotIndex = idx + 1,
+                visualPrompt = s.visualPrompt,
+                dialogue = s.dialogue,
+                narration = s.narration
+            )
+        }
+        val verified = NovelSourcePassage.verifiedRanges(text, domainShots)
         assertNotNull(verified)
         assertEquals(text, verified!!.joinToString("") { it.text })
     }
